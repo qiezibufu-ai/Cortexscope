@@ -1,0 +1,179 @@
+"""Auto-discovery and managed lifecycle launcher for OpenOCD (STM32 + DAPLink/ST-Link)."""
+
+from __future__ import annotations
+
+import atexit
+import glob
+import os
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+from typing import Callable, List, Optional
+
+
+def discover_openocd() -> Optional[str]:
+    found = shutil.which("openocd")
+    if found:
+        return found
+    patterns = [
+        r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\xpack-dev-tools.openocd*\*\bin\openocd.exe",
+        r"C:\ST\STM32CubeCLT_*\**\openocd.exe",
+        r"C:\openocd\bin\openocd.exe",
+    ]
+    for pat in patterns:
+        expanded = os.path.expandvars(pat)
+        for p in sorted(glob.glob(expanded, recursive=True), reverse=True):
+            if os.path.isfile(p):
+                return p
+    return None
+
+
+def discover_openocd_scripts(openocd_exe: Optional[str]) -> Optional[Path]:
+    if not openocd_exe:
+        return None
+    exe_path = Path(openocd_exe).resolve()
+    candidates = [
+        exe_path.parent.parent / "openocd" / "scripts",
+        exe_path.parent.parent / "share" / "openocd" / "scripts",
+        exe_path.parent / "scripts",
+    ]
+    for c in candidates:
+        if c.is_dir():
+            return c
+    return None
+
+
+def list_stm32_targets(openocd_exe: Optional[str] = None) -> List[str]:
+    exe = openocd_exe or discover_openocd()
+    scripts = discover_openocd_scripts(exe)
+    if not scripts:
+        return ["stm32f1x", "stm32f4x", "stm32g4x", "stm32h7x"]
+    targets = sorted(p.stem for p in (scripts / "target").glob("stm32*.cfg"))
+    return targets or ["stm32f1x", "stm32f4x", "stm32g4x", "stm32h7x"]
+
+
+class OpenOCDLauncher:
+    """Starts/stops a managed OpenOCD subprocess and streams logs via callback."""
+
+    def __init__(self, on_log: Optional[Callable[[str, str], None]] = None):
+        self.on_log = on_log
+        self._proc: Optional[subprocess.Popen[str]] = None
+        self._log_thread: Optional[threading.Thread] = None
+        self._last_cmd: str = ""
+        atexit.register(self.stop)
+
+    @property
+    def running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    @property
+    def pid(self) -> Optional[int]:
+        return self._proc.pid if self.running and self._proc is not None else None
+
+    @property
+    def last_command(self) -> str:
+        return self._last_cmd
+
+    def _emit(self, level: str, text: str) -> None:
+        if self.on_log is not None:
+            self.on_log(level, text)
+
+    def start(
+        self,
+        interface: str = "cmsis-dap",
+        target: str = "stm32f4x",
+        speed_khz: int = 4000,
+        tcl_port: int = 6666,
+        telnet_port: int = 4444,
+        gdb_port: int = 3333,
+        enable_rtt: bool = False,
+        rtt_port: int = 9090,
+        rtt_ram_start: str = "0x20000000",
+        rtt_ram_size: str = "0x20000",
+        rtt_channel: int = 0,
+    ) -> dict:
+        self.stop()
+        exe = discover_openocd()
+        if not exe:
+            return {"running": False, "error": "openocd.exe not found in PATH or standard WinGet folders."}
+
+        interface_cfg_map = {
+            "cmsis-dap": "interface/cmsis-dap.cfg",
+            "daplink": "interface/cmsis-dap.cfg",
+            "stlink": "interface/stlink.cfg",
+            "jlink": "interface/jlink.cfg",
+        }
+        iface_cfg = interface_cfg_map.get(interface.lower(), "interface/cmsis-dap.cfg")
+        target_name = target if target.endswith(".cfg") else f"{target}.cfg"
+
+        cmd = [
+            exe,
+            "-f", iface_cfg,
+            "-c", "transport select swd",
+            "-f", f"target/{target_name}",
+            "-c", f"adapter speed {int(speed_khz)}",
+            "-c", f"tcl_port {int(tcl_port)}",
+            "-c", f"telnet_port {int(telnet_port)}",
+            "-c", f"gdb_port {int(gdb_port)}",
+        ]
+        if enable_rtt:
+            ram_start_int = int(rtt_ram_start, 0)
+            ram_size_int = int(rtt_ram_size, 0)
+            cmd += [
+                "-c", "init",
+                "-c", f"rtt setup 0x{ram_start_int:08X} 0x{ram_size_int:X} \"SEGGER RTT\"",
+                "-c", "rtt start",
+                "-c", f"rtt server start {int(rtt_port)} {int(rtt_channel)}",
+            ]
+
+        self._last_cmd = " ".join(cmd)
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=creationflags,
+            )
+        except OSError as exc:
+            return {"running": False, "error": f"Failed to launch OpenOCD: {exc}"}
+
+        self._emit("info", f"Launched: {self._last_cmd}")
+        self._log_thread = threading.Thread(
+            target=self._pump_output,
+            args=(self._proc,),
+            daemon=True,
+            name="CortexScope-OpenOCD-Log",
+        )
+        self._log_thread.start()
+        return {"running": True, "pid": self._proc.pid, "command": self._last_cmd}
+
+    def _pump_output(self, proc: subprocess.Popen[str]) -> None:
+        if proc.stdout is None:
+            return
+        for line in proc.stdout:
+            text = line.rstrip()
+            if not text:
+                continue
+            low = text.lower()
+            level = "error" if "error" in low else ("warn" if "warn" in low else "info")
+            self._emit(level, text)
+
+    def stop(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            self._emit("info", "OpenOCD process stopped.")

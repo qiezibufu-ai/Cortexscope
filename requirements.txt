@@ -1,0 +1,5 @@
+websockets
+pyelftools
+pyserial
+pywebview
+pyinstaller

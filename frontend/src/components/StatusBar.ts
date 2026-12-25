@@ -1,0 +1,62 @@
+import {state as s,on} from '../core/store'
+import {q,icon} from './ModalToast'
+
+export function statusBar(){
+ const el=q('#statusbar')
+ el.innerHTML=`
+  <div class="sb-group">
+   <span class="sb-item" id="sbConn"><span class="sb-dot"></span><span id="sbConnText">未连接</span></span>
+   <span class="sb-item" id="sbElf" hidden>${icon('FileCode2',12)}<span></span></span>
+   <span class="sb-item" id="sbSvd" hidden>${icon('Cpu',12)}<span></span></span>
+   <span class="sb-item sb-muted" id="sbBlocks"></span>
+  </div>
+  <div class="sb-group">
+   <span class="sb-item sb-stream" id="sbStream" hidden>${icon('Radio',12)}<span></span></span>
+   <span class="sb-item sb-mono" id="sbPerf">0 FPS | 0 点/s</span>
+   <span class="sb-item sb-brand">CortexScope Studio v2</span>
+  </div>`
+
+ let frames=0
+ let lastSamples=0
+ let lastTime=performance.now()
+
+ function update(){
+  const dot=q('.sb-dot',el)
+  dot.classList.toggle('online',!!s.driver)
+  q('#sbConnText',el).textContent=s.driver?(s.mode||s.driver):(s.online?'调试器未连接':'本地服务离线')
+
+  const elf=q('#sbElf',el)
+  elf.hidden=!s.elfLabel
+  q('span',elf).textContent=s.elfLabel
+
+  const svd=q('#sbSvd',el)
+  svd.hidden=!s.svdLabel
+  q('span',svd).textContent=s.svdLabel
+
+  q('#sbBlocks',el).textContent=s.summary
+
+  const stream=q('#sbStream',el)
+  stream.hidden=!s.stream
+  q('span',stream).textContent=s.stream?`Stream · ${s.streams.length}`:''
+ }
+
+ function tick(){
+  frames++
+  const now=performance.now()
+  if(now-lastTime>=1000){
+   const sps=Math.round((s.sampleCount-lastSamples)*1000/(now-lastTime))
+   q('#sbPerf',el).textContent=`${frames} FPS | ${sps} 点/s`
+   frames=0
+   lastSamples=s.sampleCount
+   lastTime=now
+  }
+  requestAnimationFrame(tick)
+ }
+
+ on('status',update)
+ on('elf',update)
+ on('svd',update)
+ on('channels',update)
+ update()
+ requestAnimationFrame(tick)
+}
