@@ -33,6 +33,32 @@ class TestSVDParser(unittest.TestCase):
         self.assertIn("bitOffset", f0)
         self.assertIn("bitWidth", f0)
 
+    def test_forward_derived_from_and_cluster_and_read_action(self):
+        import tempfile, os
+        xml = """<device><name>TESTMCU</name><peripherals>
+          <peripheral derivedFrom="TIM_BASE"><name>TIM2</name><baseAddress>0x40000000</baseAddress></peripheral>
+          <peripheral><name>TIM_BASE</name><baseAddress>0x40010000</baseAddress>
+            <registers>
+              <register><name>DR</name><addressOffset>0x0</addressOffset><readAction>clear</readAction></register>
+              <cluster><name>CH%s</name><dim>2</dim><dimIncrement>4</dimIncrement><dimIndex>0,1</dimIndex><addressOffset>0x10</addressOffset>
+                <register><name>CCR</name><addressOffset>0x0</addressOffset></register>
+              </cluster>
+            </registers>
+          </peripheral>
+        </peripherals></device>"""
+        with tempfile.NamedTemporaryFile("w", suffix=".svd", delete=False, encoding="utf-8") as tf:
+            tf.write(xml)
+            path = tf.name
+        try:
+            parsed = SVDParser(path).parse()
+            tim2 = next(p for p in parsed["peripherals"] if p["name"] == "TIM2")
+            rnames = [r["shortName"] for r in tim2["registers"]]
+            self.assertEqual(rnames, ["DR", "CH0_CCR", "CH1_CCR"])
+            self.assertEqual(tim2["registers"][0].get("readAction"), "clear")
+            self.assertEqual(tim2["registers"][2]["address"], "0x40000014")
+        finally:
+            os.unlink(path)
+
 
 if __name__ == "__main__":
     unittest.main()

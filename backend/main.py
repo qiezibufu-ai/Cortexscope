@@ -1,4 +1,4 @@
-"""CortexScope Studio v2 entrypoint: dynamic HTTP/WS servers + pywebview frameless desktop shell."""
+"""CortexScope Studio v2 entrypoint: dynamic HTTP/WS servers + pywebview desktop shell."""
 
 from __future__ import annotations
 
@@ -6,12 +6,15 @@ import argparse
 import asyncio
 import ctypes
 import functools
-import socket
+import json
+import secrets
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Dict, IO, Optional
 
 import websockets
 
@@ -22,6 +25,8 @@ if str(_ROOT) not in sys.path:
 
 from backend.server import CortexScopeServer
 
+WINDOW_STATE_PATH = Path.home() / ".cortexscope" / "window_state.json"
+
 
 def _get_web_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -29,10 +34,70 @@ def _get_web_dir() -> Path:
     return Path(__file__).resolve().parent / "web_dist"
 
 
-def _pick_free_port(preferred: int = 0) -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", preferred))
-        return int(s.getsockname()[1])
+def _is_rect_on_any_monitor(x: int, y: int, w: int, h: int) -> bool:
+    """Return True if at least a title-bar strip intersects any active Windows monitor work area."""
+    if not sys.platform.startswith("win"):
+        return True
+    try:
+        from ctypes import wintypes
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", wintypes.DWORD)]
+
+        user32 = ctypes.windll.user32
+        rc = RECT(x, y, x + max(100, w), y + 40)
+        hmon = user32.MonitorFromRect(ctypes.byref(rc), 0)  # MONITOR_DEFAULTTONULL
+        if not hmon:
+            return False
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return False
+        return (
+            rc.right > mi.rcWork.left + 80
+            and rc.left < mi.rcWork.right - 80
+            and rc.bottom > mi.rcWork.top + 20
+            and rc.top < mi.rcWork.bottom - 40
+        )
+    except Exception:
+        return True
+
+
+def _load_window_state() -> dict:
+    try:
+        if WINDOW_STATE_PATH.is_file():
+            data = json.loads(WINDOW_STATE_PATH.read_text(encoding="utf-8"))
+            w = max(1024, min(7680, int(data.get("width", 1440))))
+            h = max(680, min(4320, int(data.get("height", 900))))
+            x = data.get("x")
+            y = data.get("y")
+            if isinstance(x, int) and isinstance(y, int) and _is_rect_on_any_monitor(x, y, w, h):
+                return {"width": w, "height": h, "x": x, "y": y, "maximized": bool(data.get("maximized", False))}
+            return {"width": w, "height": h, "maximized": bool(data.get("maximized", False))}
+    except Exception:
+        pass
+    return {"width": 1440, "height": 900, "maximized": False}
+
+
+def _save_window_state(window, is_max: bool, normal_bounds: Optional[dict] = None) -> None:
+    try:
+        WINDOW_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if is_max and normal_bounds:
+            payload = {**normal_bounds, "maximized": True}
+        else:
+            payload = {
+                "width": int(window.width),
+                "height": int(window.height),
+                "x": int(window.x),
+                "y": int(window.y),
+                "maximized": bool(is_max),
+            }
+        WINDOW_STATE_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
 
 class _QuietHandler(SimpleHTTPRequestHandler):
@@ -40,15 +105,22 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         return
 
 
-def _start_http_server(web_dir: Path, port: int) -> ThreadingHTTPServer:
+def _start_http_server(web_dir: Path, port: int) -> tuple[ThreadingHTTPServer, int]:
     handler = functools.partial(_QuietHandler, directory=str(web_dir))
     httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    actual_port = int(httpd.server_address[1])
     thread = threading.Thread(target=httpd.serve_forever, daemon=True, name="CortexScope-HTTP")
     thread.start()
-    return httpd
+    return httpd, actual_port
 
 
-def _run_ws_server(server: CortexScopeServer, ws_port: int, stop_event: threading.Event) -> None:
+def _run_ws_server(
+    server: CortexScopeServer,
+    requested_port: int,
+    stop_event: threading.Event,
+    bound_port: list[int],
+    ready_event: threading.Event,
+) -> None:
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
@@ -56,16 +128,22 @@ def _run_ws_server(server: CortexScopeServer, ws_port: int, stop_event: threadin
         async with websockets.serve(
             server.ws_handler,
             "127.0.0.1",
-            ws_port,
+            requested_port,
             max_size=128 * 1024 * 1024,
             ping_interval=20,
             ping_timeout=20,
-        ):
+        ) as ws_srv:
+            sock = ws_srv.sockets[0]
+            bound_port[0] = int(sock.getsockname()[1])
+            ready_event.set()
             while not stop_event.is_set():
                 await asyncio.sleep(0.1)
 
     try:
         loop.run_until_complete(runner())
+    except Exception:
+        ready_event.set()
+        raise
     finally:
         loop.close()
 
@@ -89,6 +167,8 @@ class WindowAPI:
     def __init__(self) -> None:
         self._window = None
         self._chrome = None
+        self._open_files: Dict[str, tuple[str, IO[str]]] = {}
+        self._file_seq = 0
 
     def set_window(self, window) -> None:
         self._window = window
@@ -182,35 +262,87 @@ class WindowAPI:
         Path(out_path).write_text(content, encoding="utf-8")
         return out_path
 
+    def open_save_file(self, default_name: str, ext_label: str = "CSV Files (*.csv)") -> dict:
+        if not self._window:
+            return {"handle": "", "path": ""}
+        import webview
+        dialog_type = getattr(getattr(webview, "FileDialog", None), "SAVE", webview.SAVE_DIALOG)
+        result = self._window.create_file_dialog(
+            dialog_type,
+            save_filename=default_name,
+            file_types=(ext_label, "All files (*.*)"),
+        )
+        if not result:
+            return {"handle": "", "path": ""}
+        out_path = result if isinstance(result, str) else result[0]
+        fh = open(out_path, "w", encoding="utf-8", newline="")
+        self._file_seq += 1
+        handle = f"f{self._file_seq}"
+        self._open_files[handle] = (out_path, fh)
+        return {"handle": handle, "path": out_path}
+
+    def write_save_chunk(self, handle: str, text: str) -> bool:
+        entry = self._open_files.get(handle)
+        if entry is None:
+            return False
+        _, fh = entry
+        fh.write(text)
+        return True
+
+    def close_save_file(self, handle: str) -> str:
+        entry = self._open_files.pop(handle, None)
+        if entry is None:
+            return ""
+        path, fh = entry
+        fh.close()
+        return path
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="CortexScope Studio v2")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
     parser.add_argument("--ws-port", type=int, default=0, help="WebSocket port (0 = auto)")
+    parser.add_argument("--elf", type=str, default="", help="ELF/AXF file to auto-parse on startup")
+    parser.add_argument("--workspace", type=str, default="", help="Workspace name to auto-load on startup")
     parser.add_argument("--self-test", action="store_true", help="Verify startup/imports/ports and exit 0")
     args = parser.parse_args()
 
     web_dir = _get_web_dir()
-    http_port = _pick_free_port(args.http_port)
-    ws_port = _pick_free_port(args.ws_port)
-
-    server = CortexScopeServer()
+    ws_token = None if args.headless else secrets.token_urlsafe(16)
+    server = CortexScopeServer(auth_token=ws_token)
     stop_event = threading.Event()
-    httpd = _start_http_server(web_dir, http_port)
+    httpd, http_port = _start_http_server(web_dir, args.http_port)
+
+    bound_ws_port = [0]
+    ws_ready = threading.Event()
     ws_thread = threading.Thread(
         target=_run_ws_server,
-        args=(server, ws_port, stop_event),
+        args=(server, args.ws_port, stop_event, bound_ws_port, ws_ready),
         daemon=True,
         name="CortexScope-WS",
     )
     ws_thread.start()
+    ws_ready.wait(timeout=5.0)
+    ws_port = bound_ws_port[0]
+    if ws_port <= 0:
+        httpd.shutdown()
+        server.shutdown()
+        print("[CortexScope v2] ERROR: WebSocket server failed to bind", flush=True)
+        return 1
 
-    url = f"http://127.0.0.1:{http_port}/?ws_port={ws_port}"
+    params = {"ws_port": str(ws_port)}
+    if ws_token:
+        params["token"] = ws_token
+    if args.elf:
+        params["elf"] = args.elf
+    if args.workspace:
+        params["workspace"] = args.workspace
+    url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
     print(f"[CortexScope v2] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
-        time.sleep(0.3)
+        time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
@@ -230,12 +362,13 @@ def main() -> int:
         return 0
 
     import webview
+    win_state = _load_window_state()
     api = WindowAPI()
-    window = webview.create_window(
+    create_kwargs = dict(
         title="CortexScope Studio v2",
         url=url,
-        width=1440,
-        height=900,
+        width=win_state["width"],
+        height=win_state["height"],
         min_size=(1024, 680),
         resizable=True,
         frameless=False,
@@ -243,7 +376,32 @@ def main() -> int:
         background_color="#1e1f22",
         js_api=api,
     )
+    if "x" in win_state and "y" in win_state:
+        create_kwargs["x"] = win_state["x"]
+        create_kwargs["y"] = win_state["y"]
+    window = webview.create_window(**create_kwargs)
     api.set_window(window)
+
+    normal_bounds = {
+        "width": win_state["width"],
+        "height": win_state["height"],
+        **({"x": win_state["x"], "y": win_state["y"]} if "x" in win_state and "y" in win_state else {}),
+    }
+
+    def track_bounds(*_a) -> None:
+        if not api.is_maximized():
+            normal_bounds["width"] = int(window.width)
+            normal_bounds["height"] = int(window.height)
+            normal_bounds["x"] = int(window.x)
+            normal_bounds["y"] = int(window.y)
+
+    window.events.resized += track_bounds
+    window.events.moved += track_bounds
+
+    def on_closing() -> None:
+        _save_window_state(window, api.is_maximized(), normal_bounds)
+
+    window.events.closing += on_closing
 
     if sys.platform.startswith("win"):
         WinChrome = _load_winchrome()
@@ -257,19 +415,24 @@ def main() -> int:
             chrome = WinChrome.Attach(form, wv, 40, 46)
             api.set_chrome(chrome)
 
-            def on_wv_ready(sender, args) -> None:
-                if not args.IsSuccess or sender.CoreWebView2 is None:
+            def apply_wv_settings(cwv) -> None:
+                cwv.Settings.IsNonClientRegionSupportEnabled = True
+                cwv.Settings.IsZoomControlEnabled = False
+                chrome.SetCoreWebView2(cwv)
+
+            def on_wv_ready(sender, event_args) -> None:
+                if not event_args.IsSuccess or sender.CoreWebView2 is None:
                     return
-                sender.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = True
-                chrome.SetCoreWebView2(sender.CoreWebView2)
+                apply_wv_settings(sender.CoreWebView2)
                 if not navigated_with_nc[0] and sender.Source is not None:
                     navigated_with_nc[0] = True
                     sender.CoreWebView2.Navigate(sender.Source.AbsoluteUri)
 
             wv.CoreWebView2InitializationCompleted += on_wv_ready
             if wv.CoreWebView2 is not None:
-                wv.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = True
-                chrome.SetCoreWebView2(wv.CoreWebView2)
+                apply_wv_settings(wv.CoreWebView2)
+            if win_state.get("maximized"):
+                chrome.ToggleMaximize()
 
         window.events.before_show += on_before_show
 

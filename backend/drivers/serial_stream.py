@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import serial
 from serial.tools import list_ports
 
 from .base import BaseStreamSource
-from .rtt_stream import FrameStreamDecoder
+from .rtt_stream import FrameStreamDecoder, _ChunkTimestamper
 
 
 def list_serial_ports() -> List[Dict[str, str]]:
@@ -22,20 +22,25 @@ def list_serial_ports() -> List[Dict[str, str]]:
 
 
 class SerialStreamSource(BaseStreamSource):
-    """High-speed serial stream source supporting JustFloat / FireWater / Custom Binary."""
+    """High-speed serial stream source supporting JustFloat / cortex_seq / FireWater / Custom Binary."""
 
     def __init__(
         self,
         port: str,
         baudrate: int = 921600,
         protocol: str = "justfloat",
-        channel_count: int = 6,
+        channel_count: int = 8,
+        sample_rate_hz: float = 0.0,
+        t0: Optional[float] = None,
     ):
         super().__init__(f"Serial ({port} @ {baudrate})")
         self.port = port
         self.baudrate = int(baudrate)
         self.protocol = protocol
         self.channel_count = channel_count
+        self.sample_rate_hz = float(sample_rate_hz) if sample_rate_hz else 0.0
+        self.t0 = t0
+        self.decoder: Optional[FrameStreamDecoder] = None
         self._ser: Optional[serial.Serial] = None
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -44,6 +49,9 @@ class SerialStreamSource(BaseStreamSource):
         self,
         on_sample: Callable[[float, List[float]], None],
         on_text: Callable[[str], None] | None = None,
+        on_batch: Optional[Callable[[List[Tuple[float, List[float]]]], None]] = None,
+        on_stop: Optional[Callable[[str], None]] = None,
+        on_diag: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> bool:
         self.stop()
         try:
@@ -61,7 +69,7 @@ class SerialStreamSource(BaseStreamSource):
         self.last_error = ""
         self._thread = threading.Thread(
             target=self._reader_loop,
-            args=(on_sample, on_text),
+            args=(on_sample, on_text, on_batch, on_stop, on_diag),
             daemon=True,
             name=f"CortexScope-Serial-{self.port}",
         )
@@ -72,24 +80,44 @@ class SerialStreamSource(BaseStreamSource):
         self,
         on_sample: Callable[[float, List[float]], None],
         on_text: Callable[[str], None] | None,
+        on_batch: Optional[Callable[[List[Tuple[float, List[float]]]], None]],
+        on_stop: Optional[Callable[[str], None]],
+        on_diag: Optional[Callable[[Dict[str, Any]], None]],
     ) -> None:
-        decoder = FrameStreamDecoder(self.protocol, self.channel_count)
-        t0 = time.perf_counter()
+        decoder = FrameStreamDecoder(self.protocol, self.channel_count, on_diag=on_diag)
+        self.decoder = decoder
+        t0 = self.t0 if self.t0 is not None else time.perf_counter()
+        stamper = _ChunkTimestamper(self.sample_rate_hz, t0)
+        chunk_frames: List[List[float]] = []
+        chunk_gaps: List[int] = []
 
-        def emit_frame(vals: List[float]) -> None:
-            on_sample(time.perf_counter() - t0, vals)
+        def collect_frame(vals: List[float]) -> None:
+            chunk_frames.append(vals)
+            chunk_gaps.append(decoder.pending_seq_gap)
+            decoder.pending_seq_gap = 0
 
         try:
             while not self._stop_event.is_set() and self._ser is not None:
                 waiting = self._ser.in_waiting
                 chunk = self._ser.read(max(1, min(waiting or 64, 4096)))
                 if chunk:
-                    decoder.feed(chunk, emit_frame, on_text)
+                    chunk_frames.clear()
+                    chunk_gaps.clear()
+                    decoder.feed(chunk, collect_frame, on_text)
+                    if chunk_frames:
+                        stamped = stamper.stamp(chunk_frames, chunk_gaps)
+                        if on_batch is not None:
+                            on_batch(stamped)
+                        else:
+                            for ts, vals in stamped:
+                                on_sample(ts, vals)
         except Exception as exc:
             if not self._stop_event.is_set():
                 self.last_error = str(exc)
         finally:
             self.running = False
+            if on_stop is not None and not self._stop_event.is_set():
+                on_stop(self.last_error or "Serial stream closed")
 
     def stop(self) -> None:
         self._stop_event.set()

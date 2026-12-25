@@ -52,6 +52,8 @@ class SymbolNode:
     array_len: Optional[int] = None
     bit_offset: Optional[int] = None
     bit_size: Optional[int] = None
+    enums: Optional[Dict[str, str]] = None
+    inferred_type: bool = False
     children: List["SymbolNode"] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -71,6 +73,10 @@ class SymbolNode:
         if self.bit_offset is not None and self.bit_size is not None:
             out["bitOffset"] = self.bit_offset
             out["bitSize"] = self.bit_size
+        if self.enums:
+            out["enums"] = self.enums
+        if self.inferred_type:
+            out["inferredType"] = True
         return out
 
 
@@ -81,10 +87,11 @@ class ELFDwarfParser:
         self.target = target
         self.ram_regions: List[Tuple[int, int]] = []
         self.sections_info: List[Dict[str, Any]] = []
+        self.rtt_cb: Optional[Dict[str, Any]] = None
         self._ptr_size = 4
 
     def parse_with_metadata(self) -> Dict[str, Any]:
-        """Parse ELF and return {'symbols': [...], 'count': int, 'sections': [...]}."""
+        """Parse ELF and return {'symbols': [...], 'count': int, 'sections': [...], 'rtt_cb': ...}."""
         if isinstance(self.target, bytes):
             symbols = self._parse_stream(io.BytesIO(self.target))
         else:
@@ -96,6 +103,7 @@ class ELFDwarfParser:
             "symbols": symbols,
             "count": len(symbols),
             "sections": self.sections_info,
+            "rtt_cb": self.rtt_cb,
         }
 
     def parse(self) -> List[Dict[str, Any]]:
@@ -130,13 +138,44 @@ class ELFDwarfParser:
     def _parse_stream(self, stream: io.BufferedIOBase | io.BytesIO) -> List[Dict[str, Any]]:
         elffile = ELFFile(stream)
         self._extract_ram_regions(elffile)
+        self.rtt_cb = None
 
         symbols: List[Dict[str, Any]] = []
         if elffile.has_dwarf_info():
             symbols = self._parse_dwarf(elffile)
 
+        # Always scan .symtab and merge missing RAM objects (e.g. _SEGGER_RTT compiled without -g)
+        symtab_symbols = self._parse_symtab(elffile)
         if not symbols:
-            symbols = self._parse_symtab(elffile)
+            symbols = symtab_symbols
+        elif symtab_symbols:
+            existing_names = {s["name"] for s in symbols}
+            existing_addrs = {s["address_num"] for s in symbols}
+            for sym in symtab_symbols:
+                if sym["name"] not in existing_names and sym["address_num"] not in existing_addrs:
+                    symbols.append(sym)
+                    existing_names.add(sym["name"])
+                    existing_addrs.add(sym["address_num"])
+            symbols.sort(key=lambda s: s["name"].lower())
+
+        # Discover exact _SEGGER_RTT control block address & size
+        for sym in symbols:
+            if sym["name"] == "_SEGGER_RTT" and sym.get("address_num"):
+                self.rtt_cb = {
+                    "address": sym["address"],
+                    "address_num": sym["address_num"],
+                    "size": max(int(sym.get("size") or 0), 64),
+                }
+                break
+        if self.rtt_cb is None:
+            for sym in symtab_symbols:
+                if sym["name"] == "_SEGGER_RTT" and sym.get("address_num"):
+                    self.rtt_cb = {
+                        "address": sym["address"],
+                        "address_num": sym["address_num"],
+                        "size": max(int(sym.get("size") or 0), 64),
+                    }
+                    break
         return symbols
 
     def _parse_symtab(self, elffile: ELFFile) -> List[Dict[str, Any]]:
@@ -168,6 +207,7 @@ class ELFDwarfParser:
                     "type": self._guess_primitive_type(var_size),
                     "offset": 0,
                     "is_struct": False,
+                    "inferredType": True,
                     "children": [],
                 })
         symbols.sort(key=lambda s: s["name"].lower())
@@ -392,7 +432,21 @@ class ELFDwarfParser:
 
         if tag == "DW_TAG_enumeration_type":
             size = int(type_die.attributes["DW_AT_byte_size"].value) if "DW_AT_byte_size" in type_die.attributes else 4
-            return SymbolNode(name=name, address=current_addr, size=size, data_type=self._guess_int_type(size, signed=True), offset=member_offset)
+            enums: Dict[str, str] = {}
+            for ev in type_die.iter_children():
+                if ev.tag != "DW_TAG_enumerator":
+                    continue
+                ev_name = self._die_name(ev)
+                if ev_name and "DW_AT_const_value" in ev.attributes:
+                    enums[str(int(ev.attributes["DW_AT_const_value"].value))] = ev_name
+            return SymbolNode(
+                name=name,
+                address=current_addr,
+                size=size,
+                data_type=self._guess_int_type(size, signed=True),
+                offset=member_offset,
+                enums=enums or None,
+            )
 
         if tag in ("DW_TAG_structure_type", "DW_TAG_union_type", "DW_TAG_class_type"):
             if type_die.offset in visited:
@@ -405,6 +459,20 @@ class ELFDwarfParser:
 
             parent = SymbolNode(name=name, address=current_addr, size=size, data_type=type_str, offset=member_offset, is_struct=True)
             for member in type_die.iter_children():
+                if member.tag == "DW_TAG_inheritance":
+                    b_offset = self._decode_member_offset(member)
+                    b_type_die = self._get_type_die(member)
+                    if b_type_die is not None:
+                        base_node = self._build_type_tree(
+                            name=name,
+                            base_addr=current_addr,
+                            member_offset=b_offset,
+                            type_die=b_type_die,
+                            visited=next_visited,
+                            depth=depth + 1,
+                        )
+                        parent.children.extend(base_node.children)
+                    continue
                 if member.tag != "DW_TAG_member":
                     continue
                 if member.attributes.get("DW_AT_declaration"):
@@ -416,7 +484,16 @@ class ELFDwarfParser:
                 bit_offset, bit_size = self._decode_bitfield(member, m_size)
                 if bit_offset is not None and "DW_AT_data_bit_offset" in member.attributes:
                     total_bits = int(member.attributes["DW_AT_data_bit_offset"].value)
-                    m_offset = (total_bits // (m_size * 8)) * m_size
+                    if size > 0 and m_size > size:
+                        m_size = 1 if size == 1 else (2 if size <= 2 else 4)
+                    unit_bits = max(8, m_size * 8)
+                    m_offset = (total_bits // unit_bits) * m_size
+                    if size > 0 and m_offset + m_size > size:
+                        m_offset = max(0, total_bits // 8)
+                        bit_offset = total_bits % 8
+                        m_size = max(1, min(m_size, size - m_offset))
+                    else:
+                        bit_offset = total_bits % unit_bits
 
                 child_node = self._build_type_tree(
                     name=f"{name}.{m_name}",
@@ -426,6 +503,8 @@ class ELFDwarfParser:
                     visited=next_visited,
                     depth=depth + 1,
                 )
+                if bit_offset is not None and bit_size is not None:
+                    child_node.size = m_size
                 child_node.bit_offset = bit_offset
                 child_node.bit_size = bit_size
                 parent.children.append(child_node)

@@ -9,7 +9,7 @@ from backend.elf_parser import ELFDwarfParser
 def build_minimal_elf32_with_symtab() -> bytes:
     """Create a valid little-endian ARM ELF32 containing .data, .symtab, .strtab, .shstrtab."""
     shstrtab = b"\x00.shstrtab\x00.data\x00.symtab\x00.strtab\x00"
-    strtab = b"\x00foc_iq\x00foc_id\x00flash_const\x00"
+    strtab = b"\x00foc_iq\x00foc_id\x00flash_const\x00_SEGGER_RTT\x00"
 
     # Elf32_Sym: st_name, st_value, st_size, st_info, st_other, st_shndx
     # STT_OBJECT = 1, STB_GLOBAL = 1 => st_info = 0x11
@@ -17,7 +17,8 @@ def build_minimal_elf32_with_symtab() -> bytes:
     sym1 = struct.pack("<IIIBBH", 1, 0x20000100, 4, 0x11, 0, 2)       # foc_iq in RAM
     sym2 = struct.pack("<IIIBBH", 8, 0x20000104, 4, 0x11, 0, 2)       # foc_id in RAM
     sym3 = struct.pack("<IIIBBH", 15, 0x08001000, 4, 0x11, 0, 0)      # flash_const (not writable RAM)
-    symtab = sym0 + sym1 + sym2 + sym3
+    sym4 = struct.pack("<IIIBBH", 27, 0x20000200, 168, 0x11, 0, 2)    # _SEGGER_RTT in RAM
+    symtab = sym0 + sym1 + sym2 + sym3 + sym4
 
     ehdr_size = 52
     shdr_size = 40
@@ -58,9 +59,12 @@ class TestELFDwarfParser(unittest.TestCase):
         parser = ELFDwarfParser(elf_bytes)
         meta = parser.parse_with_metadata()
         names = [s["name"] for s in meta["symbols"]]
-        self.assertEqual(names, ["foc_id", "foc_iq"])
-        self.assertEqual(meta["symbols"][0]["address"], "0x20000104")
-        self.assertEqual(meta["symbols"][1]["address"], "0x20000100")
+        self.assertEqual(names, ["_SEGGER_RTT", "foc_id", "foc_iq"])
+        self.assertEqual(meta["symbols"][1]["address"], "0x20000104")
+        self.assertEqual(meta["symbols"][2]["address"], "0x20000100")
+        self.assertIsNotNone(meta["rtt_cb"])
+        self.assertEqual(meta["rtt_cb"]["address"], "0x20000200")
+        self.assertEqual(meta["rtt_cb"]["size"], 168)
         self.assertTrue(len(meta["sections"]) >= 1)
 
 

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import socket
 import struct
 import threading
@@ -12,6 +13,7 @@ import unittest
 import websockets
 
 from backend.drivers.rtt_stream import JUSTFLOAT_TAIL
+from backend.memory_packer import MemoryPacker
 from backend.protocol import (
     FRAME_TYPE_STREAM,
     FRAME_TYPE_WATCH,
@@ -20,6 +22,11 @@ from backend.protocol import (
     encode_watch_batch,
 )
 from backend.server import CortexScopeServer
+
+
+def _unwrap_catch(cmd: str) -> str:
+    m = re.match(r'^set __rc \[catch \{(.*)\} __res\]; format "%d\|%s" \$__rc \$__res$', cmd, re.S)
+    return m.group(1) if m else cmd
 
 
 def _free_port() -> int:
@@ -88,23 +95,28 @@ class TestProtocolAndServer(unittest.TestCase):
                 buf += chunk
                 while b"\x1a" in buf:
                     raw_cmd, buf = buf.split(b"\x1a", 1)
-                    cmd = raw_cmd.decode("utf-8").strip()
-                    if cmd == "version":
+                    outer = raw_cmd.decode("utf-8").strip()
+                    inner = _unwrap_catch(outer)
+                    wrapped = outer != inner
+                    if inner == "version":
                         conn.sendall(b"OpenOCD 0.12.0\x1a")
-                    elif cmd.startswith("read_memory"):
-                        _, addr_s, _w, cnt_s = cmd.split()
+                    elif inner.startswith("read_memory"):
+                        _, addr_s, _w, cnt_s = inner.split()
                         off = int(addr_s, 16) - 0x20000100
                         cnt = int(cnt_s)
                         vals = struct.unpack_from(f"<{cnt}I", mem, off)
-                        conn.sendall((" ".join(f"0x{v:08x}" for v in vals) + "\x1a").encode())
-                    elif cmd.startswith("write_memory"):
-                        parts = cmd.split()
+                        body = " ".join(f"0x{v:08x}" for v in vals)
+                        conn.sendall(((f"0|{body}" if wrapped else body) + "\x1a").encode())
+                    elif inner.startswith("write_memory"):
+                        parts = inner.split()
                         off = int(parts[1], 16) - 0x20000100
-                        val_hex = cmd.split("{")[1].split("}")[0].strip()
+                        val_hex = inner.split("{")[1].split("}")[0].strip()
                         struct.pack_into("<I", mem, off, int(val_hex, 16))
-                        conn.sendall(b"\x1a")
+                        conn.sendall(((f"0|" if wrapped else "") + "\x1a").encode())
+                    elif inner == "[target current] curstate":
+                        conn.sendall(b"0|running\x1a")
                     else:
-                        conn.sendall(b"\x1a")
+                        conn.sendall(b"0|\x1a")
 
         def rtt_handler(conn: socket.socket):
             try:
@@ -147,6 +159,7 @@ class TestProtocolAndServer(unittest.TestCase):
                     }))
                     await ws.send(json.dumps({
                         "cmd": "write_var",
+                        "reqId": 42,
                         "address": "0x20000100",
                         "size": 4,
                         "type": "float",
@@ -169,6 +182,8 @@ class TestProtocolAndServer(unittest.TestCase):
                         else:
                             obj = json.loads(msg)
                             if obj.get("type") == "write_ack" and obj.get("ok"):
+                                self.assertEqual(obj.get("reqId"), 42)
+                                self.assertEqual(obj.get("status"), "verified")
                                 self.assertAlmostEqual(obj["readback_value"], 6.25, places=4)
                                 got_write_ok = True
 
@@ -180,6 +195,69 @@ class TestProtocolAndServer(unittest.TestCase):
         asyncio.run(run())
         tcl_thread.join(timeout=2)
         rtt_thread.join(timeout=2)
+
+    def test_write_var_mismatch_and_mmio_protections(self):
+        class StubClient:
+            connected = True
+            last_error = ""
+            def __init__(self, read_val: bytes):
+                self._rv = read_val
+            def write_memory(self, addr: int, data: bytes) -> bool:
+                return True
+            def read_memory(self, addr: int, length: int) -> bytes:
+                return self._rv
+
+        srv = CortexScopeServer()
+        # Mismatch: wrote 6.25f, hardware returned 1.0f
+        srv.active_client = StubClient(struct.pack("<f", 1.0))  # type: ignore[assignment]
+        res = srv._write_var_sync({"reqId": 7, "address": "0x20000100", "size": 4, "type": "float", "value": 6.25})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "mismatch")
+        self.assertEqual(res["reqId"], 7)
+
+        # Read-only rejected
+        ro = srv._write_var_sync({"reqId": 8, "address": "0x40012C00", "size": 4, "type": "uint32", "value": 1, "access": "read-only"})
+        self.assertFalse(ro["ok"])
+        self.assertEqual(ro["status"], "failed")
+
+        # W1C bitfield RMW rejected
+        w1c = srv._write_var_sync({
+            "reqId": 9, "address": "0x40012C10", "size": 4, "type": "uint32", "value": 1,
+            "bitOffset": 0, "bitSize": 1, "modifiedWriteValues": "oneToClear",
+        })
+        self.assertFalse(w1c["ok"])
+        self.assertEqual(w1c["status"], "failed")
+
+        # Write-only skips readback and returns unverified
+        wo = srv._write_var_sync({"reqId": 10, "address": "0x40020018", "size": 4, "type": "uint32", "value": 1, "access": "write-only"})
+        self.assertTrue(wo["ok"])
+        self.assertEqual(wo["status"], "unverified")
+
+        # readAction=clear bitfield RMW rejected (never reads register!)
+        rc_rmw = srv._write_var_sync({
+            "reqId": 11, "address": "0x40011004", "size": 4, "type": "uint32", "value": 1,
+            "bitOffset": 0, "bitSize": 1, "readAction": "clear",
+        })
+        self.assertFalse(rc_rmw["ok"])
+        self.assertEqual(rc_rmw["status"], "failed")
+
+        # +Inf float readback must be JSON-safe (None instead of Infinity)
+        srv.active_client = StubClient(struct.pack("<f", math.inf))  # type: ignore[assignment]
+        inf_res = srv._write_var_sync({"reqId": 12, "address": "0x20000100", "size": 4, "type": "float", "value": math.inf})
+        self.assertIsNone(inf_res["readback_value"])
+        json.dumps(inf_res, allow_nan=False)
+
+        # Unsafe periodic MMIO skipped from memory_packer blocks
+        packer = MemoryPacker()
+        blocks, specs = packer.pack_watch_items([
+            {"name": "GPIOA->BSRR", "address": "0x40020018", "size": 4, "type": "uint32", "access": "write-only"},
+            {"name": "USART1->DR", "address": "0x40011004", "size": 4, "type": "uint32", "readAction": "clear"},
+            {"name": "foc_iq", "address": "0x20000100", "size": 4, "type": "float"},
+        ])
+        self.assertEqual(len(blocks), 1)
+        self.assertFalse(specs[0].pollable)
+        self.assertFalse(specs[1].pollable)
+        self.assertTrue(specs[2].pollable)
 
     def test_window_api_file_filters_valid_for_pywebview(self):
         from webview.util import parse_file_type

@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -56,11 +57,17 @@ def list_stm32_targets(openocd_exe: Optional[str] = None) -> List[str]:
 class OpenOCDLauncher:
     """Starts/stops a managed OpenOCD subprocess and streams logs via callback."""
 
-    def __init__(self, on_log: Optional[Callable[[str, str], None]] = None):
+    def __init__(
+        self,
+        on_log: Optional[Callable[[str, str], None]] = None,
+        on_exit: Optional[Callable[[int], None]] = None,
+    ):
         self.on_log = on_log
+        self.on_exit = on_exit
         self._proc: Optional[subprocess.Popen[str]] = None
         self._log_thread: Optional[threading.Thread] = None
         self._last_cmd: str = ""
+        self._stopping = False
         atexit.register(self.stop)
 
     @property
@@ -92,6 +99,7 @@ class OpenOCDLauncher:
         rtt_ram_start: str = "0x20000000",
         rtt_ram_size: str = "0x20000",
         rtt_channel: int = 0,
+        rtt_polling_interval_ms: int = 2,
     ) -> dict:
         self.stop()
         exe = discover_openocd()
@@ -120,17 +128,20 @@ class OpenOCDLauncher:
         if enable_rtt:
             ram_start_int = int(rtt_ram_start, 0)
             ram_size_int = int(rtt_ram_size, 0)
+            poll_ms = max(1, int(rtt_polling_interval_ms))
             cmd += [
                 "-c", "init",
-                "-c", f"rtt setup 0x{ram_start_int:08X} 0x{ram_size_int:X} \"SEGGER RTT\"",
+                "-c", f'rtt setup 0x{ram_start_int:08X} 0x{ram_size_int:X} "SEGGER RTT"',
+                "-c", f"rtt polling_interval {poll_ms}",
                 "-c", "rtt start",
                 "-c", f"rtt server start {int(rtt_port)} {int(rtt_channel)}",
             ]
 
         self._last_cmd = " ".join(cmd)
+        self._stopping = False
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
-            self._proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -143,28 +154,50 @@ class OpenOCDLauncher:
         except OSError as exc:
             return {"running": False, "error": f"Failed to launch OpenOCD: {exc}"}
 
+        self._proc = proc
         self._emit("info", f"Launched: {self._last_cmd}")
         self._log_thread = threading.Thread(
             target=self._pump_output,
-            args=(self._proc,),
+            args=(proc,),
             daemon=True,
             name="CortexScope-OpenOCD-Log",
         )
         self._log_thread.start()
-        return {"running": True, "pid": self._proc.pid, "command": self._last_cmd}
+
+        # Brief check for immediate startup failures (port conflict, missing probe, bad cfg)
+        time.sleep(0.25)
+        rc = proc.poll()
+        if rc is not None:
+            if self._proc is proc:
+                self._proc = None
+            return {
+                "running": False,
+                "exit_code": rc,
+                "error": f"OpenOCD exited immediately (code {rc}). Check OpenOCD log tab.",
+            }
+        return {"running": True, "pid": proc.pid, "command": self._last_cmd}
 
     def _pump_output(self, proc: subprocess.Popen[str]) -> None:
-        if proc.stdout is None:
-            return
-        for line in proc.stdout:
-            text = line.rstrip()
-            if not text:
-                continue
-            low = text.lower()
-            level = "error" if "error" in low else ("warn" if "warn" in low else "info")
-            self._emit(level, text)
+        if proc.stdout is not None:
+            for line in proc.stdout:
+                text = line.rstrip()
+                if not text:
+                    continue
+                low = text.lower()
+                level = "error" if "error" in low else ("warn" if "warn" in low else "info")
+                self._emit(level, text)
+        rc = proc.wait()
+        unexpected = False
+        if self._proc is proc:
+            self._proc = None
+            unexpected = not self._stopping
+        if unexpected:
+            self._emit("error" if rc != 0 else "info", f"OpenOCD exited (code {rc}).")
+            if self.on_exit is not None:
+                self.on_exit(rc)
 
     def stop(self) -> None:
+        self._stopping = True
         proc = self._proc
         self._proc = None
         if proc is None:

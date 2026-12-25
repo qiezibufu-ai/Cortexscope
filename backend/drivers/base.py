@@ -53,6 +53,10 @@ class BaseDebuggerClient(abc.ABC):
         """Read CPU core registers when supported (may halt briefly on some probes)."""
         return {}
 
+    def get_target_state(self) -> str:
+        """Return target state ('running', 'halted', 'reset', or '')."""
+        return ""
+
     def read_memory_blocks(
         self,
         blocks: List[MemoryBlock],

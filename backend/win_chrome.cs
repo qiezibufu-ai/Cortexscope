@@ -10,6 +10,7 @@ namespace CortexScope
     public sealed class WinChrome : NativeWindow
     {
         private const int WM_SIZE = 0x0005;
+        private const int WM_ACTIVATE = 0x0006;
         private const int WM_CLOSE = 0x0010;
         private const int WM_NCCALCSIZE = 0x0083;
         private const int WM_NCHITTEST = 0x0084;
@@ -45,7 +46,12 @@ namespace CortexScope
 
         private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
         private const uint ABM_GETSTATE = 0x00000004;
+        private const uint ABM_GETTASKBARPOS = 0x00000005;
         private const uint ABS_AUTOHIDE = 0x00000001;
+        private const uint ABE_LEFT = 0;
+        private const uint ABE_TOP = 1;
+        private const uint ABE_RIGHT = 2;
+        private const uint ABE_BOTTOM = 3;
 
         private const uint TME_LEAVE = 0x00000002;
         private const uint TME_NONCLIENT = 0x00000010;
@@ -63,6 +69,18 @@ namespace CortexScope
         private static readonly Color JbCloseHover = Color.FromArgb(0xC9, 0x4F, 0x4F);
         private static readonly Color JbClosePressed = Color.FromArgb(0xB3, 0x40, 0x40);
         private static readonly Color JbGlyph = Color.FromArgb(0xBC, 0xBE, 0xC4);
+        private static readonly Color JbGlyphInactive = Color.FromArgb(0x78, 0x7B, 0x82);
+
+        private struct ChromeMetrics
+        {
+            public double Scale;
+            public int TitleH;
+            public int BtnW;
+            public int StripW;
+            public int TopInset;
+            public int TopBorder;
+            public int CornerW;
+        }
 
         private readonly Form _form;
         private readonly Control _webview;
@@ -72,10 +90,15 @@ namespace CortexScope
         private object _coreWebView2;
         private MethodInfo _execScriptMethod;
         private bool _lastMaximized;
+        private bool _isActive = true;
         private int _hoveredBtn;
         private int _pressedBtn;
         private int _hitTestCount;
         private bool _inLayout;
+        private int _lastLayoutW = -1;
+        private int _lastLayoutH = -1;
+        private uint _lastLayoutDpi;
+        private bool _lastLayoutMax;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT
@@ -315,6 +338,22 @@ namespace CortexScope
             DwmExtendFrameIntoClientArea(Handle, ref m);
         }
 
+        private ChromeMetrics GetMetrics(bool isMax, uint dpi)
+        {
+            double scale = dpi / 96.0;
+            int btnW = (int)Math.Round(_btnWidthDip * scale);
+            return new ChromeMetrics
+            {
+                Scale = scale,
+                TitleH = (int)Math.Round(_titleHeightDip * scale),
+                BtnW = btnW,
+                StripW = btnW * 3,
+                TopInset = isMax ? 0 : Math.Max(3, (int)Math.Round(4.0 * scale)),
+                TopBorder = Math.Max(4, (int)Math.Round(5.0 * scale)),
+                CornerW = Math.Max(8, (int)Math.Round(10.0 * scale)),
+            };
+        }
+
         private void LayoutWebView()
         {
             if (_inLayout || Handle == IntPtr.Zero || _webview.IsDisposed) return;
@@ -325,23 +364,31 @@ namespace CortexScope
                 if (!GetClientRect(Handle, out cr)) return;
                 int clientW = Math.Max(0, cr.Right - cr.Left);
                 int clientH = Math.Max(0, cr.Bottom - cr.Top);
-                double scale = GetDpi() / 96.0;
-                int topInset = IsZoomed(Handle) ? 0 : Math.Max(3, (int)Math.Round(4.0 * scale));
-                int titleH = (int)Math.Round(_titleHeightDip * scale);
-                int stripW = (int)Math.Round(_btnWidthDip * 3 * scale);
-                Rectangle desired = new Rectangle(0, topInset, clientW, Math.Max(0, clientH - topInset));
+                uint dpi = GetDpi();
+                bool isMax = IsZoomed(Handle);
+                if (clientW == _lastLayoutW && clientH == _lastLayoutH && dpi == _lastLayoutDpi && isMax == _lastLayoutMax)
+                {
+                    return;
+                }
+                _lastLayoutW = clientW;
+                _lastLayoutH = clientH;
+                _lastLayoutDpi = dpi;
+                _lastLayoutMax = isMax;
+
+                ChromeMetrics m = GetMetrics(isMax, dpi);
+                Rectangle desired = new Rectangle(0, m.TopInset, clientW, Math.Max(0, clientH - m.TopInset));
                 if (_webview.Bounds != desired)
                 {
                     _webview.Bounds = desired;
                 }
 
-                // Cut out the top-right caption-button strip so BrowserForm directly handles
-                // painting, click, hover, and Windows 11 Snap Layouts (HTMAXBUTTON).
-                int cutH = Math.Max(0, titleH - topInset);
+                // Cut out the exact top-right caption-button strip using unified ChromeMetrics
+                // so painting, hit-test, and Region stay pixel-aligned at 125%/150%/175% DPI.
+                int cutH = Math.Max(0, m.TitleH - m.TopInset);
                 Region rgn = new Region(new Rectangle(0, 0, desired.Width, desired.Height));
-                if (stripW > 0 && cutH > 0 && desired.Width > 0)
+                if (m.StripW > 0 && cutH > 0 && desired.Width > 0)
                 {
-                    rgn.Exclude(new Rectangle(Math.Max(0, desired.Width - stripW), 0, stripW, cutH));
+                    rgn.Exclude(new Rectangle(Math.Max(0, desired.Width - m.StripW), 0, m.StripW, cutH));
                 }
                 Region old = _webview.Region;
                 _webview.Region = rgn;
@@ -361,10 +408,8 @@ namespace CortexScope
             RECT cr;
             if (!GetClientRect(Handle, out cr)) return;
             int clientW = cr.Right - cr.Left;
-            double scale = GetDpi() / 96.0;
-            int titleH = (int)Math.Round(_titleHeightDip * scale);
-            int stripW = (int)Math.Round(_btnWidthDip * 3 * scale);
-            _form.Invalidate(new Rectangle(Math.Max(0, clientW - stripW), 0, stripW, titleH));
+            ChromeMetrics m = GetMetrics(IsZoomed(Handle), GetDpi());
+            _form.Invalidate(new Rectangle(Math.Max(0, clientW - m.StripW), 0, m.StripW, m.TitleH));
         }
 
         private void OnFormPaint(object sender, PaintEventArgs e)
@@ -373,12 +418,13 @@ namespace CortexScope
             RECT cr;
             if (!GetClientRect(Handle, out cr)) return;
             int clientW = cr.Right - cr.Left;
-            double scale = GetDpi() / 96.0;
-            int titleH = (int)Math.Round(_titleHeightDip * scale);
-            int btnW = (int)Math.Round(_btnWidthDip * scale);
-            int stripW = btnW * 3;
-            int stripLeft = Math.Max(0, clientW - stripW);
             bool isMax = IsZoomed(Handle);
+            ChromeMetrics m = GetMetrics(isMax, GetDpi());
+            double scale = m.Scale;
+            int titleH = m.TitleH;
+            int btnW = m.BtnW;
+            int stripW = m.StripW;
+            int stripLeft = Math.Max(0, clientW - stripW);
 
             Graphics g = e.Graphics;
             using (SolidBrush bgBrush = new SolidBrush(JbPanelBg))
@@ -405,7 +451,7 @@ namespace CortexScope
                     }
                 }
 
-                Color glyphColor = (hovered || pressed) ? Color.White : JbGlyph;
+                Color glyphColor = (hovered || pressed) ? Color.White : (_isActive ? JbGlyph : JbGlyphInactive);
                 float cx = r.Left + r.Width / 2f;
                 float cy = r.Top + r.Height / 2f;
                 float penW = Math.Max(1.0f, (float)scale);
@@ -481,6 +527,17 @@ namespace CortexScope
         {
             switch (m.Msg)
             {
+                case WM_ACTIVATE:
+                {
+                    bool active = (m.WParam.ToInt64() & 0xFFFF) != 0;
+                    if (active != _isActive)
+                    {
+                        _isActive = active;
+                        InvalidateCaption();
+                    }
+                    break;
+                }
+
                 case WM_NCCALCSIZE:
                     if (m.WParam != IntPtr.Zero)
                     {
@@ -624,7 +681,18 @@ namespace CortexScope
                         mi.rcWork.Right == mi.rcMonitor.Right &&
                         mi.rcWork.Bottom == mi.rcMonitor.Bottom)
                     {
-                        ncParams.rgrc0.Bottom -= 2;
+                        APPBARDATA pos = new APPBARDATA { cbSize = (uint)Marshal.SizeOf(typeof(APPBARDATA)) };
+                        if (SHAppBarMessage(ABM_GETTASKBARPOS, ref pos) != UIntPtr.Zero)
+                        {
+                            if (pos.uEdge == ABE_LEFT) ncParams.rgrc0.Left += 2;
+                            else if (pos.uEdge == ABE_TOP) ncParams.rgrc0.Top += 2;
+                            else if (pos.uEdge == ABE_RIGHT) ncParams.rgrc0.Right -= 2;
+                            else ncParams.rgrc0.Bottom -= 2;
+                        }
+                        else
+                        {
+                            ncParams.rgrc0.Bottom -= 2;
+                        }
                     }
                 }
             }
@@ -652,11 +720,11 @@ namespace CortexScope
             int clientW = cr.Right - cr.Left;
 
             bool isMax = IsZoomed(Handle);
-            double scale = GetDpi() / 96.0;
-            int topBorder = Math.Max(4, (int)Math.Round(5.0 * scale));
-            int cornerW = Math.Max(8, (int)Math.Round(10.0 * scale));
-            int titleH = (int)Math.Round(_titleHeightDip * scale);
-            int btnW = (int)Math.Round(_btnWidthDip * scale);
+            ChromeMetrics cm = GetMetrics(isMax, GetDpi());
+            int topBorder = cm.TopBorder;
+            int cornerW = cm.CornerW;
+            int titleH = cm.TitleH;
+            int btnW = cm.BtnW;
 
             if (!isMax && pt.Y >= 0 && pt.Y < topBorder)
             {

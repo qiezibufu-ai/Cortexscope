@@ -6,11 +6,13 @@ import asyncio
 import base64
 import json
 import math
+import os
 import threading
 import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
 
 import websockets
 from websockets.asyncio.server import ServerConnection
@@ -28,56 +30,84 @@ from backend.drivers import (
     list_serial_ports,
 )
 from backend.elf_parser import ELFDwarfParser
-from backend.memory_packer import MemoryBlock, MemoryPacker, WatchItemSpec
+from backend.memory_packer import (
+    NON_RMW_WRITE_MODES,
+    MemoryBlock,
+    MemoryPacker,
+    WatchItemSpec,
+)
 from backend.openocd_launcher import OpenOCDLauncher, discover_openocd, list_stm32_targets
 from backend.protocol import encode_stream_batch, encode_watch_batch
 from backend.svd_parser import SVDParser, discover_svd_files
 
 WORKSPACE_DIR = Path.home() / ".cortexscope" / "workspaces"
+DEFAULT_STREAM_CHANNELS = ["ia", "ib", "ic", "id", "iq", "theta_e", "ta", "tb"]
+WATCH_QUEUE_MAX = 20000
+STREAM_QUEUE_MAX = 200000
 
 
 class CortexScopeServer:
     """Core backend orchestrator serving one or more WebSocket UI connections."""
 
-    def __init__(self, flush_interval_s: float = 0.016):
+    def __init__(self, flush_interval_s: float = 0.016, auth_token: Optional[str] = None):
         self.flush_interval_s = flush_interval_s
+        self.auth_token = auth_token
         self.packer = MemoryPacker(max_gap=16, max_block_size=256, align_ram=True)
 
         self._io_lock = threading.Lock()
         self.active_client: Optional[BaseDebuggerClient] = None
         self.active_driver_id: str = ""
         self.active_mode_label: str = "Disconnected"
+        self.target_state: str = ""
+
+        self._session_t0: float = time.perf_counter()
 
         self.watched_vars: List[Dict[str, Any]] = []
         self.packed_blocks: List[MemoryBlock] = []
         self.watch_specs: List[WatchItemSpec] = []
+        self._watch_gen: int = 0
 
         self.sample_rate_hz: int = 50
         self.is_sampling: bool = False
-        self._sample_stop_event = threading.Event()
+        self._sample_stop_event: Optional[threading.Event] = None
         self._sample_thread: Optional[threading.Thread] = None
-        self._sample_t0: float = time.perf_counter()
 
-        self._watch_queue: Deque[Tuple[float, List[Tuple[float, int]]]] = deque(maxlen=20000)
-        self._stream_queue: Deque[Tuple[float, List[float]]] = deque(maxlen=200000)
+        # (watch_gen, channel_count, ts, row)
+        self._watch_queue: Deque[Tuple[int, int, float, List[Tuple[float, int]]]] = deque(maxlen=WATCH_QUEUE_MAX)
+        self._stream_queue: Deque[Tuple[float, List[float]]] = deque(maxlen=STREAM_QUEUE_MAX)
+        self._stream_dropped_queue: int = 0
         self._rtt_text_queue: Deque[str] = deque(maxlen=2000)
         self._event_queue: Deque[Dict[str, Any]] = deque(maxlen=1000)
         self._queue_lock = threading.Lock()
 
         self._watch_seq = 0
         self._stream_seq = 0
+        self._last_stats_emit = 0.0
 
         self.active_stream: Optional[BaseStreamSource] = None
         self.stream_channels: List[str] = []
         self.stream_protocol: str = "justfloat"
 
-        self.openocd = OpenOCDLauncher(on_log=self._on_openocd_log)
+        # ELF hot-reload watch state + generation counter to prevent stale parse races
+        self._elf_path: Optional[str] = None
+        self._elf_mtime_ns: int = 0
+        self._elf_size: int = 0
+        self._elf_pending_sig: Optional[Tuple[int, int]] = None
+        self._elf_req_gen: int = 0
+        self._last_elf_check: float = 0.0
+        self._elf_reloading: bool = False
+
+        self.openocd = OpenOCDLauncher(on_log=self._on_openocd_log, on_exit=self._on_openocd_exit)
         self._clients: set[ServerConnection] = set()
         self._flusher_task: Optional[asyncio.Task[None]] = None
 
     def _on_openocd_log(self, level: str, text: str) -> None:
         with self._queue_lock:
             self._event_queue.append({"type": "openocd_log", "level": level, "text": text})
+
+    def _on_openocd_exit(self, rc: int) -> None:
+        with self._queue_lock:
+            self._event_queue.append({"type": "openocd_status", "running": False, "exit_code": rc})
 
     async def broadcast_json(self, payload: Dict[str, Any]) -> None:
         if not self._clients:
@@ -105,12 +135,24 @@ class CortexScopeServer:
             self._clients.discard(ws)
 
     async def ws_handler(self, websocket: ServerConnection) -> None:
+        if self.auth_token:
+            req = getattr(websocket, "request", None)
+            path = getattr(req, "path", "") if req is not None else ""
+            token = parse_qs(urlparse(path).query).get("token", [""])[0]
+            if token != self.auth_token:
+                await websocket.close(code=4401, reason="Unauthorized")
+                return
+
         self._clients.add(websocket)
         if self._flusher_task is None or self._flusher_task.done():
             self._flusher_task = asyncio.create_task(self._flusher_loop())
 
-        # Immediately share current debugger/stream status with freshly attached UI
         await self._send_json(websocket, self._connection_status_payload())
+        await self._send_json(websocket, {
+            "type": "sampling_status",
+            "running": self.is_sampling,
+            "rate": self.sample_rate_hz,
+        })
         await self._send_json(websocket, self._stream_status_payload())
         await self._send_json(websocket, {
             "type": "openocd_status",
@@ -140,12 +182,17 @@ class CortexScopeServer:
 
     def _connection_status_payload(self) -> Dict[str, Any]:
         connected = bool(self.active_client and self.active_client.connected)
-        caps = self.active_client.capabilities.to_dict() if self.active_client else {"live_write": False, "rtt": False, "registers": False}
+        caps = (
+            self.active_client.capabilities.to_dict()
+            if self.active_client
+            else {"live_write": False, "rtt": False, "registers": False}
+        )
         return {
             "type": "connection_status",
             "connected": connected,
             "driver": self.active_driver_id if connected else "",
             "mode": self.active_mode_label if connected else "Disconnected",
+            "target_state": self.target_state if connected else "",
             "capabilities": caps,
         }
 
@@ -163,17 +210,28 @@ class CortexScopeServer:
         }
 
     async def _flusher_loop(self) -> None:
-        """Flush queued watch samples, high-speed stream samples, and async logs at ~60 Hz."""
+        """Flush queued watch samples, high-speed stream samples, diagnostics, and ELF watch ticks at ~60 Hz."""
+        loop = asyncio.get_running_loop()
         while self._clients:
             watch_batch: List[Tuple[float, List[Tuple[float, int]]]] = []
+            watch_ch_count = 0
             stream_batch: List[Tuple[float, List[float]]] = []
             rtt_chunks: List[str] = []
             events: List[Dict[str, Any]] = []
 
+            cur_gen = self._watch_gen
             with self._queue_lock:
                 if self._watch_queue:
                     while self._watch_queue and len(watch_batch) < 512:
-                        watch_batch.append(self._watch_queue.popleft())
+                        gen, ch_cnt, ts, row = self._watch_queue.popleft()
+                        if gen != cur_gen:
+                            continue
+                        if watch_batch and ch_cnt != watch_ch_count:
+                            # Put back for next flush so channel width stays uniform per batch
+                            self._watch_queue.appendleft((gen, ch_cnt, ts, row))
+                            break
+                        watch_ch_count = ch_cnt
+                        watch_batch.append((ts, row))
                 if self._stream_queue:
                     while self._stream_queue and len(stream_batch) < 4096:
                         stream_batch.append(self._stream_queue.popleft())
@@ -184,9 +242,9 @@ class CortexScopeServer:
                     while self._event_queue:
                         events.append(self._event_queue.popleft())
 
-            if watch_batch and self.watched_vars:
+            if watch_batch and watch_ch_count > 0:
                 self._watch_seq += 1
-                frame = encode_watch_batch(self._watch_seq, len(self.watched_vars), watch_batch)
+                frame = encode_watch_batch(self._watch_seq, watch_ch_count, watch_batch)
                 await self.broadcast_bytes(frame)
 
             if stream_batch and self.stream_channels:
@@ -200,7 +258,87 @@ class CortexScopeServer:
             for ev in events:
                 await self.broadcast_json(ev)
 
+            now = time.perf_counter()
+            if self.active_stream and self.active_stream.running and (now - self._last_stats_emit) >= 0.5:
+                self._last_stats_emit = now
+                dec = getattr(self.active_stream, "decoder", None)
+                await self.broadcast_json({
+                    "type": "stream_stats",
+                    "dropped_queue": self._stream_dropped_queue,
+                    "dropped_seq": getattr(dec, "dropped_frames", 0) if dec else 0,
+                    "mismatch_count": getattr(dec, "mismatch_count", 0) if dec else 0,
+                    "detected_channels": getattr(dec, "last_detected_channels", 0) if dec else 0,
+                })
+
+            if self._elf_path and not self._elf_reloading and (now - self._last_elf_check) >= 0.5:
+                self._last_elf_check = now
+                self._check_elf_changed(loop)
+
             await asyncio.sleep(self.flush_interval_s)
+
+    def _check_elf_changed(self, loop: asyncio.AbstractEventLoop) -> None:
+        path = self._elf_path
+        if not path:
+            return
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        sig = (st.st_mtime_ns, st.st_size)
+        if sig == (self._elf_mtime_ns, self._elf_size):
+            self._elf_pending_sig = None
+            return
+        # Wait one check interval (debounce ~0.5s) so linker finishes writing the ELF
+        if self._elf_pending_sig != sig:
+            self._elf_pending_sig = sig
+            return
+        self._elf_pending_sig = None
+        self._elf_reloading = True
+        gen = self._elf_req_gen
+        loop.create_task(self._reload_elf_task(path, sig, gen, loop))
+
+    async def _reload_elf_task(
+        self,
+        path: str,
+        sig: Tuple[int, int],
+        gen: int,
+        loop: asyncio.AbstractEventLoop,
+    ) -> None:
+        try:
+            meta = await loop.run_in_executor(None, lambda: ELFDwarfParser(path).parse_with_metadata())
+            # Ignore stale auto-reload result if user switched/parsed another ELF in the meantime
+            if gen != self._elf_req_gen or path != self._elf_path:
+                return
+            self._elf_mtime_ns, self._elf_size = sig
+            await self.broadcast_json({"type": "elf_reloaded", "path": path, **meta})
+        except Exception as exc:
+            if gen == self._elf_req_gen and path == self._elf_path:
+                await self.broadcast_json({"type": "elf_error", "message": f"ELF auto-reload failed: {exc}"})
+        finally:
+            self._elf_reloading = False
+
+    def _set_watch_sync(self, vars_list: List[Dict[str, Any]]) -> Dict[str, Any]:
+        with self._io_lock:
+            self.watched_vars = vars_list
+            self.packed_blocks, self.watch_specs = self.packer.pack_watch_items(vars_list)
+            self._watch_gen += 1
+            mmio_count = sum(1 for b in self.packed_blocks if b.is_mmio)
+            skipped_unsafe = sum(1 for s in self.watch_specs if not s.pollable)
+            block_count = len(self.packed_blocks)
+        with self._queue_lock:
+            self._watch_queue.clear()
+        return {
+            "type": "watch_ack",
+            "count": len(vars_list),
+            "blocks": block_count,
+            "mmio_blocks": mmio_count,
+            "skipped_unsafe": skipped_unsafe,
+        }
+
+    @staticmethod
+    def _safe_workspace_name(raw: str) -> str:
+        name = str(raw or "default").strip() or "default"
+        return "".join(c for c in name if c.isalnum() or c in ("-", "_", ".")) or "default"
 
     async def _dispatch(self, ws: ServerConnection, data: Dict[str, Any]) -> None:
         cmd = data.get("cmd")
@@ -231,6 +369,7 @@ class CortexScopeServer:
                 rtt_ram_start=str(data.get("rtt_ram_start", "0x20000000")),
                 rtt_ram_size=str(data.get("rtt_ram_size", "0x20000")),
                 rtt_channel=int(data.get("rtt_channel", 0)),
+                rtt_polling_interval_ms=int(data.get("rtt_polling_interval_ms", 2)),
             ))
             await self.broadcast_json({"type": "openocd_status", **res})
 
@@ -255,22 +394,12 @@ class CortexScopeServer:
 
         elif cmd == "set_watch":
             vars_list = list(data.get("vars", []))
-            with self._io_lock:
-                self.watched_vars = vars_list
-                self.packed_blocks, self.watch_specs = self.packer.pack_watch_items(vars_list)
-                mmio_count = sum(1 for b in self.packed_blocks if b.is_mmio)
-            with self._queue_lock:
-                self._watch_queue.clear()
-            await self._send_json(ws, {
-                "type": "watch_ack",
-                "count": len(self.watched_vars),
-                "blocks": len(self.packed_blocks),
-                "mmio_blocks": mmio_count,
-            })
+            ack = await loop.run_in_executor(None, self._set_watch_sync, vars_list)
+            await self._send_json(ws, ack)
 
         elif cmd == "start_sampling":
             rate = max(1, min(1000, int(data.get("rate", 50))))
-            self._start_sampling(rate)
+            await loop.run_in_executor(None, self._start_sampling, rate)
             await self.broadcast_json({"type": "sampling_status", "running": True, "rate": rate})
 
         elif cmd == "stop_sampling":
@@ -283,7 +412,7 @@ class CortexScopeServer:
 
         elif cmd == "read_registers":
             regs, warning = await loop.run_in_executor(None, self._read_registers_sync)
-            payload: Dict[str, Any] = {"type": "cpu_registers", "registers": regs}
+            payload = {"type": "cpu_registers", "registers": regs}
             if warning:
                 payload["warning"] = warning
             await self._send_json(ws, payload)
@@ -307,17 +436,24 @@ class CortexScopeServer:
             except Exception as exc:
                 await self._send_json(ws, {"type": "error", "scope": "svd", "message": f"SVD parse failed: {exc}"})
 
+        elif cmd == "list_workspaces":
+            WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+            names = sorted(p.stem for p in WORKSPACE_DIR.glob("*.json"))
+            await self._send_json(ws, {"type": "workspaces_list", "names": names})
+
         elif cmd == "save_workspace":
-            name = str(data.get("name", "default")).strip() or "default"
-            safe_name = "".join(c for c in name if c.isalnum() or c in ("-", "_", ".")) or "default"
+            safe_name = self._safe_workspace_name(data.get("name", "default"))
             WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
             out_path = WORKSPACE_DIR / f"{safe_name}.json"
-            out_path.write_text(json.dumps(data.get("payload", {}), indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp_path = WORKSPACE_DIR / f".{safe_name}.json.tmp"
+            tmp_path.write_text(json.dumps(data.get("payload", {}), indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp_path, out_path)
+            names = sorted(p.stem for p in WORKSPACE_DIR.glob("*.json"))
             await self._send_json(ws, {"type": "workspace_saved", "name": safe_name, "path": str(out_path)})
+            await self._send_json(ws, {"type": "workspaces_list", "names": names})
 
         elif cmd == "load_workspace":
-            name = str(data.get("name", "default")).strip() or "default"
-            safe_name = "".join(c for c in name if c.isalnum() or c in ("-", "_", ".")) or "default"
+            safe_name = self._safe_workspace_name(data.get("name", "default"))
             target_path = WORKSPACE_DIR / f"{safe_name}.json"
             if target_path.is_file():
                 payload_obj = json.loads(target_path.read_text(encoding="utf-8"))
@@ -329,17 +465,32 @@ class CortexScopeServer:
             await self._send_json(ws, {"type": "error", "scope": "rpc", "message": f"Unknown command: {cmd}"})
 
     async def _handle_parse_elf(self, ws: ServerConnection, data: Dict[str, Any], loop: asyncio.AbstractEventLoop) -> None:
-        path = str(data.get("path", ""))
+        path = str(data.get("path", "")).strip()
         b64data = str(data.get("b64data", ""))
         filename = str(data.get("filename", "firmware.elf"))
+        self._elf_req_gen += 1
+        gen = self._elf_req_gen
         try:
             if b64data:
                 raw = base64.b64decode(b64data)
                 meta = await loop.run_in_executor(None, lambda: ELFDwarfParser(raw).parse_with_metadata())
+                if gen != self._elf_req_gen:
+                    return
                 source = filename
+                self._elf_path = None
             elif path:
                 meta = await loop.run_in_executor(None, lambda: ELFDwarfParser(path).parse_with_metadata())
+                if gen != self._elf_req_gen:
+                    return
                 source = path
+                try:
+                    st = os.stat(path)
+                    self._elf_path = path
+                    self._elf_mtime_ns = st.st_mtime_ns
+                    self._elf_size = st.st_size
+                    self._elf_pending_sig = None
+                except OSError:
+                    self._elf_path = None
             else:
                 await self._send_json(ws, {"type": "elf_error", "message": "Missing ELF path or data."})
                 return
@@ -353,6 +504,7 @@ class CortexScopeServer:
             if self.active_client is not None:
                 self.active_client.close()
                 self.active_client = None
+            self.target_state = ""
 
             client: BaseDebuggerClient
             if driver == "openocd_tcl":
@@ -373,6 +525,7 @@ class CortexScopeServer:
                     "connected": False,
                     "driver": driver,
                     "mode": "Disconnected",
+                    "target_state": "",
                     "error": f"Unknown driver: {driver}",
                     "capabilities": {"live_write": False, "rtt": False, "registers": False},
                 }
@@ -382,6 +535,7 @@ class CortexScopeServer:
                 self.active_client = client
                 self.active_driver_id = driver
                 self.active_mode_label = label
+                self.target_state = client.get_target_state()
                 return self._connection_status_payload()
 
             self.active_driver_id = ""
@@ -391,6 +545,7 @@ class CortexScopeServer:
                 "connected": False,
                 "driver": driver,
                 "mode": "Disconnected",
+                "target_state": "",
                 "error": client.last_error or "Connection failed.",
                 "capabilities": {"live_write": False, "rtt": False, "registers": False},
             }
@@ -403,15 +558,17 @@ class CortexScopeServer:
                 self.active_client = None
             self.active_driver_id = ""
             self.active_mode_label = "Disconnected"
+            self.target_state = ""
 
     def _start_sampling(self, rate_hz: int) -> None:
         self._stop_sampling()
         self.sample_rate_hz = rate_hz
-        self._sample_stop_event.clear()
-        self._sample_t0 = time.perf_counter()
+        stop_ev = threading.Event()
+        self._sample_stop_event = stop_ev
         self.is_sampling = True
         self._sample_thread = threading.Thread(
             target=self._sampling_worker,
+            args=(stop_ev, rate_hz),
             daemon=True,
             name="CortexScope-SWD-Sampler",
         )
@@ -419,26 +576,39 @@ class CortexScopeServer:
 
     def _stop_sampling(self) -> None:
         self.is_sampling = False
-        self._sample_stop_event.set()
-        if self._sample_thread is not None and self._sample_thread.is_alive():
-            self._sample_thread.join(timeout=1.5)
+        stop_ev = self._sample_stop_event
+        if stop_ev is not None:
+            stop_ev.set()
+        t = self._sample_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=1.5)
         self._sample_thread = None
 
-    def _sampling_worker(self) -> None:
-        period = 1.0 / self.sample_rate_hz
+    def _sampling_worker(self, stop_ev: threading.Event, rate_hz: int) -> None:
+        period = 1.0 / max(1, rate_hz)
         next_tick = time.perf_counter()
-        while not self._sample_stop_event.is_set():
+        last_state_poll = 0.0
+        while not stop_ev.is_set():
             with self._io_lock:
                 client = self.active_client
                 blocks = list(self.packed_blocks)
                 count = len(self.watched_vars)
+                gen = self._watch_gen
                 if client is None or not client.connected:
                     break
                 if blocks and count > 0:
                     row = client.read_memory_blocks(blocks, count)
-                    ts = time.perf_counter() - self._sample_t0
+                    ts = time.perf_counter() - self._session_t0
                     with self._queue_lock:
-                        self._watch_queue.append((ts, row))
+                        self._watch_queue.append((gen, count, ts, row))
+                now = time.perf_counter()
+                if (now - last_state_poll) >= 1.0:
+                    last_state_poll = now
+                    new_state = client.get_target_state()
+                    if new_state and new_state != self.target_state:
+                        self.target_state = new_state
+                        with self._queue_lock:
+                            self._event_queue.append(self._connection_status_payload())
                 if not client.connected:
                     with self._queue_lock:
                         self._event_queue.append(self._connection_status_payload())
@@ -448,55 +618,124 @@ class CortexScopeServer:
             next_tick += period
             delay = next_tick - time.perf_counter()
             if delay > 0:
-                self._sample_stop_event.wait(delay)
+                stop_ev.wait(delay)
             else:
-                # Re-sync schedule if target SWD read took longer than requested period
                 next_tick = time.perf_counter()
 
-        self.is_sampling = False
+        if self._sample_stop_event is stop_ev:
+            self.is_sampling = False
 
     def _write_var_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        req_id = data.get("reqId")
         addr_raw = data.get("address", 0)
         addr = int(addr_raw, 0) if isinstance(addr_raw, str) else int(addr_raw)
+        addr_str = f"0x{addr:08X}"
         size = int(data.get("size", 4))
         var_type = str(data.get("type", "float"))
         value = float(data.get("value", 0.0))
         bit_offset = data.get("bitOffset")
         bit_size = data.get("bitSize")
+        access = str(data.get("access") or "read-write").strip().lower()
+        read_action = str(data.get("readAction") or "").strip().lower()
+        mod_write = str(data.get("modifiedWriteValues") or "").strip().lower()
+
+        base_ack: Dict[str, Any] = {"type": "write_ack", "address": addr_str}
+        if req_id is not None:
+            base_ack["reqId"] = req_id
+
+        if access == "read-only":
+            return {**base_ack, "ok": False, "status": "failed", "error": "Variable is read-only."}
+
+        is_bitfield = bit_offset is not None and bit_size is not None
+        if is_bitfield and (
+            access in ("write-only", "writeonce")
+            or bool(read_action)
+            or mod_write in NON_RMW_WRITE_MODES
+        ):
+            return {
+                **base_ack,
+                "ok": False,
+                "status": "failed",
+                "error": (
+                    f"Bitfield RMW forbidden for access={access}, "
+                    f"readAction={read_action or 'none'}, mode={mod_write or 'normal'}."
+                ),
+            }
 
         with self._io_lock:
             client = self.active_client
             if client is None or not client.connected:
-                return {"type": "write_ack", "ok": False, "address": f"0x{addr:08X}", "error": "Debugger not connected."}
+                return {**base_ack, "ok": False, "status": "failed", "error": "Debugger not connected."}
 
-            if bit_offset is not None and bit_size is not None:
+            if is_bitfield:
+                bo = int(bit_offset)
+                bs = int(bit_size)
                 existing = client.read_memory(addr, size)
-                if len(existing) < size:
-                    return {"type": "write_ack", "ok": False, "address": f"0x{addr:08X}", "error": "Read-modify-write failed: could not read register."}
-                payload = MemoryPacker.apply_bitfield_write(existing, int(round(value)), int(bit_offset), int(bit_size))
+                if len(existing) != size:
+                    return {
+                        **base_ack,
+                        "ok": False,
+                        "status": "failed",
+                        "error": client.last_error or "Read-modify-write failed: could not read register.",
+                    }
+                payload = MemoryPacker.apply_bitfield_write(existing, int(round(value)), bo, bs)
             else:
                 payload = MemoryPacker.pack_value(value, size, var_type)
 
             ok = client.write_memory(addr, payload)
             if not ok:
-                return {"type": "write_ack", "ok": False, "address": f"0x{addr:08X}", "error": client.last_error or "Write failed."}
-
-            # Immediate readback verification
-            rb = client.read_memory(addr, len(payload))
-            if len(rb) == len(payload):
-                rb_val, rb_raw = MemoryPacker.unpack_variable(
-                    rb, 0, size, var_type,
-                    int(bit_offset) if bit_offset is not None else None,
-                    int(bit_size) if bit_size is not None else None,
-                )
                 return {
-                    "type": "write_ack",
-                    "ok": True,
-                    "address": f"0x{addr:08X}",
-                    "readback_value": None if math.isnan(rb_val) else rb_val,
-                    "readback_raw": f"0x{rb_raw:0{size * 2}X}",
+                    **base_ack,
+                    "ok": False,
+                    "status": "failed",
+                    "error": client.last_error or "Write failed.",
                 }
-            return {"type": "write_ack", "ok": True, "address": f"0x{addr:08X}"}
+
+            # Skip readback on write-only or side-effect readAction registers
+            if access in ("write-only", "writeonce") or bool(read_action):
+                return {**base_ack, "ok": True, "status": "unverified"}
+
+            rb = client.read_memory(addr, len(payload))
+            if len(rb) != len(payload):
+                return {
+                    **base_ack,
+                    "ok": False,
+                    "status": "unverified",
+                    "error": client.last_error or "Readback failed or returned short response.",
+                }
+
+            if is_bitfield:
+                bo = int(bit_offset)
+                bs = int(bit_size)
+                mask = (1 << bs) - 1
+                rb_int = int.from_bytes(rb, "little", signed=False)
+                expected_bits = int(round(value)) & mask
+                actual_bits = (rb_int >> bo) & mask
+                matched = actual_bits == expected_bits
+            else:
+                matched = rb == payload
+
+            rb_val, rb_raw = MemoryPacker.unpack_variable(
+                rb,
+                0,
+                size,
+                var_type,
+                int(bit_offset) if bit_offset is not None else None,
+                int(bit_size) if bit_size is not None else None,
+            )
+            res: Dict[str, Any] = {
+                **base_ack,
+                "ok": matched,
+                "status": "verified" if matched else "mismatch",
+                "readback_value": rb_val if math.isfinite(rb_val) else None,
+                "readback_raw": f"0x{rb_raw:0{size * 2}X}",
+            }
+            if not matched:
+                res["error"] = (
+                    f"Readback mismatch at {addr_str}: wrote 0x{payload.hex().upper()}, "
+                    f"got 0x{rb.hex().upper()}"
+                )
+            return res
 
     def _read_registers_sync(self) -> Tuple[Dict[str, str], str]:
         with self._io_lock:
@@ -513,10 +752,13 @@ class CortexScopeServer:
         protocol = str(data.get("protocol", "justfloat"))
         channels = list(data.get("channels") or [])
         if not channels:
-            channels = [f"CH{i + 1}" for i in range(6)]
+            channels = list(DEFAULT_STREAM_CHANNELS)
+        sample_rate_hz = float(data.get("sample_rate_hz", 0) or 0)
 
         self.stream_protocol = protocol
         self.stream_channels = channels
+        self._stream_dropped_queue = 0
+        self._last_stats_emit = 0.0
         with self._queue_lock:
             self._stream_queue.clear()
 
@@ -527,34 +769,84 @@ class CortexScopeServer:
             rtt_cfg = data.get("rtt_auto_config")
             if rtt_cfg and isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
                 with self._io_lock:
-                    logs = self.active_client.configure_rtt(
+                    rtt_ok, logs = self.active_client.configure_rtt(
                         ram_start=int(str(rtt_cfg.get("ram_start", "0x20000000")), 0),
                         ram_size=int(str(rtt_cfg.get("ram_size", "0x20000")), 0),
                         rtt_port=port,
                         channel=int(rtt_cfg.get("channel", 0)),
+                        polling_interval_ms=int(rtt_cfg.get("polling_interval_ms", 2)),
                     )
                     for line in logs:
-                        self._on_openocd_log("info", f"[RTT Setup] {line}")
-            src = RTTStreamSource(host=host, port=port, protocol=protocol, channel_count=len(channels))
+                        self._on_openocd_log("info" if rtt_ok else "error", f"[RTT Setup] {line}")
+                    if not rtt_ok:
+                        self._on_openocd_log("warn", "RTT auto-setup reported an error; still attempting TCP connect.")
+            src = RTTStreamSource(
+                host=host,
+                port=port,
+                protocol=protocol,
+                channel_count=len(channels),
+                sample_rate_hz=sample_rate_hz,
+                t0=self._session_t0,
+            )
         elif source_type == "serial":
             src = SerialStreamSource(
                 port=str(data.get("serial_port", "")),
                 baudrate=int(data.get("baudrate", 921600)),
                 protocol=protocol,
                 channel_count=len(channels),
+                sample_rate_hz=sample_rate_hz,
+                t0=self._session_t0,
             )
         else:
-            return {"type": "stream_status", "running": False, "source": "", "protocol": protocol, "channels": [], "error": f"Unknown stream source: {source_type}"}
+            return {
+                "type": "stream_status",
+                "running": False,
+                "source": "",
+                "protocol": protocol,
+                "channels": [],
+                "error": f"Unknown stream source: {source_type}",
+            }
 
         def on_sample(ts: float, vals: List[float]) -> None:
             with self._queue_lock:
+                if len(self._stream_queue) >= STREAM_QUEUE_MAX:
+                    self._stream_dropped_queue += 1
                 self._stream_queue.append((ts, vals))
+
+        def on_batch(batch: List[Tuple[float, List[float]]]) -> None:
+            with self._queue_lock:
+                overflow = len(self._stream_queue) + len(batch) - STREAM_QUEUE_MAX
+                if overflow > 0:
+                    self._stream_dropped_queue += overflow
+                self._stream_queue.extend(batch)
 
         def on_text(txt: str) -> None:
             with self._queue_lock:
                 self._rtt_text_queue.append(txt)
 
-        ok = src.start(on_sample=on_sample, on_text=on_text)
+        def on_stop(reason: str) -> None:
+            if self.active_stream is src:
+                with self._queue_lock:
+                    self._event_queue.append({
+                        "type": "stream_status",
+                        "running": False,
+                        "source": "",
+                        "protocol": self.stream_protocol,
+                        "channels": [],
+                        "error": reason,
+                    })
+
+        def on_diag(diag: Dict[str, Any]) -> None:
+            with self._queue_lock:
+                self._event_queue.append({"type": "stream_diag", **diag})
+
+        ok = src.start(
+            on_sample=on_sample,
+            on_text=on_text,
+            on_batch=on_batch,
+            on_stop=on_stop,
+            on_diag=on_diag,
+        )
         if not ok:
             return {
                 "type": "stream_status",

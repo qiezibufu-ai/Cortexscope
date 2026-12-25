@@ -112,8 +112,14 @@ small, .muted { font-size: 11px; color: var(--jb-text-muted); }
 .primary:hover { background: var(--jb-blue-hover); border-color: var(--jb-blue-hover); color: #fff; }
 .active { background: var(--jb-selection) !important; color: var(--jb-blue-soft) !important; }
 .live { color: var(--jb-green-text) !important; }
-.amber { color: var(--jb-orange); }
+.amber { color: var(--jb-orange) !important; }
 .error { color: var(--jb-red) !important; }
+.tb-chip.halted { color: var(--jb-orange) !important; border-color: #8f5c2d; }
+.estop-btn { background: #5a2628 !important; border-color: #8e3b3e !important; color: #ffcccc !important; font-weight: 600; }
+.estop-btn:hover { background: #7a2e31 !important; color: #fff !important; }
+.stale-row { opacity: .6; }
+.sb-state { font: 600 10px var(--jb-mono); padding: 0 5px; border-radius: 3px; background: var(--jb-bg-editor); }
+.sb-warn { color: var(--jb-orange); font-family: var(--jb-mono); }
 
 /* ===== Main Toolbar (CLion New UI 40px) ===== */
 header {

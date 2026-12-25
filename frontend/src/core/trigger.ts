@@ -4,18 +4,56 @@ export class Trigger{
  armed=false
  hit?:number
  pending?:number
- rearm(b?:RingBuffer){this.next=b?.count||0;this.armed=false;this.hit=this.pending=undefined}
- scan(b:RingBuffer,mode:string,edge:string,level:number,hyst:number,post:number){
- if(b.count<this.next)this.rearm()
- if(mode==='Single'&&this.hit!==undefined)return this.hit
- const sign=edge==='Rising'?1:-1
- for(let i=Math.max(this.next,b.first);i<b.count;i++){
- const v=(b.at(i)-level)*sign
- if(v<=-hyst&&v<0)this.armed=true
- if(this.armed&&v>=hyst){this.armed=false;if(this.pending===undefined)this.pending=b.time(i)}
- if(this.pending!==undefined&&b.time(i)>=this.pending+post){this.hit=this.pending;this.pending=undefined;if(mode==='Single')break}
+ lastHitTime=-Infinity
+ state:'AUTO'|'ARMED'|'WAIT'|'TRIG'='AUTO'
+ rearm(b?:RingBuffer){
+  this.next=b?.count||0
+  this.armed=false
+  this.hit=this.pending=undefined
+  this.lastHitTime=-Infinity
+  this.state='ARMED'
  }
- this.next=b.count
- return mode==='Auto'&&this.hit!==undefined&&b.time()-this.hit>post*2+.1?undefined:this.hit
+ scan(b:RingBuffer,mode:string,edge:string,level:number,hyst:number,post:number,holdoff=0){
+  if(b.count<this.next)this.rearm(b)
+  if(mode==='Single'&&this.hit!==undefined){this.state='TRIG';return this.hit}
+  const sign=edge==='Rising'?1:-1
+  const h=Math.abs(hyst)
+  const ho=Math.max(0,holdoff)
+  for(let i=Math.max(this.next,b.first);i<b.count;i++){
+   const y=b.at(i)
+   if(!Number.isFinite(y))continue
+   const t=b.time(i)
+   const v=(y-level)*sign
+   if(this.pending===undefined){
+    if(t-this.lastHitTime<ho)continue
+    if(v<=-h&&v<0)this.armed=true
+    if(this.armed&&v>=h){
+     this.armed=false
+     this.pending=t
+     this.state='WAIT'
+    }
+   }
+   if(this.pending!==undefined&&t>=this.pending+post){
+    this.hit=this.pending
+    this.lastHitTime=t
+    this.pending=undefined
+    this.state='TRIG'
+    if(mode==='Single')break
+   }
+  }
+  this.next=b.count
+  if(mode==='Auto'){
+   if(this.hit!==undefined&&b.count&&b.time()-this.hit<=post*2+.1){
+    this.state='TRIG'
+    return this.hit
+   }
+   this.state=this.pending!==undefined?'WAIT':'AUTO'
+   return undefined
+  }
+  if(this.hit!==undefined&&b.count&&this.hit<b.time(b.first)){
+   this.hit=undefined
+  }
+  this.state=this.pending!==undefined?'WAIT':this.hit!==undefined?'TRIG':'ARMED'
+  return this.hit
  }
 }

@@ -52,6 +52,28 @@ def is_mmio_address(address: int) -> bool:
     return (0x40000000 <= address < 0x60000000) or (address >= 0xE0000000)
 
 
+def is_unsafe_periodic_read(is_mmio: bool, access: str, read_action: str) -> bool:
+    """Return True if polling this MMIO item periodically could fault or trigger side effects."""
+    if not is_mmio:
+        return False
+    acc = (access or "").strip().lower()
+    if acc in ("write-only", "writeonce"):
+        return True
+    return bool((read_action or "").strip())
+
+
+NON_RMW_WRITE_MODES = frozenset({
+    "onetoclear",
+    "zerotoclear",
+    "onetoset",
+    "zerotoset",
+    "onetotoggle",
+    "zerototoggle",
+    "clear",
+    "set",
+})
+
+
 def normalize_var_type(var_type: str, size: int) -> Tuple[str, int]:
     """Normalize a variable type string and return (canonical_type, byte_size)."""
     t = (var_type or "").strip().lower()
@@ -93,6 +115,10 @@ class WatchItemSpec:
     var_type: str
     bit_offset: Optional[int] = None
     bit_size: Optional[int] = None
+    access: str = "read-write"
+    read_action: str = ""
+    modified_write_values: str = ""
+    pollable: bool = True
 
 
 @dataclass
@@ -135,6 +161,10 @@ class MemoryPacker:
             size = req_size if req_size in (1, 2, 4, 8) else type_size
             bit_offset = item.get("bitOffset")
             bit_size = item.get("bitSize")
+            access = str(item.get("access") or "read-write")
+            read_action = str(item.get("readAction") or "")
+            mod_write = str(item.get("modifiedWriteValues") or "")
+            pollable = not is_unsafe_periodic_read(is_mmio_address(addr), access, read_action)
             specs.append(
                 WatchItemSpec(
                     index=idx,
@@ -144,14 +174,18 @@ class MemoryPacker:
                     var_type=canonical_type,
                     bit_offset=int(bit_offset) if bit_offset is not None else None,
                     bit_size=int(bit_size) if bit_size is not None else None,
+                    access=access,
+                    read_action=read_action,
+                    modified_write_values=mod_write,
+                    pollable=pollable,
                 )
             )
 
         if not specs:
             return [], specs
 
-        ram_specs = sorted([s for s in specs if not is_mmio_address(s.address)], key=lambda s: (s.address, -s.size))
-        mmio_specs = sorted([s for s in specs if is_mmio_address(s.address)], key=lambda s: (s.address, s.index))
+        ram_specs = sorted([s for s in specs if s.pollable and not is_mmio_address(s.address)], key=lambda s: (s.address, -s.size))
+        mmio_specs = sorted([s for s in specs if s.pollable and is_mmio_address(s.address)], key=lambda s: (s.address, s.index))
 
         blocks: List[MemoryBlock] = []
         blocks.extend(self._pack_ram_specs(ram_specs))

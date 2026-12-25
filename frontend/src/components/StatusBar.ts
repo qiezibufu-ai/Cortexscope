@@ -6,11 +6,13 @@ export function statusBar(){
  el.innerHTML=`
   <div class="sb-group">
    <span class="sb-item" id="sbConn"><span class="sb-dot"></span><span id="sbConnText">未连接</span></span>
+   <span class="sb-item sb-state" id="sbTarget" hidden></span>
    <span class="sb-item" id="sbElf" hidden>${icon('FileCode2',12)}<span></span></span>
    <span class="sb-item" id="sbSvd" hidden>${icon('Cpu',12)}<span></span></span>
    <span class="sb-item sb-muted" id="sbBlocks"></span>
   </div>
   <div class="sb-group">
+   <span class="sb-item sb-warn" id="sbDiag" hidden></span>
    <span class="sb-item sb-stream" id="sbStream" hidden>${icon('Radio',12)}<span></span></span>
    <span class="sb-item sb-mono" id="sbPerf">0 FPS | 0 点/s</span>
    <span class="sb-item sb-brand">CortexScope Studio v2</span>
@@ -25,6 +27,12 @@ export function statusBar(){
   dot.classList.toggle('online',!!s.driver)
   q('#sbConnText',el).textContent=s.driver?(s.mode||s.driver):(s.online?'调试器未连接':'本地服务离线')
 
+  const tgt=q('#sbTarget',el)
+  tgt.hidden=!s.driver||!s.targetState
+  tgt.textContent=s.targetState.toUpperCase()
+  tgt.classList.toggle('error',s.targetState==='halted')
+  tgt.classList.toggle('live',s.targetState==='running')
+
   const elf=q('#sbElf',el)
   elf.hidden=!s.elfLabel
   q('span',elf).textContent=s.elfLabel
@@ -38,6 +46,16 @@ export function statusBar(){
   const stream=q('#sbStream',el)
   stream.hidden=!s.stream
   q('span',stream).textContent=s.stream?`Stream · ${s.streams.length}`:''
+
+  const diag=q('#sbDiag',el)
+  const st=s.streamStats
+  const parts:string[]=[]
+  if(st.mismatch_count>0)parts.push(`错位 ${st.mismatch_count}`+(st.detected_channels?`(收到${st.detected_channels}路)`:''))
+  if(st.dropped_seq>0)parts.push(`丢帧 ${st.dropped_seq}`)
+  if(st.dropped_queue>0)parts.push(`缓冲溢出 ${st.dropped_queue}`)
+  if(st.ws_gaps>0)parts.push(`WS缺口 ${st.ws_gaps}`)
+  diag.hidden=!parts.length
+  diag.textContent=parts.join(' · ')
  }
 
  function tick(){
@@ -57,6 +75,7 @@ export function statusBar(){
  on('elf',update)
  on('svd',update)
  on('channels',update)
+ on('stream-stats',update)
  update()
  requestAnimationFrame(tick)
 }

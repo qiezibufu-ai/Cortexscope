@@ -1,4 +1,11 @@
-"""CMSIS-SVD XML parser and local STM32CubeCLT SVD file discovery."""
+"""CMSIS-SVD XML parser and local STM32CubeCLT SVD file discovery.
+
+Supports:
+- Two-pass `derivedFrom` peripheral inheritance (even forward references).
+- `<cluster>` expansion (including `<dim>` / `<dimIncrement>` / `<dimIndex>` arrays).
+- `readAction` and `modifiedWriteValues` on registers and bitfields for safe MMIO handling.
+- Enumerated values (`enumeratedValues`).
+"""
 
 from __future__ import annotations
 
@@ -35,6 +42,37 @@ def _child_text(elem: ET.Element, name: str) -> Optional[str]:
     return None
 
 
+def _expand_dim_names(name_template: str, dim_elem: ET.Element) -> List[tuple[str, int]]:
+    """Expand `<dim>`, `<dimIncrement>`, `<dimIndex>` into `[(expanded_name, byte_offset_delta)]`."""
+    dim_text = _child_text(dim_elem, "dim")
+    if not dim_text:
+        return [(name_template, 0)]
+    count = max(1, _parse_int(dim_text, 1))
+    inc = _parse_int(_child_text(dim_elem, "dimIncrement"), 0)
+    idx_text = _child_text(dim_elem, "dimIndex")
+    if idx_text:
+        if "," in idx_text:
+            indices = [s.strip() for s in idx_text.split(",") if s.strip()]
+        elif "-" in idx_text:
+            lo_s, hi_s = idx_text.split("-", 1)
+            try:
+                lo, hi = int(lo_s.strip()), int(hi_s.strip())
+                indices = [str(i) for i in range(lo, hi + 1)]
+            except ValueError:
+                indices = [str(i) for i in range(count)]
+        else:
+            indices = [str(i) for i in range(count)]
+    else:
+        indices = [str(i) for i in range(count)]
+
+    out: List[tuple[str, int]] = []
+    for i in range(min(count, len(indices) if indices else count)):
+        lbl = indices[i] if i < len(indices) else str(i)
+        name = name_template.replace("%s", lbl) if "%s" in name_template else f"{name_template}{lbl}"
+        out.append((name, i * inc))
+    return out
+
+
 def discover_svd_files() -> List[Dict[str, str]]:
     """Discover installed CMSIS-SVD files from STM32CubeCLT / common toolchains."""
     patterns = [
@@ -51,7 +89,7 @@ def discover_svd_files() -> List[Dict[str, str]]:
 
 
 class SVDParser:
-    """Parses CMSIS-SVD XML files including derivedFrom peripheral inheritance."""
+    """Parses CMSIS-SVD XML files including clusters, side-effect metadata, and derivedFrom."""
 
     def __init__(self, path: str):
         self.path = path
@@ -62,7 +100,6 @@ class SVDParser:
 
         tree = ET.parse(self.path)
         root = tree.getroot()
-        # Strip XML namespaces if present so element lookups stay clean
         for elem in root.iter():
             elem.tag = _strip_ns(elem.tag)
 
@@ -75,29 +112,47 @@ class SVDParser:
         if peripherals_node is None:
             return {"device": device_name, "peripherals": [], "path": self.path}
 
-        raw_map: Dict[str, Dict[str, Any]] = {}
-        peripherals: List[Dict[str, Any]] = []
+        # Pass 1: parse all concrete peripherals
+        elems_by_name: Dict[str, ET.Element] = {}
+        ordered_elems: List[tuple[str, ET.Element]] = []
+        parsed_map: Dict[str, Dict[str, Any]] = {}
 
         for p_elem in peripherals_node.findall("peripheral"):
             name = _child_text(p_elem, "name") or "PERIPH"
+            elems_by_name[name] = p_elem
+            ordered_elems.append((name, p_elem))
+
+            regs_elem = p_elem.find("registers")
+            if regs_elem is None:
+                continue
+            base_addr = _parse_int(_child_text(p_elem, "baseAddress"), 0)
+            p_size_bits = _parse_int(_child_text(p_elem, "size"), default_size_bits)
+            p_access = _child_text(p_elem, "access") or default_access
+            p_reset = _parse_int(_child_text(p_elem, "resetValue"), default_reset)
+            registers = self._parse_registers_container(
+                regs_elem, name, base_addr, 0, "", p_size_bits, p_access, p_reset
+            )
+            parsed_map[name] = {
+                "name": name,
+                "group": _child_text(p_elem, "groupName") or "",
+                "description": _child_text(p_elem, "description") or "",
+                "baseAddress": f"0x{base_addr:08X}",
+                "baseAddress_num": base_addr,
+                "registers": registers,
+            }
+
+        # Pass 2: resolve derivedFrom (handles forward references & multi-hop chains)
+        def resolve(name: str, visited: set[str]) -> Dict[str, Any]:
+            if name in parsed_map:
+                return parsed_map[name]
+            p_elem = elems_by_name[name]
             base_addr = _parse_int(_child_text(p_elem, "baseAddress"), 0)
             desc = _child_text(p_elem, "description") or ""
             group = _child_text(p_elem, "groupName") or ""
             derived_from = p_elem.attrib.get("derivedFrom")
-
-            p_size_bits = _parse_int(_child_text(p_elem, "size"), default_size_bits)
-            p_access = _child_text(p_elem, "access") or default_access
-            p_reset = _parse_int(_child_text(p_elem, "resetValue"), default_reset)
-
-            regs_elem = p_elem.find("registers")
             registers: List[Dict[str, Any]] = []
-            if regs_elem is not None:
-                for r_elem in regs_elem.findall("register"):
-                    registers.append(
-                        self._parse_register(r_elem, name, base_addr, p_size_bits, p_access, p_reset)
-                    )
-            elif derived_from and derived_from in raw_map:
-                parent = raw_map[derived_from]
+            if derived_from and derived_from in elems_by_name and derived_from not in visited:
+                parent = resolve(derived_from, visited | {name})
                 desc = desc or parent["description"]
                 group = group or parent["group"]
                 for r in parent["registers"]:
@@ -109,8 +164,7 @@ class SVDParser:
                         "address_num": new_addr,
                         "fields": [dict(f) for f in r["fields"]],
                     })
-
-            periph_obj = {
+            obj = {
                 "name": name,
                 "group": group,
                 "description": desc,
@@ -118,9 +172,10 @@ class SVDParser:
                 "baseAddress_num": base_addr,
                 "registers": registers,
             }
-            raw_map[name] = periph_obj
-            peripherals.append(periph_obj)
+            parsed_map[name] = obj
+            return obj
 
+        peripherals = [resolve(name, set()) for name, _ in ordered_elems]
         peripherals.sort(key=lambda p: p["name"])
         return {
             "device": device_name,
@@ -128,21 +183,73 @@ class SVDParser:
             "peripherals": peripherals,
         }
 
+    def _parse_registers_container(
+        self,
+        container: ET.Element,
+        periph_name: str,
+        base_addr: int,
+        offset_prefix: int,
+        name_prefix: str,
+        default_size_bits: int,
+        default_access: str,
+        default_reset: int,
+    ) -> List[Dict[str, Any]]:
+        registers: List[Dict[str, Any]] = []
+        for child in container:
+            if child.tag == "register":
+                raw_name = _child_text(child, "name") or "REG"
+                base_off = _parse_int(_child_text(child, "addressOffset"), 0)
+                for exp_name, delta in _expand_dim_names(raw_name, child):
+                    registers.append(
+                        self._parse_register(
+                            child,
+                            periph_name,
+                            base_addr,
+                            offset_prefix + base_off + delta,
+                            f"{name_prefix}{exp_name}",
+                            default_size_bits,
+                            default_access,
+                            default_reset,
+                        )
+                    )
+            elif child.tag == "cluster":
+                raw_cname = _child_text(child, "name") or "CLUSTER"
+                base_off = _parse_int(_child_text(child, "addressOffset"), 0)
+                c_size = _parse_int(_child_text(child, "size"), default_size_bits)
+                c_access = _child_text(child, "access") or default_access
+                c_reset = _parse_int(_child_text(child, "resetValue"), default_reset)
+                for exp_cname, delta in _expand_dim_names(raw_cname, child):
+                    registers.extend(
+                        self._parse_registers_container(
+                            child,
+                            periph_name,
+                            base_addr,
+                            offset_prefix + base_off + delta,
+                            f"{name_prefix}{exp_cname}_",
+                            c_size,
+                            c_access,
+                            c_reset,
+                        )
+                    )
+        return registers
+
     def _parse_register(
         self,
         r_elem: ET.Element,
         periph_name: str,
         base_addr: int,
+        offset: int,
+        short_name: str,
         default_size_bits: int,
         default_access: str,
         default_reset: int,
     ) -> Dict[str, Any]:
-        short_name = _child_text(r_elem, "name") or "REG"
-        offset = _parse_int(_child_text(r_elem, "addressOffset"), 0)
         size_bits = _parse_int(_child_text(r_elem, "size"), default_size_bits)
         byte_size = max(1, size_bits // 8)
         access = _child_text(r_elem, "access") or default_access
         reset_val = _parse_int(_child_text(r_elem, "resetValue"), default_reset)
+        read_action = _child_text(r_elem, "readAction") or ""
+        mod_write = _child_text(r_elem, "modifiedWriteValues") or ""
         desc = _child_text(r_elem, "description") or ""
         addr = base_addr + offset
 
@@ -155,6 +262,8 @@ class SVDParser:
                 f_name = _child_text(f_elem, "name") or "FIELD"
                 f_desc = _child_text(f_elem, "description") or ""
                 f_access = _child_text(f_elem, "access") or access
+                f_read_action = _child_text(f_elem, "readAction") or read_action
+                f_mod_write = _child_text(f_elem, "modifiedWriteValues") or mod_write
                 bit_offset, bit_width = self._parse_bitfield_range(f_elem)
 
                 enum_vals: List[Dict[str, Any]] = []
@@ -170,17 +279,26 @@ class SVDParser:
                                 "description": _child_text(ev, "description") or "",
                             })
 
-                fields.append({
+                f_obj: Dict[str, Any] = {
                     "name": f_name,
                     "description": f_desc,
                     "bitOffset": bit_offset,
                     "bitWidth": bit_width,
                     "access": f_access,
                     "enumeratedValues": enum_vals,
-                })
+                }
+                if f_read_action:
+                    f_obj["readAction"] = f_read_action
+                if f_mod_write:
+                    f_obj["modifiedWriteValues"] = f_mod_write
+                fields.append(f_obj)
             fields.sort(key=lambda f: f["bitOffset"], reverse=True)
 
-        return {
+        # Bubble field-level side effects (RC / W1C) up so RMW on any sibling field is flagged unsafe
+        reg_read_action = read_action or next((f["readAction"] for f in fields if f.get("readAction")), "")
+        reg_mod_write = mod_write or next((f["modifiedWriteValues"] for f in fields if f.get("modifiedWriteValues")), "")
+
+        reg_obj: Dict[str, Any] = {
             "name": f"{periph_name}->{short_name}",
             "shortName": short_name,
             "description": desc,
@@ -193,6 +311,11 @@ class SVDParser:
             "resetValue": f"0x{reset_val:08X}",
             "fields": fields,
         }
+        if reg_read_action:
+            reg_obj["readAction"] = reg_read_action
+        if reg_mod_write:
+            reg_obj["modifiedWriteValues"] = reg_mod_write
+        return reg_obj
 
     @staticmethod
     def _parse_bitfield_range(f_elem: ET.Element) -> tuple[int, int]:

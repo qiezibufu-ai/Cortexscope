@@ -1,5 +1,7 @@
-"""Loopback TCP mock tests for OpenOCD TCL, OpenOCD Telnet, GDB RSP, and RTT JustFloat."""
+"""Loopback TCP mock tests for OpenOCD TCL, OpenOCD Telnet, GDB RSP, RTT, and cortex_seq."""
 
+import math
+import re
 import socket
 import struct
 import threading
@@ -13,7 +15,8 @@ from backend.drivers import (
     RTTStreamSource,
 )
 from backend.drivers.gdb_rsp import decode_rle
-from backend.drivers.rtt_stream import JUSTFLOAT_TAIL, FrameStreamDecoder
+from backend.drivers.rtt_stream import CUSTOM_SYNC, JUSTFLOAT_TAIL, FrameStreamDecoder
+from backend.memory_packer import MemoryBlock, BlockVariable
 
 
 def _start_tcp_server(handler):
@@ -35,6 +38,11 @@ def _start_tcp_server(handler):
     return port, t
 
 
+def _unwrap_catch(cmd: str) -> str:
+    m = re.match(r'^set __rc \[catch \{(.*)\} __res\]; format "%d\|%s" \$__rc \$__res$', cmd, re.S)
+    return m.group(1) if m else cmd
+
+
 class TestDrivers(unittest.TestCase):
     def test_openocd_tcl_read_and_write(self):
         mem = bytearray(struct.pack("<II", 0x11223344, 0xAABBCCDD))
@@ -48,28 +56,135 @@ class TestDrivers(unittest.TestCase):
                 buf += chunk
                 while b"\x1a" in buf:
                     raw_cmd, buf = buf.split(b"\x1a", 1)
-                    cmd = raw_cmd.decode("utf-8").strip()
-                    if cmd == "version":
+                    outer = raw_cmd.decode("utf-8").strip()
+                    inner = _unwrap_catch(outer)
+                    wrapped = outer != inner
+                    if inner == "version":
                         conn.sendall(b"OpenOCD 0.12.0\x1a")
-                    elif cmd.startswith("read_memory"):
-                        _, addr_s, width_s, cnt_s = cmd.split()
+                    elif inner.startswith("read_memory"):
+                        _, addr_s, _w, cnt_s = inner.split()
                         cnt = int(cnt_s)
                         vals = struct.unpack_from(f"<{cnt}I", mem, 0)
-                        conn.sendall((" ".join(f"0x{v:08x}" for v in vals) + "\x1a").encode())
-                    elif cmd.startswith("write_memory"):
-                        val_hex = cmd.split("{")[1].split("}")[0].strip()
+                        body = " ".join(f"0x{v:08x}" for v in vals)
+                        conn.sendall(((f"0|{body}" if wrapped else body) + "\x1a").encode())
+                    elif inner.startswith("write_memory"):
+                        val_hex = inner.split("{")[1].split("}")[0].strip()
                         struct.pack_into("<I", mem, 0, int(val_hex, 16))
-                        conn.sendall(b"\x1a")
+                        conn.sendall(((f"0|" if wrapped else "") + "\x1a").encode())
+                    elif inner == "[target current] curstate":
+                        conn.sendall(b"0|running\x1a")
                     else:
-                        conn.sendall(b"\x1a")
+                        conn.sendall(b"0|\x1a")
 
         port, t = _start_tcp_server(server_fn)
         client = OpenOCDTCLClient("127.0.0.1", port)
         self.assertTrue(client.connect())
+        self.assertEqual(client.get_target_state(), "running")
         data = client.read_memory(0x20000000, 8)
         self.assertEqual(data, struct.pack("<II", 0x11223344, 0xAABBCCDD))
         self.assertTrue(client.write_memory(0x20000000, struct.pack("<I", 0xDEADBEEF)))
         self.assertEqual(struct.unpack_from("<I", mem, 0)[0], 0xDEADBEEF)
+        client.close()
+        t.join(timeout=2)
+
+    def test_openocd_tcl_rejects_failed_memory_messages(self):
+        """Regression test: 'failed to read memory' must NEVER parse 'fa' as 0x000000FA."""
+        def server_fn(conn: socket.socket):
+            buf = b""
+            while True:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\x1a" in buf:
+                    raw_cmd, buf = buf.split(b"\x1a", 1)
+                    outer = raw_cmd.decode("utf-8").strip()
+                    inner = _unwrap_catch(outer)
+                    if inner == "version":
+                        conn.sendall(b"OpenOCD 0.12.0\x1a")
+                    elif inner.startswith("read_memory"):
+                        conn.sendall(b"1|failed to read memory at 0x20000000\x1a")
+                    elif inner.startswith("write_memory"):
+                        conn.sendall(b"1|failed to write memory at 0x20000000\x1a")
+                    else:
+                        conn.sendall(b"0|\x1a")
+
+        port, t = _start_tcp_server(server_fn)
+        client = OpenOCDTCLClient("127.0.0.1", port)
+        self.assertTrue(client.connect())
+        self.assertEqual(client.read_memory(0x20000000, 4), b"")
+        self.assertIn("failed to read memory", client.last_error.lower())
+        self.assertFalse(client.write_memory(0x20000000, struct.pack("<f", 6.25)))
+        self.assertIn("failed to write memory", client.last_error.lower())
+        client.close()
+        t.join(timeout=2)
+
+    def test_openocd_tcl_batched_read_isolates_fault(self):
+        def server_fn(conn: socket.socket):
+            buf = b""
+            while True:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\x1a" in buf:
+                    raw_cmd, buf = buf.split(b"\x1a", 1)
+                    outer = raw_cmd.decode("utf-8").strip()
+                    inner = _unwrap_catch(outer)
+                    if inner == "version":
+                        conn.sendall(b"OpenOCD 0.12.0\x1a")
+                    elif "lappend __out" in inner:
+                        conn.sendall(b"0|0x3f800000\nERR:failed to read memory\x1a")
+                    else:
+                        conn.sendall(b"0|\x1a")
+
+        port, t = _start_tcp_server(server_fn)
+        client = OpenOCDTCLClient("127.0.0.1", port)
+        self.assertTrue(client.connect())
+        blocks = [
+            MemoryBlock(0x20000000, 4, False, [BlockVariable(0, "ok_var", 0, 4, "float")]),
+            MemoryBlock(0x20000100, 4, False, [BlockVariable(1, "bad_var", 0, 4, "float")]),
+        ]
+        row = client.read_memory_blocks(blocks, 2)
+        self.assertAlmostEqual(row[0][0], 1.0, places=5)
+        self.assertTrue(math.isnan(row[1][0]))
+        client.close()
+        t.join(timeout=2)
+
+    def test_openocd_tcl_batched_read_falls_back_on_invalid_cmd(self):
+        def server_fn(conn: socket.socket):
+            buf = b""
+            while True:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\x1a" in buf:
+                    raw_cmd, buf = buf.split(b"\x1a", 1)
+                    outer = raw_cmd.decode("utf-8").strip()
+                    inner = _unwrap_catch(outer)
+                    if inner == "version":
+                        conn.sendall(b"OpenOCD 0.10.0\x1a")
+                    elif "lappend __out" in inner:
+                        conn.sendall(b'0|ERR:invalid command name "read_memory"\nERR:invalid command name "read_memory"\x1a')
+                    elif "mdw 0x20000000" in inner:
+                        conn.sendall(b"0|0x20000000: 3f800000\x1a")
+                    elif "mdw 0x20000100" in inner:
+                        conn.sendall(b"0|0x20000100: 40000000\x1a")
+                    else:
+                        conn.sendall(b"0|\x1a")
+
+        port, t = _start_tcp_server(server_fn)
+        client = OpenOCDTCLClient("127.0.0.1", port)
+        self.assertTrue(client.connect())
+        blocks = [
+            MemoryBlock(0x20000000, 4, False, [BlockVariable(0, "a", 0, 4, "float")]),
+            MemoryBlock(0x20000100, 4, False, [BlockVariable(1, "b", 0, 4, "float")]),
+        ]
+        row = client.read_memory_blocks(blocks, 2)
+        self.assertTrue(client._use_legacy_md)
+        self.assertAlmostEqual(row[0][0], 1.0, places=5)
+        self.assertAlmostEqual(row[1][0], 2.0, places=5)
         client.close()
         t.join(timeout=2)
 
@@ -103,7 +218,7 @@ class TestDrivers(unittest.TestCase):
         t.join(timeout=2)
 
     def test_gdb_rsp_no_ack_mode_and_rle(self):
-        self.assertEqual(decode_rle("0* 5"), "00005")  # ord(' ') - 29 = 3 -> total 4 '0's
+        self.assertEqual(decode_rle("0* 5"), "00005")
 
         def mk_pkt(body: str) -> bytes:
             chk = sum(body.encode("ascii")) & 0xFF
@@ -130,7 +245,6 @@ class TestDrivers(unittest.TestCase):
                         conn.sendall(mk_pkt("OK"))
                         no_ack = True
                     elif body == "m20000000,4":
-                        # Expects NO '+' ACK wait on client side after NoAckMode!
                         conn.sendall(mk_pkt("78563412"))
                     elif body.startswith("M20000000,4:"):
                         conn.sendall(mk_pkt("OK"))
@@ -152,7 +266,6 @@ class TestDrivers(unittest.TestCase):
         f1 = struct.pack("<3f", 1.25, -2.5, 3.75) + JUSTFLOAT_TAIL
         f2 = struct.pack("<3f", 4.0, 5.0, 6.0) + JUSTFLOAT_TAIL
         blob = b"\x99\x88" + f1 + f2
-        # Feed 3 bytes at a time to stress arbitrary TCP/UART chunk splitting
         for i in range(0, len(blob), 3):
             dec.feed(blob[i : i + 3], frames_out.append)
         self.assertEqual(len(frames_out), 2)
@@ -160,22 +273,46 @@ class TestDrivers(unittest.TestCase):
         self.assertAlmostEqual(frames_out[0][1], -2.5, places=5)
         self.assertAlmostEqual(frames_out[1][2], 6.0, places=5)
 
-    def test_rtt_tcp_stream_source(self):
+    def test_justfloat_channel_mismatch_detected_after_lock(self):
+        diags = []
+        frames_out = []
+        dec = FrameStreamDecoder("justfloat", 6, on_diag=diags.append)
+        # First valid 6ch frame locks sync; subsequent 8ch frames MUST be flagged, not shifted!
+        good6 = struct.pack("<6f", 1, 2, 3, 4, 5, 6) + JUSTFLOAT_TAIL
+        bad8 = struct.pack("<8f", 10, 20, 30, 40, 50, 60, 70, 80) + JUSTFLOAT_TAIL
+        dec.feed(good6 + bad8, frames_out.append)
+        self.assertEqual(len(frames_out), 1)
+        self.assertEqual(dec.mismatch_count, 1)
+        self.assertEqual(dec.last_detected_channels, 8)
+        self.assertTrue(len(diags) >= 1)
+
+    def test_cortex_seq_drop_counting(self):
+        frames_out = []
+        dec = FrameStreamDecoder("cortex_seq", 2)
+        p0 = CUSTOM_SYNC + struct.pack("<BI2f", 2, 10, 1.0, 2.0)
+        p1 = CUSTOM_SYNC + struct.pack("<BI2f", 2, 13, 3.0, 4.0)  # skipped seq 11, 12
+        dec.feed(p0 + p1, frames_out.append)
+        self.assertEqual(len(frames_out), 2)
+        self.assertEqual(dec.dropped_frames, 2)
+
+    def test_rtt_tcp_fixed_fs_uniform_timestamps(self):
         def server_fn(conn: socket.socket):
-            for k in range(5):
-                pkt = struct.pack("<2f", float(k), float(k) * 2.0) + JUSTFLOAT_TAIL
-                conn.sendall(pkt)
+            blob = b"".join(struct.pack("<2f", float(k), float(k) * 2.0) + JUSTFLOAT_TAIL for k in range(5))
+            conn.sendall(blob)
             time.sleep(0.2)
 
         port, t = _start_tcp_server(server_fn)
         received = []
-        src = RTTStreamSource("127.0.0.1", port, protocol="justfloat", channel_count=2)
+        src = RTTStreamSource("127.0.0.1", port, protocol="justfloat", channel_count=2, sample_rate_hz=10000.0)
         self.assertTrue(src.start(on_sample=lambda ts, vals: received.append((ts, vals))))
         time.sleep(0.25)
         src.stop()
         t.join(timeout=2)
         self.assertEqual(len(received), 5)
-        self.assertAlmostEqual(received[4][1][1], 8.0, places=5)
+        t_base = received[0][0]
+        self.assertGreaterEqual(t_base, 0.0)
+        for i in range(5):
+            self.assertAlmostEqual(received[i][0] - t_base, i * 0.0001, places=7)
 
 
 if __name__ == "__main__":
