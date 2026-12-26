@@ -9,7 +9,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${icon('Cpu',15)}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v2.6.1</small>
+   <small>v2.7.0</small>
   </div>
   <button id="conn" class="tb-chip" title="连接与流"></button>
   <i></i>

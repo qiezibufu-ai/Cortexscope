@@ -38,7 +38,7 @@ from backend.memory_packer import (
     MemoryPacker,
     WatchItemSpec,
 )
-from backend.openocd_launcher import OpenOCDLauncher, _is_port_open, discover_openocd, list_stm32_targets
+from backend.openocd_launcher import OpenOCDLauncher, _is_port_open, discover_openocd_with_source, list_stm32_targets
 from backend.protocol import encode_stream_batch, encode_watch_batch
 from backend.svd_parser import SVDParser, discover_svd_files
 
@@ -632,10 +632,11 @@ class CortexScopeServer:
         loop = asyncio.get_running_loop()
 
         if cmd == "get_env":
-            ocd = discover_openocd()
+            ocd, ocd_source = discover_openocd_with_source()
             payload = await loop.run_in_executor(None, lambda: {
                 "type": "env_info",
                 "openocd_path": ocd,
+                "openocd_source": ocd_source,
                 "stm32_targets": list_stm32_targets(ocd),
                 "svd_files": discover_svd_files(),
                 "serial_ports": list_serial_ports(),

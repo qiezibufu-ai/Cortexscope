@@ -1,17 +1,19 @@
-# CortexScope Studio v2.6.1
+# CortexScope Studio v2.7.0
 
-面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**）。
+面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
 ## 下载预编译发布包（GitHub Releases）
 
-每次推送 `v*` 标签后，GitHub Actions 自动构建并发布以下产物（附 `SHA256SUMS.txt` 校验文件）：
+每次推送 `v*` 标签后，GitHub Actions 自动构建并发布以下产物（附 `SHA256SUMS.txt` 校验文件，均内置 xPack OpenOCD `v0.12.0-7` 及完整 `scripts/`，并附 `THIRD_PARTY_LICENSES.md`）：
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v2.6.1-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式） |
-| Windows x64 | `CortexScope-v2.6.1-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe` |
-| Linux x86_64 | `cortexscope_2.6.1_amd64.deb` | Debian/Ubuntu 安装包（含桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v2.6.1-linux-x86_64.tar.gz` | 通用便携包，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v2.7.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v2.7.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_2.7.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v2.7.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+
+> 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
 ## 快速启动
 
@@ -19,12 +21,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_2.6.1_amd64.deb
+  sudo dpkg -i cortexscope_2.7.0_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v2.6.1-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v2.7.0-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -41,14 +43,14 @@
   # Windows：生成 dist/CortexScope/ + .zip，并更新桌面快捷方式
   pip install -r requirements.txt
   cd frontend && npm ci && cd ..
-  python build_dist.py --update-shortcut --archive
+  python build_dist.py --bundle-openocd --update-shortcut --archive
 
   # Linux（Ubuntu 24.04 建议使用 --system-site-packages 复用系统 python3-gi）
-  sudo apt-get install -y python3-venv python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libwebkit2gtk-4.1-0 dpkg-dev
+  sudo apt-get install -y python3-venv python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-soup-3.0 gir1.2-webkit2-4.1 libwebkit2gtk-4.1-0 dpkg-dev
   /usr/bin/python3 -m venv --system-site-packages .venv
   .venv/bin/pip install -r requirements.txt
   cd frontend && npm ci && cd ..
-  .venv/bin/python build_dist.py --archive --deb
+  .venv/bin/python build_dist.py --bundle-openocd --archive --deb
   ```
 
 ## STM32 + DAPLink + OpenOCD 实机接入
@@ -76,7 +78,11 @@
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **40 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **41 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.7.0 更新（内置 xPack OpenOCD `v0.12.0-7`，开箱即用）**：
+  - **内置 OpenOCD 免安装发布**：Windows 与 Linux Release 包均自动下载校验（SHA256）并完整内置 **xPack OpenOCD `v0.12.0-7`**（含 `bin/`、`libexec/` 与完整 `openocd/scripts/`，保持相对路径与符号链接完整），附带 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)（GPL-2.0-or-later）；
+  - **内置优先发现与显式 `-s` 脚本目录**：`openocd_launcher.py` 按 `CORTEXSCOPE_OPENOCD_PATH`（`自定义`）→ 内置 `openocd/`（`内置`）→ 系统 `PATH`/常见目录（`系统`）的顺序发现，并在启动命令中显式传入 `-s <scripts>` 确保任何工作目录下都能找到目标脚本；
+  - **侧边栏来源徽章**：在「OpenOCD 调试器」标题栏显示 `内置` / `自定义` / `系统` / `未安装` 状态徽章（悬停查看完整路径）。
 - **v2.6.1 更新（修复 Linux 发布流水线与跨平台路径解析）**：
   - 修复 Linux/POSIX 下解析工作区中 Windows 风格路径（如 `F:\fw\PMW3901.elf`）时 `Path().name` 返回完整路径的问题（新增跨平台 `_path_basename()` 辅助函数，同时覆盖导入工作区 `fallback_name`），解决 `v2.6.0` Linux CI 单元测试失败导致 Release 跳过的问题；
   - 加固 Linux 打包与 CI：补齐 Ubuntu `gir1.2-soup-3.0` 依赖、`PyInstaller` 显式收集 `gi.repository.WebKit2` / `Soup` 并移除无效的 Linux `--icon`，显式设置 `.deb` 的 `DEBIAN/` 权限与 `gir1.2-webkit2` / `gir1.2-gtk-3.0` 依赖声明。

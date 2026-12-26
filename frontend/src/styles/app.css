@@ -1180,6 +1180,18 @@ dialog input, dialog select { width: 210px; }
 .ws-chips-wrap { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
 .ws-label-sm { font-size: 11px; color: var(--jb-text-muted); }
 
+.ocd-src-badge {
+  margin-left: auto;
+  font: 600 10px var(--jb-mono);
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: var(--jb-bg-hover);
+  color: var(--jb-text-secondary);
+}
+.ocd-src-badge.live { background: #263829; color: var(--jb-green-text); }
+.ocd-src-badge.amber { background: #42311e; color: var(--jb-orange); }
+
 #alerts { position: fixed; bottom: 32px; right: 14px; pointer-events: none; z-index: 99999; }
 #alerts div {
   max-width: 420px;

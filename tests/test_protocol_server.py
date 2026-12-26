@@ -331,6 +331,79 @@ class TestProtocolAndServer(unittest.TestCase):
         self.assertEqual(_path_basename("/home/dev/fw/PMW3901.elf"), "PMW3901.elf")
         self.assertEqual(_path_basename(""), "")
 
+    def test_bundled_openocd_priority_and_scripts_flag(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend.openocd_launcher import OpenOCDLauncher, discover_openocd_with_source
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            exe_name = "openocd.exe" if os.name == "nt" else "openocd"
+            env_exe = root / "env_ocd" / exe_name
+            bundled_exe = root / "bundled" / "bin" / exe_name
+            sys_exe = root / "sys" / exe_name
+            scripts_dir = root / "bundled" / "openocd" / "scripts"
+            scripts_dir.mkdir(parents=True)
+            for p in (env_exe, bundled_exe, sys_exe):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("#!/bin/sh\n", encoding="utf-8")
+                if os.name != "nt":
+                    p.chmod(0o755)
+
+            # 1. env override beats bundled and system
+            with patch.dict(os.environ, {"CORTEXSCOPE_OPENOCD_PATH": str(env_exe)}), \
+                 patch("backend.openocd_launcher.discover_bundled_openocd", return_value=str(bundled_exe)), \
+                 patch("backend.openocd_launcher.shutil.which", return_value=str(sys_exe)):
+                self.assertEqual(discover_openocd_with_source(), (str(env_exe), "env"))
+
+            # 2. bundled beats system when env is absent
+            with patch.dict(os.environ, {}, clear=False) as env_map:
+                env_map.pop("CORTEXSCOPE_OPENOCD_PATH", None)
+                with patch("backend.openocd_launcher.discover_bundled_openocd", return_value=str(bundled_exe)), \
+                     patch("backend.openocd_launcher.shutil.which", return_value=str(sys_exe)):
+                    self.assertEqual(discover_openocd_with_source(), (str(bundled_exe), "bundled"))
+
+            # 3. system used when neither env nor bundled exists
+            with patch.dict(os.environ, {}, clear=False) as env_map:
+                env_map.pop("CORTEXSCOPE_OPENOCD_PATH", None)
+                with patch("backend.openocd_launcher.discover_bundled_openocd", return_value=None), \
+                     patch("backend.openocd_launcher.shutil.which", return_value=str(sys_exe)):
+                    self.assertEqual(discover_openocd_with_source(), (str(sys_exe), "system"))
+
+            # 4. OpenOCDLauncher.start() passes -s <scripts> before -f
+            captured_cmds = []
+
+            class ImmediateExitProc:
+                pid = 12345
+                stdout = None
+                def poll(self):
+                    return 1
+                def wait(self, timeout=None):
+                    return 1
+                def terminate(self):
+                    pass
+                def kill(self):
+                    pass
+
+            def fake_popen(cmd, **_kw):
+                captured_cmds.append(list(cmd))
+                return ImmediateExitProc()
+
+            launcher = OpenOCDLauncher()
+            with patch("backend.openocd_launcher._is_port_open", return_value=False), \
+                 patch("backend.openocd_launcher.discover_openocd", return_value=str(bundled_exe)), \
+                 patch("backend.openocd_launcher.discover_openocd_scripts", return_value=scripts_dir), \
+                 patch("backend.openocd_launcher.subprocess.Popen", side_effect=fake_popen):
+                launcher.start(interface="cmsis-dap", target="stm32f4x")
+
+            self.assertEqual(len(captured_cmds), 1)
+            cmd = captured_cmds[0]
+            self.assertEqual(cmd[0], str(bundled_exe))
+            self.assertEqual(cmd[1:3], ["-s", str(scripts_dir)])
+            self.assertEqual(cmd[3:5], ["-f", "interface/cmsis-dap.cfg"])
+
     def test_workspace_crud_import_export(self):
         import tempfile
         from pathlib import Path

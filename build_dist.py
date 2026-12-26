@@ -4,14 +4,17 @@ Steps:
 1. Build frontend production bundle with Vite into `backend/web_dist`.
 2. On Windows, compile native `backend/WinChrome.dll` via .NET `csc.exe`.
 3. Package Python backend + web_dist + pywebview into `dist/CortexScope/`.
-4. Optionally update Desktop shortcut on Windows (`--update-shortcut`).
-5. Optionally create release archives (`--archive`: `.zip` on Windows, `.tar.gz` on Linux)
+4. Optionally bundle pinned xPack OpenOCD (`--bundle-openocd`) or a local tree (`--openocd-dir`)
+   into `dist/CortexScope/openocd/`.
+5. Optionally update Desktop shortcut on Windows (`--update-shortcut`).
+6. Optionally create release archives (`--archive`: `.zip` on Windows, `.tar.gz` on Linux)
    and Debian package (`--deb` on Linux when `dpkg-deb` is available).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -22,8 +25,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.request
 import zipfile
 from pathlib import Path
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
@@ -34,16 +39,32 @@ WINCHROME_CS = ROOT / "backend" / "win_chrome.cs"
 WINCHROME_DLL = ROOT / "backend" / "WinChrome.dll"
 CSC_EXE = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 LINUX_PKG_DIR = ROOT / "packaging" / "linux"
+THIRD_PARTY_LICENSES = ROOT / "THIRD_PARTY_LICENSES.md"
+VENDOR_CACHE_DIR = ROOT / "build" / "vendor_cache"
 DIST_ROOT = ROOT / "dist"
 DIST_DIR = DIST_ROOT / "CortexScope"
 DIST_EXE = DIST_DIR / ("CortexScope.exe" if os.name == "nt" else "CortexScope")
+
+XPACK_OPENOCD_VERSION = "0.12.0-7"
+XPACK_OPENOCD_ASSETS: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("win32", "x64"): (
+        f"https://github.com/xpack-dev-tools/openocd-xpack/releases/download/v{XPACK_OPENOCD_VERSION}/xpack-openocd-{XPACK_OPENOCD_VERSION}-win32-x64.zip",
+        "6bfd3c97135aafef8affc9af1acf34fd0e2b9ca26044506f6abd7f95b7630052",
+        f"xpack-openocd-{XPACK_OPENOCD_VERSION}-win32-x64.zip",
+    ),
+    ("linux", "x86_64"): (
+        f"https://github.com/xpack-dev-tools/openocd-xpack/releases/download/v{XPACK_OPENOCD_VERSION}/xpack-openocd-{XPACK_OPENOCD_VERSION}-linux-x64.tar.gz",
+        "94b3790983beaf8ed57e646c0620dd66d705fddae03d290823a6ed3b439468d6",
+        f"xpack-openocd-{XPACK_OPENOCD_VERSION}-linux-x64.tar.gz",
+    ),
+}
 
 
 def get_version() -> str:
     pkg_json = FRONTEND / "package.json"
     data = json.loads(pkg_json.read_text(encoding="utf-8"))
-    ver = str(data.get("version", "2.6.0")).strip()
-    return ver or "2.6.0"
+    ver = str(data.get("version", "2.7.0")).strip()
+    return ver or "2.7.0"
 
 
 def _arch_tag() -> str:
@@ -95,7 +116,9 @@ def build_frontend() -> None:
         raise RuntimeError(f"Frontend build missing {WEB_DIST / 'index.html'}")
 
 
-def _copy_linux_bundle_extras() -> None:
+def _copy_common_extras() -> None:
+    if THIRD_PARTY_LICENSES.is_file():
+        shutil.copy2(THIRD_PARTY_LICENSES, DIST_DIR / "THIRD_PARTY_LICENSES.md")
     if os.name == "nt":
         return
     if ICON_PNG.is_file():
@@ -112,6 +135,97 @@ def _copy_linux_bundle_extras() -> None:
                 if name == "install.sh":
                     mode = dst.stat().st_mode
                     dst.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _download_verified_archive(url: str, expected_sha256: str, filename: str) -> Path:
+    VENDOR_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cached = VENDOR_CACHE_DIR / filename
+    if cached.is_file():
+        actual = _sha256_file(cached)
+        if actual.lower() == expected_sha256.lower():
+            print(f"[openocd] Using verified cache: {cached}", flush=True)
+            return cached
+        print(f"[openocd] Cached checksum mismatch ({actual}); re-downloading...", flush=True)
+        cached.unlink()
+
+    print(f"[openocd] Downloading {url}", flush=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "CortexScope-Build"})
+    tmp = cached.with_suffix(cached.suffix + ".part")
+    with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
+        shutil.copyfileobj(resp, out)
+    actual = _sha256_file(tmp)
+    if actual.lower() != expected_sha256.lower():
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"SHA256 mismatch for {filename}: expected {expected_sha256}, got {actual}"
+        )
+    os.replace(tmp, cached)
+    print(f"[openocd] Verified SHA256: {actual}", flush=True)
+    return cached
+
+
+def _find_openocd_root(base_dir: Path) -> Path:
+    exe_name = "openocd.exe" if os.name == "nt" else "openocd"
+    if (base_dir / "bin" / exe_name).is_file() and (base_dir / "openocd" / "scripts").is_dir():
+        return base_dir
+    for child in sorted(base_dir.iterdir()):
+        if child.is_dir() and (child / "bin" / exe_name).is_file() and (child / "openocd" / "scripts").is_dir():
+            return child
+    raise RuntimeError(f"Could not find OpenOCD root (bin/{exe_name} + openocd/scripts) inside {base_dir}")
+
+
+def bundle_openocd(openocd_dir: Optional[Path] = None) -> Path:
+    exe_name = "openocd.exe" if os.name == "nt" else "openocd"
+    dst = DIST_DIR / "openocd"
+    if dst.exists():
+        shutil.rmtree(dst)
+
+    if openocd_dir is not None:
+        src_root = _find_openocd_root(openocd_dir.resolve())
+        print(f"[openocd] Copying local OpenOCD from {src_root} -> {dst}", flush=True)
+        shutil.copytree(src_root, dst, symlinks=True)
+    else:
+        key = (sys.platform if os.name != "nt" else "win32", _arch_tag())
+        if key not in XPACK_OPENOCD_ASSETS:
+            raise RuntimeError(f"No pinned xPack OpenOCD asset configured for platform {key}")
+        url, sha256, filename = XPACK_OPENOCD_ASSETS[key]
+        archive_path = _download_verified_archive(url, sha256, filename)
+        with tempfile.TemporaryDirectory(prefix="cortexscope-openocd-") as tmp:
+            extract_dir = Path(tmp) / "extract"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            if filename.endswith(".zip"):
+                with zipfile.ZipFile(archive_path, "r") as zf:
+                    zf.extractall(extract_dir)
+            elif filename.endswith(".tar.gz"):
+                with tarfile.open(archive_path, "r:gz") as tf:
+                    if hasattr(tarfile, "tar_filter"):
+                        tf.extractall(extract_dir, filter="tar")
+                    else:
+                        tf.extractall(extract_dir)
+            else:
+                raise RuntimeError(f"Unsupported archive format: {filename}")
+            src_root = _find_openocd_root(extract_dir)
+            shutil.copytree(src_root, dst, symlinks=True)
+
+    exe_path = dst / "bin" / exe_name
+    if os.name != "nt" and exe_path.is_file():
+        mode = exe_path.stat().st_mode
+        exe_path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    stm32_cfg = dst / "openocd" / "scripts" / "target" / "stm32f4x.cfg"
+    if not exe_path.is_file():
+        raise RuntimeError(f"Bundled OpenOCD executable missing: {exe_path}")
+    if not stm32_cfg.is_file():
+        raise RuntimeError(f"Bundled OpenOCD scripts missing: {stm32_cfg}")
+    print(f"[openocd] Bundled -> {dst}", flush=True)
+    return dst
 
 
 def build_exe() -> None:
@@ -150,7 +264,7 @@ def build_exe() -> None:
     run(cmd, ROOT)
     if not DIST_EXE.is_file():
         raise RuntimeError(f"Expected packaged binary not found: {DIST_EXE}")
-    _copy_linux_bundle_extras()
+    _copy_common_extras()
 
 
 def update_desktop_shortcut() -> None:
@@ -231,6 +345,8 @@ def create_deb() -> Path:
         if udev_src.is_file():
             shutil.copy2(udev_src, udev_dir / "99-cortexscope-debuggers.rules")
 
+        has_bundled_openocd = (DIST_DIR / "openocd").is_dir()
+        recommends_line = "" if has_bundled_openocd else "Recommends: openocd\n"
         control = (
             "Package: cortexscope\n"
             f"Version: {ver}\n"
@@ -239,7 +355,7 @@ def create_deb() -> Path:
             f"Architecture: {arch}\n"
             "Maintainer: CortexScope <noreply@github.com>\n"
             "Depends: libc6, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, gir1.2-gtk-3.0\n"
-            "Recommends: openocd\n"
+            f"{recommends_line}"
             "Description: Embedded SWD/RTT Debugger and High-Speed FOC Oscilloscope\n"
             " CortexScope Studio connects to STM32 targets via OpenOCD/DAPLink/ST-Link/J-Link\n"
             " for live watch sampling, RTT streaming, ELF/SVD inspection, and FFT/FOC plots.\n"
@@ -273,6 +389,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip-frontend", action="store_true")
     parser.add_argument("--update-shortcut", action="store_true")
+    parser.add_argument("--bundle-openocd", action="store_true", help=f"Download & bundle xPack OpenOCD v{XPACK_OPENOCD_VERSION}")
+    parser.add_argument("--openocd-dir", type=str, default="", help="Bundle an existing local OpenOCD directory into dist/CortexScope/openocd")
     parser.add_argument("--archive", action="store_true", help="Create .zip (Windows) or .tar.gz (Linux) release archive")
     parser.add_argument("--deb", action="store_true", help="Create .deb package (Linux only)")
     args = parser.parse_args()
@@ -281,6 +399,10 @@ def main() -> int:
         build_frontend()
     build_winchrome()
     build_exe()
+    if args.openocd_dir:
+        bundle_openocd(Path(args.openocd_dir))
+    elif args.bundle_openocd:
+        bundle_openocd()
     if args.update_shortcut:
         update_desktop_shortcut()
     if args.archive:

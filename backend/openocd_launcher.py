@@ -9,6 +9,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -39,10 +40,43 @@ def _is_port_open(port: int, host: str = "127.0.0.1") -> bool:
         return False
 
 
-def discover_openocd() -> Optional[str]:
+def _is_usable_exe(path: Optional[str]) -> bool:
+    return bool(path and os.path.isfile(path) and (os.name == "nt" or os.access(path, os.X_OK)))
+
+
+def discover_bundled_openocd() -> Optional[str]:
+    """Return path to OpenOCD bundled beside CortexScope (frozen or dev checkout)."""
+    exe_name = "openocd.exe" if os.name == "nt" else "openocd"
+    candidates: List[Path] = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "openocd" / "bin" / exe_name)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "openocd" / "bin" / exe_name)
+    candidates.append(Path(__file__).resolve().parent.parent / "openocd" / "bin" / exe_name)
+    for c in candidates:
+        s = str(c)
+        if _is_usable_exe(s):
+            return s
+    return None
+
+
+def discover_openocd_with_source() -> tuple[Optional[str], str]:
+    """Locate OpenOCD and report source: 'env' | 'bundled' | 'system' | 'missing'."""
+    env_override = os.environ.get("CORTEXSCOPE_OPENOCD_PATH", "").strip()
+    if env_override:
+        expanded = os.path.expanduser(os.path.expandvars(env_override))
+        if _is_usable_exe(expanded):
+            return expanded, "env"
+
+    bundled = discover_bundled_openocd()
+    if bundled:
+        return bundled, "bundled"
+
     found = shutil.which("openocd")
-    if found:
-        return found
+    if found and _is_usable_exe(found):
+        return found, "system"
+
     if os.name == "nt":
         patterns = [
             r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\xpack-dev-tools.openocd*\*\bin\openocd.exe",
@@ -63,9 +97,13 @@ def discover_openocd() -> Optional[str]:
     for pat in patterns:
         expanded = os.path.expandvars(os.path.expanduser(pat))
         for p in sorted(glob.glob(expanded, recursive=True), reverse=True):
-            if os.path.isfile(p) and (os.name == "nt" or os.access(p, os.X_OK)):
-                return p
-    return None
+            if _is_usable_exe(p):
+                return p, "system"
+    return None, "missing"
+
+
+def discover_openocd() -> Optional[str]:
+    return discover_openocd_with_source()[0]
 
 
 def discover_openocd_scripts(openocd_exe: Optional[str]) -> Optional[Path]:
@@ -179,9 +217,9 @@ class OpenOCDLauncher:
         exe = discover_openocd()
         if not exe:
             msg = (
-                "openocd.exe not found in PATH or standard WinGet folders."
+                "未找到 OpenOCD（请确认内置 openocd/ 目录完整、设置 CORTEXSCOPE_OPENOCD_PATH，或安装 xPack OpenOCD）。"
                 if os.name == "nt"
-                else "openocd not found in PATH or standard Linux folders (install via apt/dnf/pacman or xPack OpenOCD)."
+                else "未找到 OpenOCD（请确认内置 openocd/ 目录完整、设置 CORTEXSCOPE_OPENOCD_PATH，或通过 apt/dnf/pacman 安装 openocd）。"
             )
             return {"running": False, "error": msg}
 
@@ -193,9 +231,12 @@ class OpenOCDLauncher:
         }
         iface_cfg = interface_cfg_map.get(interface.lower(), "interface/cmsis-dap.cfg")
         target_name = target if target.endswith(".cfg") else f"{target}.cfg"
+        scripts = discover_openocd_scripts(exe)
 
-        cmd = [
-            exe,
+        cmd = [exe]
+        if scripts is not None:
+            cmd += ["-s", str(scripts)]
+        cmd += [
             "-f", iface_cfg,
             "-c", "transport select swd",
             "-f", f"target/{target_name}",

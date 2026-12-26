@@ -168,7 +168,18 @@ function connection(r:HTMLElement){
    </button>`
   }).join(''):''
 
-  r.innerHTML=`<h4>OpenOCD 调试器 ${btn('env','RefreshCw','刷新环境')}</h4>
+  const ocdSrc=s.env?.openocd_source||(s.env?.openocd_path?'system':s.env?'missing':'')
+  const ocdSrcMeta:Record<string,[string,string]>={
+   bundled:['内置','live'],
+   env:['自定义','live'],
+   system:['系统',''],
+   missing:['未安装','amber'],
+  }
+  const ocdSrcBadge=ocdSrc&&ocdSrcMeta[ocdSrc]
+   ?`<span class="ocd-src-badge ${ocdSrcMeta[ocdSrc][1]}" title="${esc(s.env?.openocd_path||'未检测到 OpenOCD')}">${ocdSrcMeta[ocdSrc][0]}</span>`
+   :''
+
+  r.innerHTML=`<h4>OpenOCD 调试器 ${ocdSrcBadge}${btn('env','RefreshCw','刷新环境')}</h4>
    ${field('接口','iface','cmsis-dap',['cmsis-dap','stlink','jlink'])}
    ${field('目标','target','stm32f4x',targets.length?targets:undefined)}
    ${field('SWD kHz','speed',4000)}

@@ -44,14 +44,20 @@ jobs:
           npm ci
           npm run build
 
-      - name: Package Windows portable zip
-        run: python build_dist.py --skip-frontend --archive
+      - name: Package Windows portable zip (with bundled OpenOCD)
+        run: python build_dist.py --skip-frontend --bundle-openocd --archive
 
-      - name: Smoke test Windows executable
+      - name: Smoke test Windows executable and bundled OpenOCD
         shell: pwsh
         run: |
           .\dist\CortexScope\CortexScope.exe --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\dist\CortexScope\openocd\bin\openocd.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path .\dist\CortexScope\openocd\openocd\scripts\target\stm32f4x.cfg)) {
+            Write-Error "Bundled OpenOCD scripts missing"
+            exit 1
+          }
 
       - name: Build Windows Inno Setup installer
         shell: pwsh
@@ -124,13 +130,16 @@ jobs:
           npm ci
           npm run build
 
-      - name: Package Linux tar.gz and deb
+      - name: Package Linux tar.gz and deb (with bundled OpenOCD)
         shell: bash
-        run: .venv/bin/python build_dist.py --skip-frontend --archive --deb
+        run: .venv/bin/python build_dist.py --skip-frontend --bundle-openocd --archive --deb
 
-      - name: Smoke test Linux binary
+      - name: Smoke test Linux binary and bundled OpenOCD
         shell: bash
-        run: ./dist/CortexScope/CortexScope --self-test
+        run: |
+          ./dist/CortexScope/CortexScope --self-test
+          ./dist/CortexScope/openocd/bin/openocd --version
+          test -f ./dist/CortexScope/openocd/openocd/scripts/target/stm32f4x.cfg
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4

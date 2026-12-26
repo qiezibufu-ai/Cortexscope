@@ -82,7 +82,7 @@ export interface WorkspaceSummary{name:string;mtime:number;size:number;var_count
 export interface WorkspaceState{schemaVersion?:number;elfPath?:string;svdPath?:string;vars:Spec[];layout:Layout[];rate:number;height:number;settings:Config}
 export interface Instance{onInit():void;onChannelsChanged():void;onRender():void;onResize():void;onDestroy():void}
 export interface PluginManifest{kind:string;title:string;description:string;create:(root:HTMLElement,cfg:Config)=>Instance}
-export interface Env{stm32_targets:string[];svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;jlink_dll:string|null}
+export interface Env{stm32_targets:string[];svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;openocd_source?:'bundled'|'env'|'system'|'missing';jlink_dll:string|null}
 export type Driver='openocd_tcl'|'openocd_telnet'|'gdb_rsp'|'jlink'
 export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text'
 export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'openocd_stop'|'read_registers'|'list_workspaces'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'}|
