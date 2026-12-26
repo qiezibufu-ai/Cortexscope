@@ -247,6 +247,7 @@ function buildAxisSeams<T extends SnapLayoutLike>(visible: T[], axis: 'v' | 'h')
 }
 
 export function findSeams<T extends SnapLayoutLike>(items: T[]): Seam<T>[] {
+  if (items.some(l => !l.fold && l.max)) return []
   const visible = items.filter(l => !l.fold && !l.max)
   return [...buildAxisSeams(visible, 'v'), ...buildAxisSeams(visible, 'h')]
 }

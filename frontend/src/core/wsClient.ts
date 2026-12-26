@@ -1,16 +1,19 @@
 import type {Command,ServerEvent} from './types'
-type Sample=(stream:boolean,index:number,time:number,value:number,raw?:bigint)=>void
-export function decode(data:ArrayBuffer,sample:Sample){
+export type SampleRow=(stream:boolean,time:number,values:Float64Array,raws:BigUint64Array|null,k:number)=>void
+export function decode(data:ArrayBuffer,onRow:SampleRow){
  if(data.byteLength<12)throw Error('遥测帧过短')
  const d=new DataView(data),type=d.getUint8(1),k=d.getUint16(2,true),n=d.getUint32(4,true),seqId=d.getUint32(8,true),stream=type===2
  if(d.getUint8(0)!==197||![1,2].includes(type)||data.byteLength!==12+n*(8+k*(stream?4:16)))throw Error('遥测帧无效')
+ const vals=new Float64Array(k)
+ const raws=stream?null:new BigUint64Array(k)
  let p=12
  for(let j=0;j<n;j++){
   const t=d.getFloat64(p,true);p+=8
   for(let i=0;i<k;i++){
-   if(stream){sample(true,i,t,d.getFloat32(p,true));p+=4}
-   else{sample(false,i,t,d.getFloat64(p,true),d.getBigUint64(p+8,true));p+=16}
+   if(stream){vals[i]=d.getFloat32(p,true);p+=4}
+   else{vals[i]=d.getFloat64(p,true);raws![i]=d.getBigUint64(p+8,true);p+=16}
   }
+  onRow(stream,t,vals,raws,k)
  }
  return {seqId,type,k,n}
 }
@@ -20,7 +23,7 @@ export class Client extends EventTarget{
  lastStreamSeq=0
  wsGaps=0
  private reconnectTimer=0
- connect(sample:Sample,receive:(e:ServerEvent)=>void){
+ connect(onRow:SampleRow,receive:(e:ServerEvent)=>void){
   const params=new URLSearchParams(location.search)
   const wsPort=params.get('ws_port')||'8765'
   const token=params.get('token')
@@ -32,11 +35,11 @@ export class Client extends EventTarget{
    this.dispatchEvent(new Event('close'))
    clearTimeout(this.reconnectTimer)
    if(ev.code===4401)return
-   this.reconnectTimer=window.setTimeout(()=>this.connect(sample,receive),1500)
+   this.reconnectTimer=window.setTimeout(()=>this.connect(onRow,receive),1500)
   }
   ws.onmessage=({data})=>{
    if(typeof data==='string'){receive(JSON.parse(data));return}
-   const info=decode(data,sample)
+   const info=decode(data,onRow)
    if(info.type===2){
     if(this.lastStreamSeq>0&&info.seqId>this.lastStreamSeq+1)this.wsGaps+=info.seqId-this.lastStreamSeq-1
     this.lastStreamSeq=info.seqId

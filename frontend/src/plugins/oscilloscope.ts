@@ -25,15 +25,16 @@ export const scope:PluginManifest={
   const {tools,canvas,life,pick,field,select}=chart(root,p),tr=new Trigger()
   canvas.classList.add('scope-canvas')
   p.edge??='Rising';p.level??='0';p.hyst??='0';p.pre??='30';p.holdoff??='0';p.ymode??='Shared'
-  let traces:StreamChannel[]=[],frozen:StreamChannel[]|undefined,windowStart=0,span=.05,range=1,mid=0,lastActMid=0,hold=false,statusEl:HTMLElement|null=null
+  let traces:StreamChannel[]=[],frozen:StreamChannel[]|undefined,singleLocked=false,windowStart=0,span=.05,range=1,mid=0,lastActMid=0,hold=false,statusEl:HTMLElement|null=null
   let playheadT:number|undefined=undefined,lastRawLast=-Infinity,lastAdvanceWall=0,lastFrameWall=0,burstPeriodS=.02
   const cursors=[.25,.7,.35,.75],timeline=document.createElement('div')
   timeline.className='timeline';timeline.title='拖拽查看历史 · 拖回最右端或双击恢复实时跟随';timeline.innerHTML='<div><b></b><b></b><b></b></div>';root.append(timeline)
   const strip=q('div',timeline)
   const trigBuf=()=>find(p.src)?.buf||traces[0]?.buf
-  function activeTimeBounds():{first:number;last:number}|null{
+  function boundsOf(list:StreamChannel[]|undefined):{first:number;last:number}|null{
+   if(!list?.length)return null
    let first=Infinity,last=-Infinity
-   for(const a of traces){
+   for(const a of list){
     if(a.buf.count){
      first=Math.min(first,a.buf.time(a.buf.first))
      last=Math.max(last,a.buf.time())
@@ -41,6 +42,8 @@ export const scope:PluginManifest={
    }
    return first===Infinity?null:{first,last}
   }
+  const activeTimeBounds=()=>boundsOf(traces)
+  const frozenTimeBounds=()=>boundsOf(frozen)
 
   function freezeWindow(ws:number,en:number){
    frozen=traces.map(a=>({...a,buf:a.buf.snapshot(ws,en)}))
@@ -57,6 +60,7 @@ export const scope:PluginManifest={
    tr.rearm(trigBuf())
    hold=false
    frozen=undefined
+   singleLocked=false
    playheadT=undefined
    lastRawLast=-Infinity
    lastAdvanceWall=0
@@ -148,7 +152,14 @@ export const scope:PluginManifest={
       const sEl=tools.querySelector<HTMLSelectElement>('select[name="src"]')
       if(sEl&&p.src!==prev)sEl.value=p.src
      }
-     if(Number.isFinite(lastActMid))p.level=String(Number(lastActMid.toFixed(4)))
+     let autoMid=lastActMid
+     const tb=find(p.src)?.buf
+     if(tb?.count){
+      const endT=tb.time()
+      const st=tb.rangeStats(endT-Math.max(span*2,0.1),endT)
+      if(Number.isFinite(st.min)&&Number.isFinite(st.max))autoMid=(st.min+st.max)/2
+     }
+     if(Number.isFinite(autoMid))p.level=String(Number(autoMid.toFixed(4)))
      const lvEl=tools.querySelector<HTMLInputElement>('input[name="level"]')
      if(lvEl)lvEl.value=p.level
      if(parseSpan(p.span)<=0.1&&p.mode==='Roll'){switchToAutoLock();return}
@@ -172,7 +183,7 @@ export const scope:PluginManifest={
      const frac=Math.max(0,Math.min(1,e.offsetX/Math.max(1,canvas.clientWidth)))
      const anchorT=windowStart+frac*cur
      windowStart=anchorT-frac*next
-     const bounds=activeTimeBounds()
+     const bounds=singleLocked?frozenTimeBounds():activeTimeBounds()
      if(bounds){
       const minStart=Math.min(bounds.first,bounds.last-next)
       const maxStart=bounds.last-next
@@ -183,7 +194,12 @@ export const scope:PluginManifest={
     p.span=formatSpan(next)
     syncSpanSelect()
     maybeAutoMode(next)
-    if(hold||frozen)freezeWindow(windowStart,windowStart+span)
+    if(!singleLocked&&(hold||frozen)){
+     const liveBounds=activeTimeBounds()
+     if(liveBounds&&windowStart>=liveBounds.first&&windowStart+span<=liveBounds.last){
+      freezeWindow(windowStart,windowStart+span)
+     }
+    }
    }else{
     p.range=String(Math.max(1e-12,range*(e.deltaY>0?1.18:.85)))
     p.mid=String(mid)
@@ -205,15 +221,18 @@ export const scope:PluginManifest={
     if(!panX&&Math.abs(x)>=3)panX=true
     if(!panY&&Math.abs(y)>=3)panY=true
     if(panX){
-     const bounds=activeTimeBounds()
+     const bounds=singleLocked?frozenTimeBounds():activeTimeBounds()
      if(bounds){
       const minStart=Math.min(bounds.first,bounds.last-startSpan)
       const maxStart=bounds.last-startSpan
       windowStart=Math.max(minStart,Math.min(maxStart,startWin-(x/Math.max(1,w))*startSpan))
-      if(windowStart>=maxStart-Math.max(startSpan*.02,.005)&&!wasHold){
-       hold=false;frozen=undefined;playheadT=undefined
-      }else{
-       hold=true;frozen=undefined
+      if(!singleLocked){
+       const snapTol=Math.min(startSpan*.02,0.05)
+       if(windowStart>=maxStart-snapTol&&(!wasHold||x<-3)){
+        hold=false;frozen=undefined;playheadT=undefined
+       }else{
+        hold=true;frozen=undefined
+       }
       }
       syncFollowBtn()
      }
@@ -224,12 +243,12 @@ export const scope:PluginManifest={
     }
    },()=>{
     canvas.classList.remove('grabbing')
-    if(panX&&hold)freezeWindow(windowStart,windowStart+span)
+    if(!singleLocked&&panX&&hold)freezeWindow(windowStart,windowStart+span)
    })
   }
   timeline.ondblclick=()=>reset()
   timeline.onpointerdown=e=>{
-   const bounds=activeTimeBounds();if(!bounds)return
+   const bounds=singleLocked?frozenTimeBounds():activeTimeBounds();if(!bounds)return
    const {first,last}=bounds,duration=Math.max(1e-9,last-first),a=windowStart,end=a+span
    const part=Array.from(strip.children).indexOf(e.target as Element)
    drag(e,dx=>{
@@ -238,18 +257,20 @@ export const scope:PluginManifest={
      windowStart=Math.max(first,Math.min(end-.0001,a+delta))
      span=end-windowStart
      p.span=formatSpan(span);syncSpanSelect()
-     hold=true;freezeWindow(windowStart,windowStart+span)
+     if(!singleLocked){hold=true;freezeWindow(windowStart,windowStart+span)}
     }else if(part===2){
      span=Math.max(.0001,Math.min(last,end+delta)-a)
      p.span=formatSpan(span);syncSpanSelect()
-     hold=true;freezeWindow(windowStart,windowStart+span)
+     if(!singleLocked){hold=true;freezeWindow(windowStart,windowStart+span)}
     }else{
-     windowStart=Math.max(first,Math.min(last-span,a+delta))
-     const atRightEdge=windowStart+span>=last-Math.max(span*.025,.01)
-     if(atRightEdge){
-      hold=false;frozen=undefined
-     }else{
-      hold=true;freezeWindow(windowStart,windowStart+span)
+     windowStart=Math.max(first,Math.min(Math.max(first,last-span),a+delta))
+     if(!singleLocked){
+      const atRightEdge=windowStart+span>=last-Math.min(span*.025,0.05)
+      if(atRightEdge){
+       hold=false;frozen=undefined
+      }else{
+       hold=true;freezeWindow(windowStart,windowStart+span)
+      }
      }
     }
     syncFollowBtn()
@@ -321,6 +342,7 @@ export const scope:PluginManifest={
      }
      windowStart=hit===undefined?last-span:hit-span*pre
      if(hit!==undefined&&p.mode==='Single'){
+      singleLocked=true
       freezeWindow(windowStart,windowStart+span)
       syncFollowBtn()
      }

@@ -38,7 +38,7 @@ from backend.memory_packer import (
     MemoryPacker,
     WatchItemSpec,
 )
-from backend.openocd_launcher import OpenOCDLauncher, discover_openocd, list_stm32_targets
+from backend.openocd_launcher import OpenOCDLauncher, _is_port_open, discover_openocd, list_stm32_targets
 from backend.protocol import encode_stream_batch, encode_watch_batch
 from backend.svd_parser import SVDParser, discover_svd_files
 
@@ -107,6 +107,9 @@ class CortexScopeServer:
 
         # Session memory & auto-recovery state
         self._ocd_session_gen: int = 0
+        self._stream_gen: int = 0
+        self._console_gen: int = 0
+        self._sampling_desired: bool = False
         self._last_ocd_cfg: Optional[Dict[str, Any]] = None
         self._last_conn_cfg: Optional[Dict[str, Any]] = None
         self._last_stream_cfg: Optional[Dict[str, Any]] = None
@@ -133,17 +136,19 @@ class CortexScopeServer:
         with self._queue_lock:
             self._event_queue.append({"type": "openocd_log", "level": level, "text": text})
         low = text.lower()
+        target_sig = any(sig in low for sig in (
+            "polling failed",
+            "target not examined",
+            "halted due to undefined",
+        ))
+        rtt_sig = self._has_active_rtt_consumer() and any(sig in low for sig in (
+            "rtt: failed",
+            "rtt: polling stopped",
+        ))
         if (
             isinstance(self.active_client, OpenOCDTCLClient)
             and not getattr(self.openocd, "_probe_lost", False)
-            and any(sig in low for sig in (
-                "polling failed",
-                "target not examined",
-                "halted due to undefined",
-                "rtt: failed",
-                "rtt: polling stopped",
-                "rtt: control block not available",
-            ))
+            and (target_sig or rtt_sig)
         ):
             self._schedule_target_recovery("openocd_log")
 
@@ -160,7 +165,7 @@ class CortexScopeServer:
     def _cleanup_after_openocd_exit(self, gen: int, rc: int, reason: str) -> None:
         if gen != self._ocd_session_gen:
             return
-        self._was_sampling_before_drop = bool(self.is_sampling)
+        self._was_sampling_before_drop = bool(self.is_sampling or self._sampling_desired)
         self._disconnect_sync(stop_rtt_stream=True)
         if reason == "probe_disconnected":
             msg = "调试器 USB 已断开，已自动清理 OpenOCD；重新插好后点击「一键重连」即可恢复。"
@@ -191,6 +196,8 @@ class CortexScopeServer:
 
     def _recover_target_and_rtt_worker(self, trigger: str) -> None:
         gen = self._ocd_session_gen
+        snap_sgen = self._stream_gen
+        snap_cgen = self._console_gen
         try:
             time.sleep(0.35)
             for _attempt in range(12):
@@ -213,16 +220,31 @@ class CortexScopeServer:
                     with self._queue_lock:
                         self._event_queue.append(self._connection_status_payload())
                     rtt_restored = False
-                    if self._last_stream_cfg and self._last_stream_cfg.get("source", "rtt_tcp") == "rtt_tcp":
+                    if (
+                        self._stream_gen == snap_sgen
+                        and self._last_stream_cfg
+                        and self._last_stream_cfg.get("source", "rtt_tcp") == "rtt_tcp"
+                    ):
                         # Force fresh RTT scan/start after reset so OpenOCD re-finds _SEGGER_RTT
                         self.rtt_scan_result = None
                         self._rtt_running = False
                         st = self._start_stream_sync(dict(self._last_stream_cfg))
+                        if self._stream_gen != snap_sgen + 1 or self._last_stream_cfg is None:
+                            # User explicitly stopped stream while recovery was connecting
+                            self._stop_stream_sync()
+                            st = self._stream_status_payload()
                         with self._queue_lock:
                             self._event_queue.append(st)
                         rtt_restored = bool(st.get("running"))
-                    if self._last_console_cfg and self.active_console is not None:
+                    if (
+                        self._console_gen == snap_cgen
+                        and self._last_console_cfg
+                        and self.active_console is not None
+                    ):
                         cs = self._start_rtt_console_sync(dict(self._last_console_cfg))
+                        if self._last_console_cfg is None:
+                            self._stop_rtt_console_sync()
+                            cs = self._rtt_console_status_payload()
                         with self._queue_lock:
                             self._event_queue.append(cs)
                     msg = "检测到目标复位，已自动恢复调试连接" + ("与 RTT 数据流" if rtt_restored else "")
@@ -304,7 +326,10 @@ class CortexScopeServer:
                 except json.JSONDecodeError as exc:
                     await self._send_json(websocket, {"type": "error", "scope": "protocol", "message": f"Invalid JSON: {exc}"})
                     continue
-                await self._dispatch(websocket, data)
+                try:
+                    await self._dispatch(websocket, data)
+                except Exception as exc:
+                    await self._send_json(websocket, {"type": "error", "scope": "rpc", "message": f"RPC 错误: {exc}"})
         except websockets.exceptions.ConnectionClosed:
             pass
         finally:
@@ -357,66 +382,69 @@ class CortexScopeServer:
         """Flush queued watch samples, high-speed stream samples, diagnostics, and ELF watch ticks at ~60 Hz."""
         loop = asyncio.get_running_loop()
         while self._clients:
-            watch_batch: List[Tuple[float, List[Tuple[float, int]]]] = []
-            watch_ch_count = 0
-            stream_batch: List[Tuple[float, List[float]]] = []
-            rtt_chunks: List[str] = []
-            events: List[Dict[str, Any]] = []
+            try:
+                watch_batch: List[Tuple[float, List[Tuple[float, int]]]] = []
+                watch_ch_count = 0
+                stream_batch: List[Tuple[float, List[float]]] = []
+                rtt_chunks: List[str] = []
+                events: List[Dict[str, Any]] = []
 
-            cur_gen = self._watch_gen
-            with self._queue_lock:
-                if self._watch_queue:
-                    while self._watch_queue and len(watch_batch) < 512:
-                        gen, ch_cnt, ts, row = self._watch_queue.popleft()
-                        if gen != cur_gen:
-                            continue
-                        if watch_batch and ch_cnt != watch_ch_count:
-                            # Put back for next flush so channel width stays uniform per batch
-                            self._watch_queue.appendleft((gen, ch_cnt, ts, row))
-                            break
-                        watch_ch_count = ch_cnt
-                        watch_batch.append((ts, row))
-                if self._stream_queue:
-                    while self._stream_queue and len(stream_batch) < 4096:
-                        stream_batch.append(self._stream_queue.popleft())
-                if self._rtt_text_queue:
-                    while self._rtt_text_queue:
-                        rtt_chunks.append(self._rtt_text_queue.popleft())
-                if self._event_queue:
-                    while self._event_queue:
-                        events.append(self._event_queue.popleft())
+                cur_gen = self._watch_gen
+                with self._queue_lock:
+                    if self._watch_queue:
+                        while self._watch_queue and len(watch_batch) < 512:
+                            gen, ch_cnt, ts, row = self._watch_queue.popleft()
+                            if gen != cur_gen:
+                                continue
+                            if watch_batch and ch_cnt != watch_ch_count:
+                                # Put back for next flush so channel width stays uniform per batch
+                                self._watch_queue.appendleft((gen, ch_cnt, ts, row))
+                                break
+                            watch_ch_count = ch_cnt
+                            watch_batch.append((ts, row))
+                    if self._stream_queue:
+                        while self._stream_queue and len(stream_batch) < 4096:
+                            stream_batch.append(self._stream_queue.popleft())
+                    if self._rtt_text_queue:
+                        while self._rtt_text_queue:
+                            rtt_chunks.append(self._rtt_text_queue.popleft())
+                    if self._event_queue:
+                        while self._event_queue:
+                            events.append(self._event_queue.popleft())
 
-            for ev in events:
-                await self.broadcast_json(ev)
+                for ev in events:
+                    await self.broadcast_json(ev)
 
-            if watch_batch and watch_ch_count > 0:
-                self._watch_seq += 1
-                frame = encode_watch_batch(self._watch_seq, watch_ch_count, watch_batch)
-                await self.broadcast_bytes(frame)
+                if watch_batch and watch_ch_count > 0:
+                    self._watch_seq += 1
+                    frame = encode_watch_batch(self._watch_seq, watch_ch_count, watch_batch)
+                    await self.broadcast_bytes(frame)
 
-            if stream_batch and self.stream_channels:
-                self._stream_seq += 1
-                frame = encode_stream_batch(self._stream_seq, len(self.stream_channels), stream_batch)
-                await self.broadcast_bytes(frame)
+                if stream_batch and self.stream_channels:
+                    self._stream_seq += 1
+                    frame = encode_stream_batch(self._stream_seq, len(self.stream_channels), stream_batch)
+                    await self.broadcast_bytes(frame)
 
-            if rtt_chunks:
-                await self.broadcast_json({"type": "rtt_text", "text": "".join(rtt_chunks)})
+                if rtt_chunks:
+                    await self.broadcast_json({"type": "rtt_text", "text": "".join(rtt_chunks)})
 
-            now = time.perf_counter()
-            if self.active_stream and self.active_stream.running and (now - self._last_stats_emit) >= 0.5:
-                self._last_stats_emit = now
-                dec = getattr(self.active_stream, "decoder", None)
-                await self.broadcast_json({
-                    "type": "stream_stats",
-                    "dropped_queue": self._stream_dropped_queue,
-                    "dropped_seq": getattr(dec, "dropped_frames", 0) if dec else 0,
-                    "mismatch_count": getattr(dec, "mismatch_count", 0) if dec else 0,
-                    "detected_channels": getattr(dec, "last_detected_channels", 0) if dec else 0,
-                })
+                now = time.perf_counter()
+                if self.active_stream and self.active_stream.running and (now - self._last_stats_emit) >= 0.5:
+                    self._last_stats_emit = now
+                    dec = getattr(self.active_stream, "decoder", None)
+                    await self.broadcast_json({
+                        "type": "stream_stats",
+                        "dropped_queue": self._stream_dropped_queue,
+                        "dropped_seq": getattr(dec, "dropped_frames", 0) if dec else 0,
+                        "mismatch_count": getattr(dec, "mismatch_count", 0) if dec else 0,
+                        "detected_channels": getattr(dec, "last_detected_channels", 0) if dec else 0,
+                    })
 
-            if self._elf_path and not self._elf_reloading and (now - self._last_elf_check) >= 0.5:
-                self._last_elf_check = now
-                self._check_elf_changed(loop)
+                if self._elf_path and not self._elf_reloading and (now - self._last_elf_check) >= 0.5:
+                    self._last_elf_check = now
+                    self._check_elf_changed(loop)
+            except Exception as exc:
+                self._on_openocd_log("error", f"[Flusher] {exc}")
 
             await asyncio.sleep(self.flush_interval_s)
 
@@ -493,8 +521,11 @@ class CortexScopeServer:
     @staticmethod
     def _workspace_path(safe_name: str) -> Path:
         WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+        if not safe_name or "/" in safe_name or "\\" in safe_name:
+            raise ValueError(f"Invalid workspace name: {safe_name}")
         root = WORKSPACE_DIR.resolve()
-        target = (root / f"{safe_name}.json").resolve()
+        # Do NOT call target.resolve(): on Windows NTFS, resolve() lower/normalizes to existing on-disk case
+        target = root / f"{safe_name}.json"
         if target.parent != root:
             raise ValueError(f"Invalid workspace name: {safe_name}")
         return target
@@ -514,8 +545,26 @@ class CortexScopeServer:
                 env_name = raw_obj["name"].strip()
         if not any(k in payload for k in _WORKSPACE_KEYS):
             raise ValueError("无效的工作区文件：缺少 vars / layout / settings 结构")
-        if "vars" in payload and not isinstance(payload["vars"], list):
-            raise ValueError("无效的工作区文件：vars 必须是数组")
+        if "vars" in payload:
+            if not isinstance(payload["vars"], list):
+                raise ValueError("无效的工作区文件：vars 必须是数组")
+            for idx, v in enumerate(payload["vars"]):
+                if not isinstance(v, dict):
+                    raise ValueError(f"无效的工作区文件：vars[{idx}] 必须是对象")
+                if not isinstance(v.get("name"), str) or not v["name"].strip():
+                    raise ValueError(f"无效的工作区文件：vars[{idx}].name 缺失")
+                addr_raw = v.get("address")
+                try:
+                    if isinstance(addr_raw, str):
+                        int(addr_raw, 0)
+                    elif isinstance(addr_raw, int) and not isinstance(addr_raw, bool):
+                        int(addr_raw)
+                    else:
+                        raise ValueError("not int/str")
+                except ValueError:
+                    raise ValueError(f"无效的工作区文件：vars[{idx}].address 格式非法 ({addr_raw!r})")
+                if "size" in v and v["size"] not in (1, 2, 4, 8):
+                    raise ValueError(f"无效的工作区文件：vars[{idx}].size 必须为 1/2/4/8")
         if "layout" in payload and not isinstance(payload["layout"], list):
             raise ValueError("无效的工作区文件：layout 必须是数组")
         if "settings" in payload and not isinstance(payload["settings"], dict):
@@ -617,6 +666,9 @@ class CortexScopeServer:
 
         elif cmd == "openocd_stop":
             self._ocd_session_gen += 1
+            self._stream_gen += 1
+            self._console_gen += 1
+            self._sampling_desired = False
             self._was_sampling_before_drop = False
             self._last_stream_cfg = None
             self._last_console_cfg = None
@@ -639,6 +691,9 @@ class CortexScopeServer:
             await self.broadcast_json(status)
 
         elif cmd == "disconnect_debugger":
+            self._stream_gen += 1
+            self._console_gen += 1
+            self._sampling_desired = False
             self._was_sampling_before_drop = False
             self._last_stream_cfg = None
             self._last_console_cfg = None
@@ -687,10 +742,12 @@ class CortexScopeServer:
 
         elif cmd == "start_sampling":
             rate = max(1, min(1000, int(data.get("rate", 50))))
+            self._sampling_desired = True
             await loop.run_in_executor(None, self._start_sampling, rate)
             await self.broadcast_json({"type": "sampling_status", "running": True, "rate": rate})
 
         elif cmd == "stop_sampling":
+            self._sampling_desired = False
             await loop.run_in_executor(None, self._stop_sampling)
             await self.broadcast_json({"type": "sampling_status", "running": False})
 
@@ -710,6 +767,7 @@ class CortexScopeServer:
             await self.broadcast_json(status)
 
         elif cmd == "stop_stream":
+            self._stream_gen += 1
             self._last_stream_cfg = None
             await loop.run_in_executor(None, self._stop_stream_sync)
             await self.broadcast_json(self._stream_status_payload())
@@ -723,9 +781,17 @@ class CortexScopeServer:
             await self.broadcast_json(res)
 
         elif cmd == "stop_rtt_console":
+            self._console_gen += 1
             self._last_console_cfg = None
             await loop.run_in_executor(None, self._stop_rtt_console_sync)
             await self.broadcast_json(self._rtt_console_status_payload())
+
+        elif cmd == "clear_elf":
+            self._elf_req_gen += 1
+            self._elf_path = None
+            self._elf_mtime_ns = 0
+            self._elf_size = 0
+            self._elf_pending_sig = None
 
         elif cmd == "parse_elf":
             await self._handle_parse_elf(ws, data, loop)
@@ -1040,9 +1106,13 @@ class CortexScopeServer:
         self._disconnect_sync(stop_rtt_stream=True)
 
         ocd_status: Dict[str, Any] = {"type": "openocd_status", "running": self.openocd.running}
+        conn_driver = str(conn_cfg.get("driver", "openocd_tcl"))
+        conn_host = str(conn_cfg.get("host", "127.0.0.1"))
+        conn_port = int(conn_cfg.get("port", 6666))
         need_launch_ocd = (
-            ocd_cfg is not None
-            and conn_cfg.get("driver", "openocd_tcl") in ("openocd_tcl", "openocd_telnet", "gdb_rsp")
+            conn_driver in ("openocd_tcl", "openocd_telnet", "gdb_rsp")
+            and ocd_cfg is not None
+            and (self._last_ocd_cfg is not None or not _is_port_open(conn_port, conn_host))
         )
         if need_launch_ocd and ocd_cfg is not None:
             self._last_ocd_cfg = dict(ocd_cfg)
@@ -1067,9 +1137,9 @@ class CortexScopeServer:
                 }
 
         conn_status = self._connect_sync(
-            str(conn_cfg.get("driver", "openocd_tcl")),
-            str(conn_cfg.get("host", "127.0.0.1")),
-            int(conn_cfg.get("port", 6666)),
+            conn_driver,
+            conn_host,
+            conn_port,
             str(conn_cfg.get("device", "STM32F407VG")),
             int(conn_cfg.get("speed_khz", 4000)),
         )
@@ -1086,17 +1156,34 @@ class CortexScopeServer:
 
         sampling_status: Dict[str, Any] = {"type": "sampling_status", "running": False}
         if want_sampling:
+            self._sampling_desired = True
             self._start_sampling(self.sample_rate_hz)
             self._was_sampling_before_drop = False
             sampling_status = {"type": "sampling_status", "running": True, "rate": self.sample_rate_hz}
 
+        partial_errs: List[str] = []
         stream_status = self._stream_status_payload()
         if saved_stream:
             stream_status = self._start_stream_sync(saved_stream)
+            if not stream_status.get("running"):
+                partial_errs.append(stream_status.get("error") or "数据流恢复失败")
 
         console_status = self._rtt_console_status_payload()
         if saved_console:
             console_status = self._start_rtt_console_sync(saved_console)
+            if not console_status.get("running"):
+                partial_errs.append(console_status.get("error") or "RTT 终端恢复失败")
+
+        if partial_errs:
+            return {
+                "ok": False,
+                "error": "调试器已重连，但部分恢复失败：" + "；".join(partial_errs),
+                "openocd_status": ocd_status,
+                "connection_status": self._connection_status_payload(),
+                "sampling_status": sampling_status,
+                "stream_status": stream_status,
+                "console_status": console_status,
+            }
 
         return {
             "ok": True,
@@ -1155,10 +1242,15 @@ class CortexScopeServer:
                     if client is None or not client.connected:
                         break
                     if blocks and count > 0:
+                        poll_indices = [sp.index for sp in self.watch_specs if sp.pollable and 0 <= sp.index < count]
                         row = client.read_memory_blocks(blocks, count)
                         ts = time.perf_counter() - self._session_t0
-                        all_nan = all(math.isnan(v) for v, _ in row)
-                        if all_nan:
+                        # Only treat as SWD failure when ALL pollable slots returned (NaN, raw_bits=0);
+                        # genuine IEEE-754 NaN (e.g. 0x7FC00000) carries non-zero raw_bits!
+                        all_failed = bool(poll_indices) and all(
+                            math.isnan(row[i][0]) and row[i][1] == 0 for i in poll_indices
+                        )
+                        if all_failed:
                             consecutive_fails += 1
                             if consecutive_fails == 1 or (consecutive_fails % 10) == 0:
                                 with self._queue_lock:
@@ -1661,6 +1753,8 @@ class CortexScopeServer:
             with self._queue_lock:
                 self._event_queue.append({"type": "stream_diag", **diag})
 
+        self._stream_gen += 1
+        self.active_stream = src
         ok = src.start(
             on_sample=on_sample,
             on_text=on_text,
@@ -1670,6 +1764,17 @@ class CortexScopeServer:
             on_channels_detected=on_channels_detected if auto_channels else None,
         )
         if not ok:
+            if self.active_stream is src:
+                self.active_stream = None
+            rb_port = self._stream_rtt_port
+            self._stream_rtt_port = None
+            if rb_port is not None:
+                with self._io_lock:
+                    if isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
+                        self.active_client.stop_rtt_server(rb_port)
+                        if not self._has_active_rtt_consumer():
+                            self.active_client.stop_rtt()
+                            self._rtt_running = False
             return {
                 "type": "stream_status",
                 "running": False,
@@ -1679,7 +1784,6 @@ class CortexScopeServer:
                 "channels": [],
                 "error": src.last_error or "Failed to start stream.",
             }
-        self.active_stream = src
         self._last_stream_cfg = dict(data)
         return self._stream_status_payload()
 

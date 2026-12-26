@@ -106,12 +106,31 @@ function cancelPendingForUid(uid:string){
 let acks=0
 export function watch(vars:Spec[]){
  const usedUids=new Set<string>()
+ const usedOld=new Set<WatchVar>()
  const next=vars.map((spec,i)=>{
-  const old=s.watch.find(c=>
-   (spec.uid&&c.uid===spec.uid)||
-   c.spec===spec||
-   (c.spec.address===spec.address&&c.spec.name===spec.name&&c.spec.bitOffset===spec.bitOffset&&c.spec.bitSize===spec.bitSize)
+  // Prefer exact identity match first, then unused uid match; NEVER reuse one old entry twice!
+  let old=s.watch.find(c=>
+   !usedOld.has(c)&&
+   c.spec.address===spec.address&&
+   c.spec.name===spec.name&&
+   c.spec.type===spec.type&&
+   c.spec.size===spec.size&&
+   c.spec.bitOffset===spec.bitOffset&&
+   c.spec.bitSize===spec.bitSize
   )
+  let sameIdentity=!!old
+  if(!old&&spec.uid){
+   old=s.watch.find(c=>!usedOld.has(c)&&c.uid===spec.uid)
+   sameIdentity=!!old&&(
+    old.spec.address===spec.address&&
+    old.spec.name===spec.name&&
+    old.spec.type===spec.type&&
+    old.spec.size===spec.size&&
+    old.spec.bitOffset===spec.bitOffset&&
+    old.spec.bitSize===spec.bitSize
+   )
+  }
+  if(old)usedOld.add(old)
   let uid=old?.uid||spec.uid||''
   if(!uid||usedUids.has(uid))uid=nextUid(usedUids)
   syncUidSeq(uid)
@@ -120,27 +139,27 @@ export function watch(vars:Spec[]){
   const formula=spec.formula||'x'
   const oldFormula=old?.spec.formula||'x'
   const formulaChanged=!!old&&formula!==oldFormula
-  const addrChanged=!!old&&(old.spec.address!==spec.address||old.spec.type!==spec.type||old.spec.size!==spec.size||old.spec.bitOffset!==spec.bitOffset||old.spec.bitSize!==spec.bitSize||Boolean(spec.stale))
+  const addrChanged=!!old&&(!sameIdentity||Boolean(spec.stale))
   if(addrChanged)cancelPendingForUid(uid)
 
   const cleanSpec:Spec={...spec,uid}
-  const reuse=old&&!formulaChanged
+  const reuse=!!old&&sameIdentity&&!formulaChanged
   return {
    uid,
    spec:cleanSpec,
    name:spec.name,
    chId:'CH'+(i+1),
    color:palette[i%8],
-   buf:reuse?old.buf:new RingBuffer(200000,true),
+   buf:reuse?old!.buf:new RingBuffer(200000,true),
    formula,
    unit:cleanSpec.unit||'',
-   calc:reuse?old.calc:compile(formula),
-   rawBits:reuse?old.rawBits:undefined,
-   value:reuse?old.value:undefined,
-   lastCalc:reuse?old.lastCalc:undefined,
-   prevSampleT:reuse?old.prevSampleT:undefined,
-   min:reuse?old.min:Infinity,
-   max:reuse?old.max:-Infinity,
+   calc:reuse?old!.calc:compile(formula),
+   rawBits:reuse?old!.rawBits:undefined,
+   value:reuse?old!.value:undefined,
+   lastCalc:reuse?old!.lastCalc:undefined,
+   prevSampleT:reuse?old!.prevSampleT:undefined,
+   min:reuse?old!.min:Infinity,
+   max:reuse?old!.max:-Infinity,
    ack:addrChanged?undefined:old?.ack,
    ackStatus:addrChanged?undefined:old?.ackStatus,
    failed:addrChanged?false:old?.failed,
@@ -337,43 +356,83 @@ function rebindWatchesAfterElf(symbols:SymbolNode[]){
  }
 }
 
-function sample(stream:boolean,i:number,t:number,y:number,raw?:bigint){
- if(i===0){
-  s.sampleCount++
-  if(stream)s.streamSampleCount++
-  else s.watchSampleCount++
+// Same-frame lazy evaluation state so cross-channel formulas (e.g. CH1 = x - CH2) see current-row values
+let rowEvalActive=false
+let rowEvalStream=false
+let rowEvalT=0
+let rowEvalRaw:Float64Array|null=null
+let rowEvalCount=0
+let rowEvalState:Uint8Array|null=null // 0=todo, 1=visiting, 2=done
+
+function evalChannelInRow(isStream:boolean,idx:number):number{
+ const list=isStream?s.streams:s.watch
+ const c=list[idx]
+ if(!c||!rowEvalRaw||!rowEvalState)return NaN
+ if(rowEvalState[idx]===2)return c.lastCalc??NaN
+ if(rowEvalState[idx]===1)return c.value??NaN // cycle guard
+ rowEvalState[idx]=1
+ const y=rowEvalRaw[idx]
+ let v=NaN
+ if(Number.isFinite(y)){
+  const dt=c.prevSampleT!==undefined&&rowEvalT>=c.prevSampleT?rowEvalT-c.prevSampleT:0
+  c.prevSampleT=rowEvalT
+  v=c.formula==='x'?y:c.calc(y,{t:rowEvalT,dt,resolve:resolveVarInRow})
  }
- s.dataVersion++
- if(stream){
-  const c=s.streams[i]
-  if(!c)return
-  if(!Number.isFinite(y)){
-   c.value=NaN;c.lastCalc=NaN;c.buf.push(t,NaN)
-   return
-  }
-  const dt=c.prevSampleT!==undefined&&t>=c.prevSampleT?t-c.prevSampleT:0
-  c.prevSampleT=t
-  c.value=y
-  const v=c.formula==='x'?y:c.calc(y,{t,dt,resolve:resolveVar})
-  c.lastCalc=v
-  c.buf.push(t,v)
-  if(Number.isFinite(v)){c.min=Math.min(v,c.min);c.max=Math.max(v,c.max)}
-  return
- }
- if(acks||!s.watch[i])return
- const c=s.watch[i]
- if(!Number.isFinite(y)){
-  c.value=NaN;c.lastCalc=NaN;c.rawBits=undefined
-  c.buf.push(t,NaN)
-  return
- }
- const dt=c.prevSampleT!==undefined&&t>=c.prevSampleT?t-c.prevSampleT:0
- c.prevSampleT=t
- c.value=y;c.rawBits=raw
- const v=c.calc(y,{t,dt,resolve:resolveVar})
  c.lastCalc=v
- c.buf.push(t,v)
- if(Number.isFinite(v)){c.min=Math.min(v,c.min);c.max=Math.max(v,c.max)}
+ rowEvalState[idx]=2
+ return v
+}
+
+function resolveVarInRow(name:string):number{
+ const low=name.toLowerCase()
+ if(rowEvalActive){
+  const list=rowEvalStream?s.streams:s.watch
+  const lim=Math.min(rowEvalCount,list.length)
+  for(let i=0;i<lim;i++){
+   const c=list[i]
+   if(c.chId.toLowerCase()===low||c.name===name||c.name.toLowerCase()===low){
+    return evalChannelInRow(rowEvalStream,i)
+   }
+  }
+ }
+ return resolveVar(name)
+}
+
+function sampleRow(stream:boolean,t:number,vals:Float64Array,raws:BigUint64Array|null,k:number){
+ if(!stream&&acks)return
+ const list=stream?s.streams:s.watch
+ const n=Math.min(k,list.length)
+ if(!n)return
+ s.sampleCount++
+ if(stream)s.streamSampleCount++
+ else s.watchSampleCount++
+ s.dataVersion++
+
+ if(!rowEvalState||rowEvalState.length<n)rowEvalState=new Uint8Array(n)
+ else rowEvalState.fill(0,0,n)
+ rowEvalActive=true;rowEvalStream=stream;rowEvalT=t;rowEvalRaw=vals;rowEvalCount=n
+
+ // Pass 1: publish raw values & rawBits across all channels in this frame
+ for(let i=0;i<n;i++){
+  const c=list[i]
+  const y=vals[i]
+  c.value=y
+  if(!stream){
+   const w=c as WatchVar
+   w.rawBits=Number.isFinite(y)&&raws?raws[i]:undefined
+  }
+ }
+ // Pass 2: lazily evaluate formulas with same-frame peer resolution & cycle guard
+ try{
+  for(let i=0;i<n;i++){
+   const c=list[i]
+   const v=evalChannelInRow(stream,i)
+   c.buf.push(t,v)
+   if(Number.isFinite(v)){c.min=Math.min(v,c.min);c.max=Math.max(v,c.max)}
+  }
+ }finally{
+  rowEvalActive=false;rowEvalRaw=null
+ }
 }
 
 function receive(e:ServerEvent){
@@ -497,7 +556,13 @@ function receive(e:ServerEvent){
    inFlightByUid.delete(req.uid)
    const c=s.watch.find(w=>w.uid===req.uid)
    if(c&&c.spec.address===req.address&&c.spec.bitOffset===req.bitOffset&&c.spec.bitSize===req.bitSize){
-    if(e.readback_raw){c.rawBits=BigInt(e.readback_raw);c.value=e.readback_value??NaN}
+    if(e.readback_raw){
+     c.rawBits=BigInt(e.readback_raw)
+     c.value=e.readback_value??NaN
+     c.lastCalc=Number.isFinite(c.value)
+      ?(c.formula==='x'?c.value:c.calc(c.value,{t:performance.now()*0.001,dt:0,resolve:resolveVar}))
+      :NaN
+    }
     const st=e.status||(e.ok?'verified':'failed')
     c.ackStatus=st
     c.failed=st==='failed'||st==='mismatch'
@@ -543,8 +608,19 @@ function restore(p:WorkspaceState,name?:string){
  if(p.rate)s.rate=p.rate
  s.settings=p.settings||{}
  if(p.height)document.getElementById('watch')!.style.height=p.height+'px'
- if(p.elfPath)send({cmd:'parse_elf',path:p.elfPath})
- if(p.svdPath)send({cmd:'parse_svd',path:p.svdPath})
+ if(p.elfPath){
+  send({cmd:'parse_elf',path:p.elfPath})
+ }else{
+  s.elfPath='';s.elfLabel='';s.symbols=[];s.rttCb=null
+  send({cmd:'clear_elf'})
+  emit('elf')
+ }
+ if(p.svdPath){
+  send({cmd:'parse_svd',path:p.svdPath})
+ }else{
+  s.svdPath='';s.svdLabel='';s.peripherals=[]
+  emit('svd')
+ }
  emit('restore')
  toast(name?`已加载工作区：${name}`:'已加载工作区')
 }
@@ -580,7 +656,7 @@ export function start(){
   flushTimerByUid.forEach(t=>clearTimeout(t));flushTimerByUid.clear()
   emit('rtt');emit('rate');emit('status')
  })
- client.connect(sample,receive)
+ client.connect(sampleRow,receive)
  const rateHist:{t:number;w:number;st:number}[]=[{t:performance.now(),w:s.watchSampleCount,st:s.streamSampleCount}]
  setInterval(()=>{
   const now=performance.now()

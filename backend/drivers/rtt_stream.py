@@ -11,6 +11,7 @@ Supported protocols for FOC / high-rate embedded telemetry:
 
 from __future__ import annotations
 
+import math
 from collections import deque
 import socket
 import struct
@@ -250,17 +251,25 @@ class FrameStreamDecoder:
             if not raw_line:
                 continue
             payload = raw_line.split(":", 1)[1] if ":" in raw_line else raw_line
-            parts = [p.strip() for p in payload.split(",") if p.strip()]
-            try:
-                vals = [float(p) for p in parts]
-                if vals:
-                    if self._auto_channels:
-                        self._lock_channels(len(vals))
-                    self.frame_count += 1
-                    on_frame(vals)
-                    continue
-            except ValueError:
-                pass
+            raw_parts = [p.strip() for p in payload.split(",")]
+            if raw_parts and any(raw_parts):
+                try:
+                    vals: List[float] = []
+                    valid_count = 0
+                    for p in raw_parts:
+                        if not p:
+                            vals.append(math.nan)
+                        else:
+                            vals.append(float(p))
+                            valid_count += 1
+                    if valid_count > 0:
+                        if self._auto_channels:
+                            self._lock_channels(len(vals))
+                        self.frame_count += 1
+                        on_frame(vals)
+                        continue
+                except ValueError:
+                    pass
             if on_text is not None:
                 on_text(raw_line + "\n")
 
@@ -309,10 +318,11 @@ class _ChunkTimestamper:
                 self._sample_idx += 1
             return out
 
+        total_slots = n + sum(g for g in gaps if g > 0)
         if not self._initialized:
             self._initialized = True
-            step = max(1e-5, min(0.01, 0.01 / n))
-            start_t = max(0.0, now_t - n * step)
+            step = max(1e-5, min(0.01, 0.01 / max(total_slots, 1)))
+            start_t = max(0.0, now_t - total_slots * step)
             out = []
             cursor = start_t
             for vals, gap in zip(frames, gaps):
@@ -323,8 +333,8 @@ class _ChunkTimestamper:
             self._cursor_t = cursor
             self._last_step = step
             self._last_recv_t = now_t
-            self._hist.append((now_t, n))
-            self._hist_frames = n
+            self._hist.append((now_t, total_slots))
+            self._hist_frames = total_slots
             return out
 
         if (now_t - self._last_recv_t) > 0.45:
@@ -332,20 +342,20 @@ class _ChunkTimestamper:
             fallback_dt = self._est_dt if self._est_dt > 0.0 else (self._last_step or 0.001)
             self._hist.clear()
             self._hist_frames = 0
-            self._cursor_t = max(self._cursor_t, now_t - n * fallback_dt)
-            self._hist.append((now_t, n))
-            self._hist_frames = n
+            self._cursor_t = max(self._cursor_t, now_t - total_slots * fallback_dt)
+            self._hist.append((now_t, total_slots))
+            self._hist_frames = total_slots
             step = fallback_dt
         else:
-            self._hist_frames += n
+            self._hist_frames += total_slots
             self._hist.append((now_t, self._hist_frames))
             while len(self._hist) > 2 and (now_t - self._hist[0][0]) > 0.8:
                 self._hist.popleft()
 
             win_dt = now_t - self._hist[0][0]
-            win_n = self._hist_frames - self._hist[0][1]
-            if win_dt >= 0.04 and win_n > 0:
-                measured_dt = max(1e-6, min(1.0, win_dt / win_n))
+            win_slots = self._hist_frames - self._hist[0][1]
+            if win_dt >= 0.04 and win_slots > 0:
+                measured_dt = max(1e-6, min(1.0, win_dt / win_slots))
                 if self._est_dt <= 0.0:
                     self._est_dt = measured_dt
                 elif abs(measured_dt - self._est_dt) / self._est_dt > 0.25:
@@ -355,12 +365,11 @@ class _ChunkTimestamper:
 
             if self._est_dt > 0.0:
                 dt = self._est_dt
-            elif (now_t - self._last_recv_t) >= 0.005:
-                dt = max(1e-5, min(0.01, (now_t - self._last_recv_t) / n))
             else:
-                dt = self._last_step or 0.001
+                # Cold start: bound chunk span to actual elapsed time so small->large burst never jumps
+                span_est = min(0.02, max(0.001, now_t - self._last_recv_t))
+                dt = max(1e-6, span_est / max(total_slots, 1))
 
-            total_slots = n + sum(g for g in gaps if g > 0)
             err = now_t - (self._cursor_t + total_slots * dt)
             if err > 0.25:
                 self._cursor_t = max(self._cursor_t, now_t - total_slots * dt)

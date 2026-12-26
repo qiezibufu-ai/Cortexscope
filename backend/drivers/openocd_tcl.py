@@ -477,12 +477,13 @@ class OpenOCDTCLClient(BaseDebuggerClient):
             if out_poll:
                 logs.append(out_poll)
             state = self.get_target_state()
+            ok_res = True
             if state == "halted":
                 # Some probes/targets leave VC_CORERESET asserted and halt at Reset_Handler after `reset run`
-                _, out_res = self._exec_checked("capture { resume }")
+                ok_res, out_res = self._exec_checked("capture { resume }")
                 if out_res:
                     logs.append(out_res)
-                logs.append("Target stayed halted after reset run; issued resume")
+                logs.append("Target stayed halted after reset run; issued resume" if ok_res else "Failed to resume after reset run")
                 time.sleep(0.15)
                 _, out_poll2 = self._exec_checked("capture { poll }")
                 if out_poll2:
@@ -493,7 +494,7 @@ class OpenOCDTCLClient(BaseDebuggerClient):
                 self.set_adapter_speed_khz(orig_speed)
         if not self.connected:
             return False, "", logs
-        return ok_rst and self.connected, state, logs
+        return ok_rst and ok_res and self.connected and state != "halted", state, logs
 
     def resume_target(self) -> Tuple[bool, str, List[str]]:
         """Resume a halted target and refresh its state."""

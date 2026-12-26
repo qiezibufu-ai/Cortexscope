@@ -522,6 +522,66 @@ class TestDrivers(unittest.TestCase):
         client.close()
         t.join(timeout=2)
 
+    def test_reset_run_reports_false_if_still_halted(self):
+        def server_fn(conn: socket.socket):
+            buf = b""
+            while True:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\x1a" in buf:
+                    raw, buf = buf.split(b"\x1a", 1)
+                    cmd = raw.decode("utf-8").strip()
+                    m = re.match(r'^set __rc \[catch \{(.*)\} __res\]; format "%d\|%s" \$__rc \$__res$', cmd, re.S)
+                    inner = m.group(1) if m else cmd
+                    if inner == "version":
+                        conn.sendall(b"OpenOCD 0.12.0\x1a")
+                    elif inner == "adapter speed":
+                        conn.sendall(b"0|adapter speed: 1000 kHz\x1a")
+                    elif inner == "[target current] curstate":
+                        conn.sendall(b"0|halted\x1a")
+                    elif inner == "capture { resume }":
+                        conn.sendall(b"1|cannot resume\x1a")
+                    else:
+                        conn.sendall(b"0|\x1a")
+
+        port, t = _start_tcp_server(server_fn)
+        client = OpenOCDTCLClient("127.0.0.1", port)
+        self.assertTrue(client.connect())
+        ok, st, _logs = client.reset_run()
+        self.assertFalse(ok)
+        self.assertEqual(st, "halted")
+        client.close()
+        t.join(timeout=2)
+
+    def test_firewater_preserves_empty_fields_as_nan(self):
+        frames = []
+        dec = FrameStreamDecoder("firewater", 3)
+        dec.feed(b"1,,3\n", frames.append)
+        self.assertEqual(len(frames), 1)
+        self.assertAlmostEqual(frames[0][0], 1.0)
+        self.assertTrue(math.isnan(frames[0][1]))
+        self.assertAlmostEqual(frames[0][2], 3.0)
+
+    def test_pll_gap_no_double_count_and_cold_start_no_jump(self):
+        # 1. cortex_seq with 50% drops: 10 frames every 20ms, each gap=1 (total 20 slots / 20ms = 1kHz)
+        ts = _ChunkTimestamper(0.0, 0.0)
+        all_t = []
+        for k in range(500):  # 10.0s total
+            now_t = 1.0 + (k + 1) * 0.020
+            out = ts.stamp([[0.0]] * 10, [1] * 10, now_t=now_t)
+            all_t.extend(t for t, _ in out)
+        self.assertAlmostEqual(all_t[-1], 11.0, delta=0.15)
+        for i in range(1, len(all_t)):
+            self.assertGreater(all_t[i], all_t[i - 1])
+
+        # 2. Cold start: 1 frame at t=1.000s, then 100 frames at t=1.001s (must NOT jump +0.85s)
+        ts2 = _ChunkTimestamper(0.0, 0.0)
+        o1 = ts2.stamp([[1.0]], [0], now_t=1.000)
+        o2 = ts2.stamp([[2.0]] * 100, [0] * 100, now_t=1.001)
+        self.assertLess(o2[-1][0] - o1[-1][0], 0.05)
+
 
 if __name__ == "__main__":
     unittest.main()

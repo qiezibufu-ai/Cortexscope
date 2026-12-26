@@ -1,4 +1,4 @@
-# CortexScope Studio v2.4.4
+# CortexScope Studio v2.5.0
 
 面向 **STM32 + DAPLink + OpenOCD** 重构的离线嵌入式变量调试与高速 FOC 波形分析桌面应用。
 
@@ -41,7 +41,12 @@
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **33 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **38 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.5.0 更新（全面审计修复）**：
+  - **数据完整性与跨通道公式**：修复 `watch()` 复用同一个 `RingBuffer`、切换无 ELF 工作区时旧 ELF 热重载改写写入地址、暂停采样后写入回读未刷新十进制列、`STALE` 变量仍从旧地址采样、FireWater 空字段静默串道，并将 `wsClient` 升级为按行原子解码以支持同帧跨通道公式求值（含循环引用保护）；
+  - **后端稳定性与恢复竞态修复**：隔离 `_flusher_loop` 与 `ws_handler` 异常、`encode_stream_batch` 钳制超 `float32` 数值防止 `OverflowError`；修复自动通道识别启动竞态、RTT TCP 失败未回滚、USB 拔出采样状态丢失、自动恢复覆盖用户停止操作、合法 IEEE-754 `NaN` 误触发恢复、扫描无 RTT 固件误触发恢复、外接外部 OpenOCD 时「一键重连」误启新进程、OpenOCD 启动超时误报成功及 `reset_run` 未检查 `resume` 结果；
+  - **PLL 与工作区修复**：修复 `cortex_seq` 丢帧双重计入与冷启动小包接大包时间跳变；强化导入工作区 `vars` 地址校验；修复 Windows NTFS 仅改工作区大小写失效；
+  - **示波器与窗口管理修复**：修复 `Single` 缩放覆盖快照、`Normal/Single` 无触发时 `AutoSet` 无法居中、画布二次拖回最右无法恢复跟随、短时基 `5ms` 吸附阈值吞没拖拽，以及最大化插件后后台接缝仍拦截鼠标拖动。
 - **v2.4.4 更新**：
   - **示波器画布左右拖动时间轴**：支持在波形区直接左右拖拽平滑平移历史时间轴（`Shared`/`Stacked` 均支持，自动区分水平/垂直手势阈值避免误触发）；拖拽结束自动冻结窗口，拖回最右端或双击画布立即恢复实时跟随；暂停状态下 `Ctrl/Shift + 滚轮` 改为以鼠标位置为锚点缩放时间轴；底部时间条同步改为基于活动通道范围计算。
 - **v2.4.3 更新**：

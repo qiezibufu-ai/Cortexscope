@@ -370,6 +370,7 @@ class TestProtocolAndServer(unittest.TestCase):
                             ren_case, _ = await recv_until(ws, "workspace_renamed")
                             self.assertEqual(ren_case["new_name"], "FOC_A")
                             await recv_until(ws, "workspaces_list")
+                            self.assertIn("FOC_A", [p.stem for p in ws_dir.glob("*.json")])
 
                             await ws.send(json.dumps({"cmd": "save_workspace", "name": "other", "payload": sample_payload}))
                             await recv_until(ws, "workspace_saved")
@@ -546,6 +547,116 @@ class TestProtocolAndServer(unittest.TestCase):
         r_res = srv._resume_target_sync()
         self.assertTrue(r_res["ok"])
         self.assertEqual(srv.target_state, "running")
+
+    def test_v250_audit_regressions(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend.drivers.rtt_stream import RTTStreamSource
+
+        # 1. encode_stream_batch clamps >float32 values instead of OverflowError
+        frame = encode_stream_batch(seq_id=1, channel_count=1, samples=[(0.1, [1e39])])
+        decoded = decode_frame(frame)
+        self.assertTrue(math.isinf(decoded["samples"][0][1][0]))
+
+        # 2. import_workspace validates vars addresses
+        with self.assertRaises(ValueError):
+            CortexScopeServer._validate_workspace_payload({
+                "vars": [{"name": "x", "address": "2000ABCD", "type": "uint32", "size": 4}]
+            })
+
+        # 3. Auto-channel race: callback firing synchronously inside src.start() must still update stream_channels
+        def instant_start(self, on_sample, on_text=None, on_batch=None, on_stop=None, on_diag=None, on_channels_detected=None):
+            self.running = True
+            if on_channels_detected is not None:
+                on_channels_detected(3)
+            return True
+
+        srv = CortexScopeServer()
+        with patch.object(RTTStreamSource, "start", instant_start):
+            st = srv._start_stream_sync({"source": "rtt_tcp", "protocol": "justfloat", "channels": []})
+        self.assertTrue(st["running"])
+        self.assertEqual(len(st["channels"]), 3)
+        srv.active_stream = None
+
+        # 4. USB drop preserves _sampling_desired even if sampler exited first
+        srv._sampling_desired = True
+        srv.is_sampling = False
+        srv._cleanup_after_openocd_exit(srv._ocd_session_gen, -9, "probe_disconnected")
+        self.assertTrue(srv._was_sampling_before_drop)
+
+        # 5. Genuine IEEE-754 NaN (raw_bits=0x7FC00000) does NOT trigger recovery
+        srv_nan = CortexScopeServer()
+        recovery_called = []
+        srv_nan._schedule_target_recovery = lambda trig: recovery_called.append(trig)  # type: ignore[method-assign]
+
+        class NanClient:
+            connected = True
+            class capabilities:
+                @staticmethod
+                def to_dict():
+                    return {"live_write": True, "rtt": True, "registers": True}
+            def read_memory_blocks(self, blocks, count):
+                return [(math.nan, 0x7FC00000)]
+            def get_target_state(self):
+                return "running"
+
+        srv_nan.active_client = NanClient()  # type: ignore[assignment]
+        srv_nan._set_watch_sync([{"name": "f", "address": "0x20000000", "size": 4, "type": "float"}])
+        stop_ev = threading.Event()
+        t = threading.Thread(target=srv_nan._sampling_worker, args=(stop_ev, 200), daemon=True)
+        t.start()
+        time.sleep(0.15)
+        stop_ev.set()
+        t.join(timeout=1.0)
+        self.assertEqual(recovery_called, [])
+
+        # 6. External OpenOCD reconnect does NOT attempt openocd.start() when port is already listening
+        ext_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        ext_srv.bind(("127.0.0.1", 0))
+        ext_srv.listen(1)
+        ext_port = ext_srv.getsockname()[1]
+
+        def accept_loop():
+            try:
+                ext_srv.settimeout(1.0)
+                while True:
+                    try:
+                        conn, _ = ext_srv.accept()
+                    except OSError:
+                        break
+                    with conn:
+                        buf = b""
+                        while True:
+                            chunk = conn.recv(512)
+                            if not chunk:
+                                break
+                            buf += chunk
+                            while b"\x1a" in buf:
+                                raw, buf = buf.split(b"\x1a", 1)
+                                if b"curstate" in raw:
+                                    conn.sendall(b"0|running\x1a")
+                                elif b"version" in raw:
+                                    conn.sendall(b"OpenOCD 0.12.0\x1a")
+                                else:
+                                    conn.sendall(b"0|\x1a")
+            finally:
+                ext_srv.close()
+
+        at = threading.Thread(target=accept_loop, daemon=True)
+        at.start()
+        srv_ext = CortexScopeServer()
+        started_ocd = []
+        srv_ext.openocd.start = lambda **kw: (started_ocd.append(kw) or {"running": False})  # type: ignore[method-assign]
+        res = srv_ext._reconnect_all_sync({
+            "ocd": {"interface": "cmsis-dap", "target": "stm32f1x", "speed_khz": 4000},
+            "conn": {"driver": "openocd_tcl", "host": "127.0.0.1", "port": ext_port},
+        })
+        self.assertTrue(res["ok"])
+        self.assertEqual(started_ocd, [])
+        srv_ext._disconnect_sync()
+        ext_srv.close()
+        at.join(timeout=2)
 
 
 if __name__ == "__main__":

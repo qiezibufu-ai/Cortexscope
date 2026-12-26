@@ -89,5 +89,17 @@ class TestMemoryPacker(unittest.TestCase):
         self.assertEqual(MemoryPacker.pack_value(1, 1, "uint8"), b"\x01")
 
 
+    def test_stale_watch_excluded_from_polling(self):
+        packer = MemoryPacker()
+        blocks, specs = packer.pack_watch_items([
+            {"name": "dead_sym", "address": "0x20000010", "size": 4, "type": "float", "stale": True},
+            {"name": "live_sym", "address": "0x20000020", "size": 4, "type": "float", "stale": False},
+        ])
+        self.assertFalse(specs[0].pollable)
+        self.assertTrue(specs[1].pollable)
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0].start_address, 0x20000020)
+
+
 if __name__ == "__main__":
     unittest.main()

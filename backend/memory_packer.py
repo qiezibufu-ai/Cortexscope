@@ -164,7 +164,8 @@ class MemoryPacker:
             access = str(item.get("access") or "read-write")
             read_action = str(item.get("readAction") or "")
             mod_write = str(item.get("modifiedWriteValues") or "")
-            pollable = not is_unsafe_periodic_read(is_mmio_address(addr), access, read_action)
+            is_stale = bool(item.get("stale", False))
+            pollable = (not is_stale) and (not is_unsafe_periodic_read(is_mmio_address(addr), access, read_action))
             specs.append(
                 WatchItemSpec(
                     index=idx,

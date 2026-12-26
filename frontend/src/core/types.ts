@@ -85,7 +85,7 @@ export interface PluginManifest{kind:string;title:string;description:string;crea
 export interface Env{stm32_targets:string[];svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;jlink_dll:string|null}
 export type Driver='openocd_tcl'|'openocd_telnet'|'gdb_rsp'|'jlink'
 export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text'
-export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'openocd_stop'|'read_registers'|'list_workspaces'|'stop_rtt_console'|'reset_target'|'resume_target'}|
+export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'openocd_stop'|'read_registers'|'list_workspaces'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'}|
 {cmd:'reconnect_all';ocd?:{interface:string;target:string;speed_khz:number};conn?:{driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string};was_sampling?:boolean}|
 {cmd:'set_watch';vars:Spec[]}|{cmd:'start_sampling';rate:number}|({cmd:'write_var';value:number;reqId?:number}&Spec)|
 {cmd:'connect_debugger';driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string}|

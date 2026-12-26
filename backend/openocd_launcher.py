@@ -222,8 +222,8 @@ class OpenOCDLauncher:
         )
         self._log_thread.start()
 
-        # Wait up to 2.5s for TCL port to start accepting connections (or detect immediate crash)
-        deadline = time.perf_counter() + 2.5
+        # Wait up to 3.5s for TCL port to start accepting connections (or detect immediate crash)
+        deadline = time.perf_counter() + 3.5
         while time.perf_counter() < deadline:
             rc = proc.poll()
             if rc is not None:
@@ -248,7 +248,8 @@ class OpenOCDLauncher:
                 self._proc = None
             err_msg = self._recent_errors[-1] if self._recent_errors else f"OpenOCD exited immediately (code {rc})."
             return {"running": False, "exit_code": rc, "error": err_msg}
-        return {"running": True, "pid": proc.pid, "command": self._last_cmd}
+        self.stop()
+        return {"running": False, "error": f"OpenOCD 启动超时：TCL 端口 {tcl_port} 未就绪。"}
 
     def _pump_output(self, proc: subprocess.Popen[str]) -> None:
         if proc.stdout is not None:

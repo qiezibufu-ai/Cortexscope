@@ -69,6 +69,16 @@ def encode_watch_batch(
     return bytes(buf)
 
 
+_F32_MAX = 3.4028234663852886e38
+
+
+def _safe_f32(v: float) -> float:
+    f = float(v) if v is not None else math.nan
+    if math.isfinite(f) and abs(f) > _F32_MAX:
+        return math.copysign(math.inf, f)
+    return f
+
+
 def encode_stream_batch(
     seq_id: int,
     channel_count: int,
@@ -86,9 +96,12 @@ def encode_stream_batch(
     pack_row = row_fmt.pack_into
     for ts, values in samples:
         if len(values) == channel_count:
-            pack_row(buf, offset, ts, *values)
+            try:
+                pack_row(buf, offset, ts, *values)
+            except (OverflowError, TypeError, ValueError):
+                pack_row(buf, offset, ts, *(_safe_f32(v) for v in values))
         else:
-            padded = [float(values[i]) if i < len(values) else math.nan for i in range(channel_count)]
+            padded = [_safe_f32(values[i]) if i < len(values) else math.nan for i in range(channel_count)]
             pack_row(buf, offset, ts, *padded)
         offset += row_size
     return bytes(buf)
