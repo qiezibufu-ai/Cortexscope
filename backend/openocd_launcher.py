@@ -6,11 +6,13 @@ import atexit
 import glob
 import os
 import shutil
+import socket
 import subprocess
 import threading
 import time
+from collections import deque
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Deque, List, Optional
 
 
 def discover_openocd() -> Optional[str]:
@@ -68,6 +70,7 @@ class OpenOCDLauncher:
         self._log_thread: Optional[threading.Thread] = None
         self._last_cmd: str = ""
         self._stopping = False
+        self._recent_errors: Deque[str] = deque(maxlen=8)
         atexit.register(self.stop)
 
     @property
@@ -121,9 +124,9 @@ class OpenOCDLauncher:
             "-c", "transport select swd",
             "-f", f"target/{target_name}",
             "-c", f"adapter speed {int(speed_khz)}",
-            "-c", f"tcl_port {int(tcl_port)}",
-            "-c", f"telnet_port {int(telnet_port)}",
-            "-c", f"gdb_port {int(gdb_port)}",
+            "-c", f"tcl port {int(tcl_port)}",
+            "-c", f"telnet port {int(telnet_port)}",
+            "-c", f"gdb port {int(gdb_port)}",
         ]
         if enable_rtt:
             ram_start_int = int(rtt_ram_start, 0)
@@ -139,6 +142,7 @@ class OpenOCDLauncher:
 
         self._last_cmd = " ".join(cmd)
         self._stopping = False
+        self._recent_errors.clear()
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
             proc = subprocess.Popen(
@@ -164,17 +168,27 @@ class OpenOCDLauncher:
         )
         self._log_thread.start()
 
-        # Brief check for immediate startup failures (port conflict, missing probe, bad cfg)
-        time.sleep(0.25)
+        # Wait up to 2.5s for TCL port to start accepting connections (or detect immediate crash)
+        deadline = time.perf_counter() + 2.5
+        while time.perf_counter() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                if self._proc is proc:
+                    self._proc = None
+                err_msg = self._recent_errors[-1] if self._recent_errors else f"OpenOCD exited immediately (code {rc})."
+                return {"running": False, "exit_code": rc, "error": err_msg}
+            try:
+                with socket.create_connection(("127.0.0.1", int(tcl_port)), timeout=0.05):
+                    return {"running": True, "pid": proc.pid, "command": self._last_cmd}
+            except OSError:
+                time.sleep(0.05)
+
         rc = proc.poll()
         if rc is not None:
             if self._proc is proc:
                 self._proc = None
-            return {
-                "running": False,
-                "exit_code": rc,
-                "error": f"OpenOCD exited immediately (code {rc}). Check OpenOCD log tab.",
-            }
+            err_msg = self._recent_errors[-1] if self._recent_errors else f"OpenOCD exited immediately (code {rc})."
+            return {"running": False, "exit_code": rc, "error": err_msg}
         return {"running": True, "pid": proc.pid, "command": self._last_cmd}
 
     def _pump_output(self, proc: subprocess.Popen[str]) -> None:
@@ -185,6 +199,8 @@ class OpenOCDLauncher:
                     continue
                 low = text.lower()
                 level = "error" if "error" in low else ("warn" if "warn" in low else "info")
+                if level == "error":
+                    self._recent_errors.append(text)
                 self._emit(level, text)
         rc = proc.wait()
         unexpected = False

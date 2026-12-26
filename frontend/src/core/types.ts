@@ -25,17 +25,17 @@ export interface SymbolNode extends Spec{
 }
 export interface SVDField{
  name:string
- description:string
+ description?:string
  access:string
  readAction?:string
  modifiedWriteValues?:string
  bitOffset:number
  bitWidth:number
- enumeratedValues:{name:string;value:number;description:string}[]
+ enumeratedValues?:{name:string;value:number;description?:string}[]
 }
 export interface SVDRegister extends Spec{
  shortName:string
- description:string
+ description?:string
  resetValue:string
  fields:SVDField[]
  offset:number
@@ -43,8 +43,8 @@ export interface SVDRegister extends Spec{
 }
 export interface SVDPeripheral{
  name:string
- group:string
- description:string
+ group?:string
+ description?:string
  baseAddress:string
  baseAddress_num:number
  registers:SVDRegister[]

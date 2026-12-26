@@ -744,7 +744,13 @@ class CortexScopeServer:
                 return {}, "Debugger not connected."
             if not client.capabilities.registers:
                 return {}, f"{client.name} does not support live CPU register reads."
-            return client.read_registers(), ""
+            regs = client.read_registers()
+            if not regs:
+                state = client.get_target_state()
+                if state in ("running", "debug-running"):
+                    return {}, "目标 MCU 正在运行 (running)，ARM CoreSight 需暂停 (halt) 后才能读取内核寄存器 R0–R15。"
+                return {}, "未读取到内核寄存器（请确认目标已连接且处于暂停状态）。"
+            return regs, ""
 
     def _start_stream_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
         self._stop_stream_sync()

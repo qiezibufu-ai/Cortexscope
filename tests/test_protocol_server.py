@@ -259,6 +259,24 @@ class TestProtocolAndServer(unittest.TestCase):
         self.assertFalse(specs[1].pollable)
         self.assertTrue(specs[2].pollable)
 
+    def test_read_registers_warns_when_target_running(self):
+        class RunningStub:
+            connected = True
+            name = "OpenOCD TCL RPC"
+            class capabilities:
+                registers = True
+            def read_registers(self):
+                return {}
+            def get_target_state(self):
+                return "running"
+
+        srv = CortexScopeServer()
+        srv.active_client = RunningStub()  # type: ignore[assignment]
+        regs, warn = srv._read_registers_sync()
+        self.assertEqual(regs, {})
+        self.assertIn("running", warn)
+        self.assertIn("halt", warn)
+
     def test_window_api_file_filters_valid_for_pywebview(self):
         from webview.util import parse_file_type
         from backend.main import WindowAPI

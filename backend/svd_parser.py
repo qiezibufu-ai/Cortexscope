@@ -42,6 +42,13 @@ def _child_text(elem: ET.Element, name: str) -> Optional[str]:
     return None
 
 
+def _compact_desc(text: Optional[str], limit: int = 140) -> str:
+    if not text:
+        return ""
+    s = " ".join(text.split())
+    return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
 def _expand_dim_names(name_template: str, dim_elem: ET.Element) -> List[tuple[str, int]]:
     """Expand `<dim>`, `<dimIncrement>`, `<dimIndex>` into `[(expanded_name, byte_offset_delta)]`."""
     dim_text = _child_text(dim_elem, "dim")
@@ -132,14 +139,19 @@ class SVDParser:
             registers = self._parse_registers_container(
                 regs_elem, name, base_addr, 0, "", p_size_bits, p_access, p_reset
             )
-            parsed_map[name] = {
+            p_obj: Dict[str, Any] = {
                 "name": name,
-                "group": _child_text(p_elem, "groupName") or "",
-                "description": _child_text(p_elem, "description") or "",
                 "baseAddress": f"0x{base_addr:08X}",
                 "baseAddress_num": base_addr,
                 "registers": registers,
             }
+            group = _child_text(p_elem, "groupName") or ""
+            desc = _compact_desc(_child_text(p_elem, "description"))
+            if group:
+                p_obj["group"] = group
+            if desc:
+                p_obj["description"] = desc
+            parsed_map[name] = p_obj
 
         # Pass 2: resolve derivedFrom (handles forward references & multi-hop chains)
         def resolve(name: str, visited: set[str]) -> Dict[str, Any]:
@@ -147,14 +159,14 @@ class SVDParser:
                 return parsed_map[name]
             p_elem = elems_by_name[name]
             base_addr = _parse_int(_child_text(p_elem, "baseAddress"), 0)
-            desc = _child_text(p_elem, "description") or ""
+            desc = _compact_desc(_child_text(p_elem, "description"))
             group = _child_text(p_elem, "groupName") or ""
             derived_from = p_elem.attrib.get("derivedFrom")
             registers: List[Dict[str, Any]] = []
             if derived_from and derived_from in elems_by_name and derived_from not in visited:
                 parent = resolve(derived_from, visited | {name})
-                desc = desc or parent["description"]
-                group = group or parent["group"]
+                desc = desc or parent.get("description", "")
+                group = group or parent.get("group", "")
                 for r in parent["registers"]:
                     new_addr = base_addr + r["offset"]
                     registers.append({
@@ -164,14 +176,16 @@ class SVDParser:
                         "address_num": new_addr,
                         "fields": [dict(f) for f in r["fields"]],
                     })
-            obj = {
+            obj: Dict[str, Any] = {
                 "name": name,
-                "group": group,
-                "description": desc,
                 "baseAddress": f"0x{base_addr:08X}",
                 "baseAddress_num": base_addr,
                 "registers": registers,
             }
+            if group:
+                obj["group"] = group
+            if desc:
+                obj["description"] = desc
             parsed_map[name] = obj
             return obj
 
@@ -250,7 +264,7 @@ class SVDParser:
         reset_val = _parse_int(_child_text(r_elem, "resetValue"), default_reset)
         read_action = _child_text(r_elem, "readAction") or ""
         mod_write = _child_text(r_elem, "modifiedWriteValues") or ""
-        desc = _child_text(r_elem, "description") or ""
+        desc = _compact_desc(_child_text(r_elem, "description"))
         addr = base_addr + offset
 
         var_type = {1: "uint8", 2: "uint16", 4: "uint32", 8: "uint64"}.get(byte_size, "uint32")
@@ -260,7 +274,7 @@ class SVDParser:
         if fields_elem is not None:
             for f_elem in fields_elem.findall("field"):
                 f_name = _child_text(f_elem, "name") or "FIELD"
-                f_desc = _child_text(f_elem, "description") or ""
+                f_desc = _compact_desc(_child_text(f_elem, "description"))
                 f_access = _child_text(f_elem, "access") or access
                 f_read_action = _child_text(f_elem, "readAction") or read_action
                 f_mod_write = _child_text(f_elem, "modifiedWriteValues") or mod_write
@@ -276,17 +290,18 @@ class SVDParser:
                             enum_vals.append({
                                 "name": ev_name,
                                 "value": _parse_int(ev_val_text, 0),
-                                "description": _child_text(ev, "description") or "",
                             })
 
                 f_obj: Dict[str, Any] = {
                     "name": f_name,
-                    "description": f_desc,
                     "bitOffset": bit_offset,
                     "bitWidth": bit_width,
                     "access": f_access,
-                    "enumeratedValues": enum_vals,
                 }
+                if f_desc:
+                    f_obj["description"] = f_desc
+                if enum_vals:
+                    f_obj["enumeratedValues"] = enum_vals
                 if f_read_action:
                     f_obj["readAction"] = f_read_action
                 if f_mod_write:
@@ -301,7 +316,6 @@ class SVDParser:
         reg_obj: Dict[str, Any] = {
             "name": f"{periph_name}->{short_name}",
             "shortName": short_name,
-            "description": desc,
             "offset": offset,
             "address": f"0x{addr:08X}",
             "address_num": addr,
@@ -311,6 +325,8 @@ class SVDParser:
             "resetValue": f"0x{reset_val:08X}",
             "fields": fields,
         }
+        if desc:
+            reg_obj["description"] = desc
         if reg_read_action:
             reg_obj["readAction"] = reg_read_action
         if reg_mod_write:

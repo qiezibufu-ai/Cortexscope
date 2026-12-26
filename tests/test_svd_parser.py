@@ -33,6 +33,13 @@ class TestSVDParser(unittest.TestCase):
         self.assertIn("bitOffset", f0)
         self.assertIn("bitWidth", f0)
 
+        import json
+        g4 = next((f for f in files if "STM32G431" in f["name"].upper()), None)
+        if g4 is not None:
+            g4_data = SVDParser(g4["path"]).parse()
+            raw = json.dumps({"type": "svd_peripherals", **g4_data})
+            self.assertLess(len(raw), 1_400_000)
+
     def test_forward_derived_from_and_cluster_and_read_action(self):
         import tempfile, os
         xml = """<device><name>TESTMCU</name><peripherals>
