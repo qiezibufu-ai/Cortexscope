@@ -117,6 +117,9 @@ small, .muted { font-size: 11px; color: var(--jb-text-muted); }
 .tb-chip.halted { color: var(--jb-orange) !important; border-color: #8f5c2d; }
 .estop-btn { background: #5a2628 !important; border-color: #8e3b3e !important; color: #ffcccc !important; font-weight: 600; }
 .estop-btn:hover { background: #7a2e31 !important; color: #fff !important; }
+.follow-btn.live { background: #263829 !important; border-color: #3e6945 !important; color: var(--jb-green-text) !important; }
+.follow-btn.paused { background: #42311e !important; border-color: #8f5c2d !important; color: var(--jb-orange) !important; }
+.follow-btn.paused:hover { background: #543e25 !important; color: #f4b672 !important; }
 .stale-row { opacity: .6; }
 .sb-state { font: 600 10px var(--jb-mono); padding: 0 5px; border-radius: 3px; background: var(--jb-bg-editor); }
 .sb-warn { color: var(--jb-orange); font-family: var(--jb-mono); }

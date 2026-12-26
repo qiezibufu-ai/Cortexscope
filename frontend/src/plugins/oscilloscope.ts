@@ -1,37 +1,53 @@
 import type {PluginManifest,StreamChannel} from '../core/types'
 import {find,channels} from '../core/store'
 import {Trigger} from '../core/trigger'
-import {RingBuffer} from '../core/ringBuffer'
 import {snapshot} from '../core/exportCsv'
-import {btn,bind,q,drag,fmt,esc} from '../components/ModalToast'
+import {btn,bind,q,drag,fmt,esc,icon} from '../components/ModalToast'
 import {chart,line,grid,text} from './common'
 
-const SPANS=['500us','1ms','2ms','5ms','20ms','50ms','200ms','1s','5s','30s']
+const SPANS=['500us','1ms','2ms','5ms','20ms','50ms','200ms','1s','5s','10s','30s','60s']
 function parseSpan(s:string){
  const v=parseFloat(s)
  if(s.endsWith('us'))return v*1e-6
  if(s.endsWith('ms'))return v*1e-3
  return v
 }
+function formatSpan(next:number){
+ return next<0.001?`${Math.round(next*1e6)}us`:next<1?`${+(next*1e3).toFixed(2)}ms`:`${+next.toFixed(2)}s`
+}
 function chKey(c:StreamChannel){return c.uid||c.chId}
 
 export const scope:PluginManifest={
  kind:'scope',
  title:'Oscilloscope · 示波器',
- description:'多通道波形、分栏 Y 轴、边沿触发与双游标',
+ description:'多通道波形、实时跟随、分栏 Y 轴、边沿触发与双游标',
  create(root,p){
   const {tools,canvas,life,pick,field,select}=chart(root,p),tr=new Trigger()
-  p.span??='50ms';p.mode??='Auto';p.edge??='Rising';p.level??='0';p.hyst??='0';p.pre??='30';p.holdoff??='0';p.ymode??='Shared'
+  p.mode??='Roll';p.edge??='Rising';p.level??='0';p.hyst??='0';p.pre??='30';p.holdoff??='0';p.ymode??='Shared'
   let traces:StreamChannel[]=[],frozen:StreamChannel[]|undefined,windowStart=0,span=.05,range=1,mid=0,hold=false,statusEl:HTMLElement|null=null
   const cursors=[.25,.7,.35,.75],timeline=document.createElement('div')
-  timeline.className='timeline';timeline.innerHTML='<div><b></b><b></b><b></b></div>';root.append(timeline)
+  timeline.className='timeline';timeline.title='拖拽查看历史 · 拖回最右端或双击恢复实时跟随';timeline.innerHTML='<div><b></b><b></b><b></b></div>';root.append(timeline)
   const strip=q('div',timeline)
-  const base=()=>find(p.src)?.buf
+  const trigBuf=()=>find(p.src)?.buf||traces[0]?.buf
+  const refBuf=()=>p.mode==='Roll'?(traces[0]?.buf||find(p.src)?.buf):trigBuf()
 
   function freezeWindow(ws:number,en:number){
    frozen=traces.map(a=>({...a,buf:a.buf.snapshot(ws,en)}))
   }
-  function reset(){tr.rearm(base());hold=false;frozen=undefined}
+  function syncFollowBtn(){
+   const el=tools.querySelector<HTMLButtonElement>('[data-id="hold"]')
+   if(!el)return
+   const paused=hold||!!frozen
+   el.className=paused?'follow-btn paused':'follow-btn live'
+   el.title=paused?'波形已暂停，点击恢复实时跟随':'正在实时跟随最新波形（点击暂停/冻结）'
+   el.innerHTML=paused?(icon('Play')+'恢复跟随'):(icon('Radio')+'跟随中')
+  }
+  function reset(){
+   tr.rearm(trigBuf())
+   hold=false
+   frozen=undefined
+   syncFollowBtn()
+  }
   function syncSpanSelect(){
    const sel=tools.querySelector<HTMLSelectElement>('select[name="span"]')
    if(!sel)return
@@ -45,11 +61,15 @@ export const scope:PluginManifest={
   }
   function setup(){
    const all=channels()
+   if(p.span===undefined){
+    p.span=all.some(c=>c.chId.startsWith('ST'))?'50ms':'5s'
+   }
    if(p.traces===undefined&&all.length)p.traces=all.slice(0,3).map(chKey).join(',')
    const selected=new Set((p.traces||'').split(',').filter(Boolean))
    traces=all.filter(c=>selected.has(chKey(c))||selected.has(c.chId))
    const spanChoices=SPANS.includes(p.span)?SPANS:[...SPANS,p.span]
-   tools.innerHTML=`<div class="row scope-ch-row"><div class="chip-strip">${all.map(c=>`<button class="chip ${traces.includes(c)?'lit':''}" style="--ch:${c.color}" title="${c.chId} · ${esc(c.name)}" data-ch="${esc(chKey(c))}">${c.chId} ${esc(c.name.replace(/^foc\./,''))}</button>`).join('')}</div><div class="scope-acts">${select('span',spanChoices)}${select('ymode',['Shared','Stacked'])}${btn('hold',hold?'Play':'Square',hold?'恢复实时':'冻结快照',hold?'RUN':'HOLD',hold?'active':'')}${btn('auto','Expand','恢复自动 Y 轴','AutoSet')}${btn('cursor','Crosshair','A/B 游标','',p.cursor==='1'?'active':'')}${btn('snap','Camera','导出 PNG')}</div></div><div class="row trig-row"><small>TRIG</small>${select('mode',['Auto','Normal','Single'])}${select('edge',['Rising','Falling'])}${pick('src')}${field('level','电平',0)}${field('hyst','迟滞',0)}${field('pre','前置%',30)}${field('holdoff','Holdoff ms',0)}${btn('arm','RefreshCw','重置触发并返回实时窗口','Rearm')}<small class="status"></small></div>`
+   const paused=hold||!!frozen
+   tools.innerHTML=`<div class="row scope-ch-row"><div class="chip-strip">${all.map(c=>`<button class="chip ${traces.includes(c)?'lit':''}" style="--ch:${c.color}" title="${c.chId} · ${esc(c.name)}" data-ch="${esc(chKey(c))}">${c.chId} ${esc(c.name.replace(/^foc\./,''))}</button>`).join('')}</div><div class="scope-acts">${select('span',spanChoices)}${select('ymode',['Shared','Stacked'])}${btn('hold',paused?'Play':'Radio',paused?'波形已暂停，点击恢复实时跟随':'正在实时跟随最新波形（点击暂停/冻结）',paused?'恢复跟随':'跟随中',paused?'follow-btn paused':'follow-btn live')}${btn('auto','Expand','恢复自动 Y 轴','AutoSet')}${btn('cursor','Crosshair','A/B 游标','',p.cursor==='1'?'active':'')}${btn('snap','Camera','导出 PNG')}</div></div><div class="row trig-row"><small>MODE</small>${select('mode',['Roll','Auto','Normal','Single'])}${select('edge',['Rising','Falling'])}${pick('src')}${field('level','电平',0)}${field('hyst','迟滞',0)}${field('pre','前置%',30)}${field('holdoff','Holdoff ms',0)}${btn('arm','RefreshCw','重置触发并返回实时跟随','Rearm')}<small class="status"></small></div>`
    statusEl=q('.status',tools)
    tools.querySelectorAll<HTMLButtonElement>('[data-ch]').forEach(b=>b.onclick=()=>{
     const id=b.dataset.ch!,set=new Set((p.traces||'').split(',').filter(Boolean))
@@ -62,9 +82,8 @@ export const scope:PluginManifest={
     snap:()=>snapshot(canvas),
     arm:()=>{reset();setup()},
     hold:()=>{
-     if(hold){reset()}
-     else{hold=true;freezeWindow(windowStart,windowStart+span)}
-     setup()
+     if(hold||frozen){reset()}
+     else{hold=true;freezeWindow(windowStart,windowStart+span);syncFollowBtn()}
     },
    })
   }
@@ -74,8 +93,9 @@ export const scope:PluginManifest={
     const cur=parseSpan(p.span)
     const next=Math.max(1e-4,Math.min(60,cur*(e.deltaY>0?1.25:.8)))
     span=next
-    p.span=next<0.001?`${Math.round(next*1e6)}us`:next<1?`${+(next*1e3).toFixed(2)}ms`:`${+next.toFixed(2)}s`
+    p.span=formatSpan(next)
     syncSpanSelect()
+    if(hold)freezeWindow(windowStart,windowStart+span)
    }else{
     p.range=String(Math.max(1e-12,range*(e.deltaY>0?1.18:.85)))
     p.mid=String(mid)
@@ -90,47 +110,79 @@ export const scope:PluginManifest={
     else if(p.ymode!=='Stacked'){p.range=String(range);p.mid=String(m+y*2*range/h)}
    })
   }
+  timeline.ondblclick=()=>reset()
   timeline.onpointerdown=e=>{
-   const b=base();if(!b?.count)return
+   const b=refBuf();if(!b?.count)return
    const first=b.time(b.first),last=b.time(),duration=Math.max(1e-9,last-first),a=windowStart,end=a+span
    const part=Array.from(strip.children).indexOf(e.target as Element)
-   hold=true
    drag(e,dx=>{
     const delta=dx*duration/Math.max(1,timeline.clientWidth)
-    if(part===0){windowStart=Math.max(first,Math.min(end-.0001,a+delta));span=end-windowStart}
-    else if(part===2)span=Math.max(.0001,Math.min(last,end+delta)-a)
-    else windowStart=Math.max(first,Math.min(last-span,a+delta))
-    freezeWindow(windowStart,windowStart+span)
+    if(part===0){
+     windowStart=Math.max(first,Math.min(end-.0001,a+delta))
+     span=end-windowStart
+     p.span=formatSpan(span);syncSpanSelect()
+     hold=true;freezeWindow(windowStart,windowStart+span)
+    }else if(part===2){
+     span=Math.max(.0001,Math.min(last,end+delta)-a)
+     p.span=formatSpan(span);syncSpanSelect()
+     hold=true;freezeWindow(windowStart,windowStart+span)
+    }else{
+     windowStart=Math.max(first,Math.min(last-span,a+delta))
+     const atRightEdge=windowStart+span>=last-Math.max(span*.025,.01)
+     if(atRightEdge){
+      hold=false;frozen=undefined
+     }else{
+      hold=true;freezeWindow(windowStart,windowStart+span)
+     }
+    }
+    syncFollowBtn()
    })
   }
   return life(()=>{reset();setup()},(c,w,h)=>{
    grid(c,w,h)
-   const b=base(),status=statusEl
+   const b=refBuf(),status=statusEl
    if(!b?.count||!traces.length){text(c,'选择通道 · 等待采样',w/2,h/2,undefined,'center');return}
-   const first=b.time(b.first),last=b.time(),duration=Math.max(1e-9,last-first)
+   let first=b.time(b.first),last=b.time()
+   if(p.mode==='Roll'){
+    for(const a of traces){
+     if(a.buf.count){
+      first=Math.min(first,a.buf.time(a.buf.first))
+      last=Math.max(last,a.buf.time())
+     }
+    }
+   }
+   const duration=Math.max(1e-9,last-first)
    if(!hold&&!frozen){
     span=parseSpan(p.span)
-    const pre=Math.max(0,Math.min(1,+p.pre/100))
-    const ho=Math.max(0,(+p.holdoff||0)*0.001)
-    const hit=tr.scan(b,p.mode,p.edge,+p.level,Math.abs(+p.hyst),span*(1-pre),ho)
-    if(hit===undefined&&p.mode!=='Auto'){
-     if(status)status.textContent=tr.state
-     return
+    if(p.mode==='Roll'){
+     windowStart=last-span
+    }else{
+     const tb=trigBuf()!
+     const pre=Math.max(0,Math.min(1,+p.pre/100))
+     const ho=Math.max(0,(+p.holdoff||0)*0.001)
+     const hit=tr.scan(tb,p.mode,p.edge,+p.level,Math.abs(+p.hyst),span*(1-pre),ho)
+     if(hit===undefined&&p.mode!=='Auto'){
+      if(status)status.textContent=tr.state
+      return
+     }
+     windowStart=hit===undefined?last-span:hit-span*pre
+     if(hit!==undefined&&p.mode==='Single'){
+      freezeWindow(windowStart,windowStart+span)
+      syncFollowBtn()
+     }
     }
-    windowStart=hit===undefined?last-span:hit-span*pre
-    if(hit!==undefined&&p.mode==='Single')freezeWindow(windowStart,windowStart+span)
    }
    const data=frozen||traces,end=windowStart+span
    const left=Math.max(0,(windowStart-first)/duration)
    strip.style.left=left*100+'%'
    strip.style.width=Math.max(0,Math.min(1,(end-first)/duration)-left)*100+'%'
-   if(status)status.textContent=hold?'HOLD':frozen?'SINGLE':tr.state
+   if(status)status.textContent=hold?'HOLD':frozen?'SINGLE':(p.mode==='Roll'?'LIVE':tr.state)
 
    const active=data.find(a=>a.chId===p.src||chKey(a)===p.src)||data[0]
    const statsByTrace=data.map(a=>a.buf.rangeStats(windowStart,end))
    let min=Infinity,max=-Infinity
    for(const st of statsByTrace){if(st.min<min)min=st.min;if(st.max>max)max=st.max}
-   if(min===Infinity){text(c,'当前窗口无数据 · Rearm 返回实时',10,22);return}
+   if(min===Infinity){text(c,'当前窗口无数据 · 点击恢复跟随',10,22);return}
 
    const activeIdx=Math.max(0,data.indexOf(active))
    const actSt=statsByTrace[activeIdx]
@@ -161,8 +213,10 @@ export const scope:PluginManifest={
      a.buf.columns(windowStart,end,w,(x,v)=>{if(!Number.isFinite(v)){pen=false;return}if(pen)c.lineTo(x,y(v));else c.moveTo(x,y(v));pen=true})
      c.stroke()
     }
-    const level=y(+p.level)
-    c.fillStyle=amber;c.beginPath();c.moveTo(0,level-6);c.lineTo(10,level);c.lineTo(0,level+6);c.fill()
+    if(p.mode!=='Roll'){
+     const level=y(+p.level)
+     c.fillStyle=amber;c.beginPath();c.moveTo(0,level-6);c.lineTo(10,level);c.lineTo(0,level+6);c.fill()
+    }
     for(let i=1;i<8;i+=2)text(c,fmt(mid+range*(1-i/4),2),13,h*i/8+3)
    }
 

@@ -5,7 +5,7 @@ export class Trigger{
  hit?:number
  pending?:number
  lastHitTime=-Infinity
- state:'AUTO'|'ARMED'|'WAIT'|'TRIG'='AUTO'
+ state:'LIVE'|'AUTO'|'ARMED'|'WAIT'|'TRIG'='AUTO'
  rearm(b?:RingBuffer){
   this.next=b?.count||0
   this.armed=false
@@ -43,7 +43,8 @@ export class Trigger{
   }
   this.next=b.count
   if(mode==='Auto'){
-   if(this.hit!==undefined&&b.count&&b.time()-this.hit<=post*2+.1){
+   const autoTimeout=Math.min(post*2+.1,post+1.5)
+   if(this.hit!==undefined&&b.count&&b.time()-this.hit<=autoTimeout){
     this.state='TRIG'
     return this.hit
    }
