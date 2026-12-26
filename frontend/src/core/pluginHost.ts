@@ -69,7 +69,7 @@ export function openPlugin(kind:string,cfg:Config={}){
  const l={kind,cfg,x:0,y:0,w:100,h:100,max:false,fold:false};s.layout.push(l);mount(l);tile();empty()
 }
 export function host(){
- stage.innerHTML=`<div id="welcome"><div class="hero">${icon('Activity',34)}</div><small>CORTEXSCOPE　/　STUDIO 02</small><h2>开始调试</h2><p>连接 STM32 (DAPLink / OpenOCD) 并导入 ELF / SVD 开始实时调试</p>${btn('connect','PlugZap','连接 OpenOCD (DAPLink)','连接 OpenOCD (DAPLink)','primary')}<div class="row">${btn('elf','FileCode2','导入 ELF 镜像','导入 ELF 镜像')}${btn('scope','Plus','添加示波器','添加示波器')}</div></div>`
+ stage.innerHTML=`<div id="welcome"><div class="hero">${icon('Activity',34)}</div><small>CORTEXSCOPE　/　STUDIO v2.3</small><h2>开始调试</h2><p>连接 STM32 (DAPLink / OpenOCD) 并导入 ELF / SVD 开始实时调试</p>${btn('connect','PlugZap','连接 OpenOCD (DAPLink)','连接 OpenOCD (DAPLink)','primary')}<div class="row">${btn('elf','FileCode2','导入 ELF 镜像','导入 ELF 镜像')}${btn('scope','Plus','添加示波器','添加示波器')}</div></div>`
  bind(stage,{connect:()=>emit('connect'),elf:()=>emit('open-elf'),scope:()=>openPlugin('scope')})
  on('tile',tile)
  on('channels',()=>{mounted.forEach(x=>x.instance.onChannelsChanged());dirty=true})

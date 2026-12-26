@@ -8,12 +8,13 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${icon('Cpu',15)}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v2</small>
+   <small>v2.3</small>
   </div>
   <button id="conn" class="tb-chip" title="连接与流"></button>
   <i></i>
-  <div class="run-widget">
-   <select title="SWD 采样率">${options([20,50,100,200,500].map(n=>n+' Hz'),'50 Hz')}</select>
+  <div class="run-widget" title="SWD 请求 / 实际采样率">
+   <select aria-label="SWD 请求采样率">${options([20,50,100,200,500],50)}</select>
+   <span id="rateActual" class="rate-readout muted">Hz</span>
    <button data-id="play" class="run-btn" title="开始采样"></button>
   </div>
   <button class="tb-chip" id="stream" title="高速数据流"></button>
@@ -29,10 +30,25 @@ export function titleBar(){
   </div>`
 
  const rate=input('select',h)
+ const rateActual=q('#rateActual',h)
  const play=q('[data-id=play]',h)
 
+ function updateRate(){
+  if(s.sampling){
+   rateActual.textContent=`/${s.actualWatchHz} Hz`
+   const lagging=s.actualWatchHz>0&&s.actualWatchHz<s.rate*0.85
+   rateActual.classList.toggle('amber',lagging)
+   rateActual.classList.toggle('live',!lagging)
+   rateActual.classList.remove('muted')
+  }else{
+   rateActual.textContent='Hz'
+   rateActual.classList.remove('amber','live')
+   rateActual.classList.add('muted')
+  }
+ }
+
  function status(){
-  rate.value=s.rate+' Hz'
+  rate.value=String(s.rate)
   const conn=q('#conn')
   const stream=q('#stream')
   conn.textContent=s.driver?(s.targetState?`${s.driver} · ${s.targetState}`:s.driver):(s.online?'未连接':'离线')
@@ -44,10 +60,11 @@ export function titleBar(){
   play.innerHTML=icon(s.sampling?'Square':'Play',13)
   play.title=s.sampling?'停止采样':'开始采样'
   play.classList.toggle('running',s.sampling)
+  updateRate()
  }
 
  q('#conn').onclick=q('#stream').onclick=()=>emit('connect')
- rate.onchange=()=>{s.rate=parseInt(rate.value);if(s.sampling)send({cmd:'start_sampling',rate:s.rate})}
+ rate.onchange=()=>{s.rate=parseInt(rate.value);if(s.sampling)send({cmd:'start_sampling',rate:s.rate});updateRate()}
  bind(h,{
   play:()=>{if(!s.driver)throw Error('请先连接调试器');send(s.sampling?{cmd:'stop_sampling'}:{cmd:'start_sampling',rate:s.rate})},
   tile:()=>emit('tile'),
@@ -86,6 +103,7 @@ export function titleBar(){
  }
 
  on('status',status)
+ on('rate',updateRate)
  status()
 
  function desktop(){

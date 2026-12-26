@@ -1,15 +1,99 @@
 import {q,esc,btn,bind,modal,options,fmt,drag,icon} from './ModalToast'
-import {state as s,on,add,specs,watch,write,clearMinMax} from '../core/store'
-import {compile} from '../core/mathExpr'
+import {state as s,on,add,specs,watch,write,clearMinMax,knownExprVars} from '../core/store'
+import {compile,EXPR_PRESETS} from '../core/mathExpr'
 import {cpu} from './CpuRegPanel'
 import type {WatchVar} from '../core/types'
 
 function manual(){
  modal('手动添加地址',`<label>变量名<input name="name" placeholder="可选"></label><label>物理地址<input name="address" required pattern="0[xX][0-9a-fA-F]{1,8}" value="0x20000000"></label><label>数据类型<select name="type">${options('uint32 float double uint8 int8 uint16 int16 int32 uint64 int64 bool'.split(' '))}</select></label>`,({name,address,type})=>add({name:name||address,address,type,size:type==='double'?8:type==='float'?4:type==='bool'?1:Number(type.match(/\d+/)![0])/8}))
 }
-function formula(c:WatchVar){
- modal('换算公式 · '+esc(c.name),`<label>表达式<input name="formula" value="${esc(c.spec.formula||'x')}" required></label><small>x 或 val 为采样原始值 · 例如 (x / 4095) * 3.3</small><label>单位<input name="unit" value="${esc(c.spec.unit||'')}"></label>`,d=>{compile(d.formula);watch(specs().map(v=>v.uid===c.uid?{...v,...d}:v))})
+
+function insertAtCursor(el:HTMLInputElement,text:string){
+ const start=el.selectionStart??el.value.length
+ const end=el.selectionEnd??el.value.length
+ el.value=el.value.slice(0,start)+text+el.value.slice(end)
+ el.focus()
+ el.setSelectionRange(start+text.length,start+text.length)
+ el.dispatchEvent(new Event('input'))
 }
+
+function safeRefToken(name:string,chId:string,counts:Map<string,number>){
+ if(/^[A-Za-z_]\w*(?:(?:\.|->)\w+|\[\d+\])*$/.test(name)&&(counts.get(name)||0)===1)return name
+ return chId
+}
+
+function dataProcModal(c:WatchVar){
+ const allVars=[...s.watch,...s.streams]
+ const nameCounts=new Map<string,number>()
+ for(const v of allVars)nameCounts.set(v.name,(nameCounts.get(v.name)||0)+1)
+
+ const d=document.createElement('dialog')
+ d.className='expr-modal'
+ const varChips=`<button type="button" class="expr-chip self" data-ins="x" title="当前变量原始值">x (原值)</button>`+
+  allVars.map(v=>{
+   const tok=safeRefToken(v.name,v.chId,nameCounts)
+   const active=v.uid===c.uid?' self':''
+   return `<button type="button" class="expr-chip${active}" data-ins="${esc(tok)}" title="${esc(v.chId+' · '+v.name)}">${esc(v.chId)} ${esc(v.name)}</button>`
+  }).join('')
+
+ const presetChips=EXPR_PRESETS.map((pr,idx)=>
+  `<button type="button" class="preset-chip" data-preset="${idx}" title="${esc(pr.desc)}">${esc(pr.label)}</button>`
+ ).join('')
+
+ d.innerHTML=`<form>
+  <h3>数据处理 · ${esc(c.name)}</h3>
+  <label class="expr-input-row">表达式<input name="formula" class="expr-input" value="${esc(c.spec.formula||'x')}" required autocomplete="off" spellcheck="false"></label>
+  <small class="expr-hint">支持：<code>lpf(v,α)</code> <code>lpf_hz(v,fc)</code> <code>hpf(v,α)</code> <code>ma(v,n)</code> <code>median(v,n)</code> <code>diff(v)</code> <code>integ(v)</code> <code>rms(v,n)</code> <code>clamp</code> <code>deadband</code> <code>adc12</code> <code>if(c,a,b)</code></small>
+  <small class="expr-err" hidden></small>
+  <div class="expr-section"><small>预置处理（滤波会自动包裹当前表达式）</small><div class="chip-wrap">${presetChips}</div></div>
+  <div class="expr-section"><small>引用已监视变量 / 通道</small><div class="chip-wrap">${varChips}</div></div>
+  <label>显示单位<input name="unit" value="${esc(c.spec.unit||'')}" placeholder="例如 V / A / bar / L/min"></label>
+  <div class="row end"><button type="button" data-id="cancel">取消</button><button class="primary">应用</button></div>
+ </form>`
+ document.body.append(d)
+ d.onclose=()=>d.remove()
+ q('[data-id="cancel"]',d).onclick=()=>d.close()
+
+ const fInput=q<HTMLInputElement>('input[name="formula"]',d)
+ const errEl=q('.expr-err',d)
+ const known=knownExprVars()
+ function validate(){
+  try{
+   compile(fInput.value,known)
+   errEl.hidden=true;errEl.textContent=''
+   return true
+  }catch(e){
+   errEl.hidden=false;errEl.textContent=e instanceof Error?e.message:String(e)
+   return false
+  }
+ }
+ fInput.oninput=validate
+ d.querySelectorAll<HTMLButtonElement>('[data-ins]').forEach(b=>b.onclick=()=>insertAtCursor(fInput,b.dataset.ins!))
+ d.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach(b=>b.onclick=()=>{
+  const pr=EXPR_PRESETS[Number(b.dataset.preset)]
+  const cur=fInput.value.trim()
+  if(pr.expr==='x'){
+   fInput.value='x'
+  }else if(pr.wrap&&cur&&cur!=='x'){
+   fInput.value=pr.expr.replace(/\bx\b/,cur)
+  }else{
+   fInput.value=pr.expr
+  }
+  fInput.focus()
+  validate()
+ })
+ q<HTMLFormElement>('form',d).onsubmit=e=>{
+  e.preventDefault()
+  if(!validate())return
+  const data=Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string,string>
+  watch(specs().map(v=>v.uid===c.uid?{...v,formula:data.formula.trim(),unit:data.unit.trim()}:v))
+  d.close()
+ }
+ d.showModal()
+ fInput.focus()
+ fInput.select()
+}
+
 function raw(c:WatchVar){
  if(c.spec.stale)return 'STALE'
  const b=c.rawBits,sp=c.spec,n=sp.bitSize||sp.size*8
@@ -23,7 +107,7 @@ function raw(c:WatchVar){
 }
 export function watchTable(){
  const r=q('#watch')
- r.innerHTML=`<div class="bar">${icon('Boxes')}<strong>变量监视</strong><span id="count" class="badge"></span><small id="blocks"></small><i></i>${btn('clr','RefreshCw','清零 Min/Max','清零极值')}${btn('cpu','Cpu','CPU 内核寄存器','内核寄存器')}${btn('add','Plus','手动地址','手动地址')}${btn('fold','ChevronDown','折叠监视表')}</div><div id="cpu" hidden></div><div class="scroll"><table><thead><tr>${'CH 变量名 物理地址 类型 格式值 十进制/计算值 换算公式 Min/Max 操作'.split(' ').map(t=>'<th>'+t+'</th>').join('')}</tr></thead><tbody></tbody></table></div>`
+ r.innerHTML=`<div class="bar">${icon('Boxes')}<strong>变量监视</strong><span id="count" class="badge"></span><small id="blocks"></small><i></i>${btn('clr','RefreshCw','清零 Min/Max 并重置滤波器','清零极值')}${btn('cpu','Cpu','CPU 内核寄存器','内核寄存器')}${btn('add','Plus','手动地址','手动地址')}${btn('fold','ChevronDown','折叠监视表')}</div><div id="cpu" hidden></div><div class="scroll"><table><thead><tr>${'CH 变量名 物理地址 类型 格式值 十进制/计算值 数据处理 Min/Max 操作'.split(' ').map(t=>'<th>'+t+'</th>').join('')}</tr></thead><tbody></tbody></table></div>`
  const toggleCpu=cpu()
  bind(r,{clr:clearMinMax,cpu:toggleCpu,add:manual,fold:()=>r.classList.toggle('collapsed')})
  on('toggle-cpu',toggleCpu)
@@ -40,14 +124,14 @@ export function watchTable(){
    if(a.stale)row.classList.add('stale-row')
    const hasFormula=a.formula&&a.formula.trim()!=='x'
    const ro=a.access==='read-only'||a.stale
-   const tip=a.stale?'ELF 更新后失效，已置只读':(a.access==='read-only'?'只读变量':(hasFormula?'单击写入 RAW 原始值（不含换算公式）':'单击写入值'))
+   const tip=a.stale?'ELF 更新后失效，已置只读':(a.access==='read-only'?'只读变量':(hasFormula?'单击写入 RAW 原始值（未经数据处理）':'单击写入值'))
    const flags=(a.readAction?` · ${a.readAction}`:'')+(a.modifiedWriteValues?` · ${a.modifiedWriteValues}`:'')
-   row.innerHTML=`<td><span class="ch-badge" style="background:${c.color}">${c.chId}</span></td><td class="sym-name" title="${esc(c.name+flags)}">${esc(c.name)}${a.stale?' <small class="error">STALE</small>':''}</td><td class="addr-cell">${esc(a.address)}</td><td><span class="type-tag">${esc(a.type)}${a.bitSize?':'+a.bitSize:''}</span></td><td class="hex-cell"><select>${options(a.size>=4?['HEX','BIN','DEC','FLOAT']:['HEX','BIN','DEC'],a.format)}</select> <span></span></td><td class="${ro?'dec-cell':'edit dec-cell'}" title="${esc(tip)}"></td><td><button class="formula-tag">ƒx ${esc(a.formula||'x')}</button></td><td class="minmax-cell"></td><td>${btn('del','Trash2','删除')}</td>`
+   row.innerHTML=`<td><span class="ch-badge" style="background:${c.color}">${c.chId}</span></td><td class="sym-name" title="${esc(c.name+flags)}">${esc(c.name)}${a.stale?' <small class="error">STALE</small>':''}</td><td class="addr-cell">${esc(a.address)}</td><td><span class="type-tag">${esc(a.type)}${a.bitSize?':'+a.bitSize:''}</span></td><td class="hex-cell"><select>${options(a.size>=4?['HEX','BIN','DEC','FLOAT']:['HEX','BIN','DEC'],a.format)}</select> <span></span></td><td class="${ro?'dec-cell':'edit dec-cell'}" title="${esc(tip)}"></td><td><button class="formula-tag" title="点击配置滤波、换算与跨变量表达式">ƒx ${esc(a.formula||'x')}</button></td><td class="minmax-cell"></td><td>${btn('del','Trash2','删除')}</td>`
    body.append(row)
    const cell=row.cells[5],sel=q<HTMLSelectElement>('select',row)
    sel.onchange=()=>a.format=sel.value
    bind(row,{del:()=>watch(specs().filter((_,j)=>i!==j))})
-   q('button',row).onclick=()=>formula(c)
+   q('button',row).onclick=()=>dataProcModal(c)
    const bits=q('.hex-cell span',row)
    let lastBits='',lastDec='',lastMM=''
    cell.onclick=()=>{
@@ -78,7 +162,8 @@ export function watchTable(){
       if(Number.isNaN(c.value))dStr='ERR'
       else{
        const ev=a.enums?.[String(Math.round(c.value))]
-       dStr=(ev?`${ev} (`:'')+fmt(c.calc(c.value),6)+(ev?')':'')+(a.unit?' '+a.unit:'')
+       const shown=c.lastCalc!==undefined?c.lastCalc:c.value
+       dStr=(ev?`${ev} (`:'')+fmt(shown,6)+(ev?')':'')+(a.unit?' '+a.unit:'')
       }
      }
      if(dStr!==lastDec){

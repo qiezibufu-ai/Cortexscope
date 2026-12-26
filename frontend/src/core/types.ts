@@ -1,4 +1,5 @@
 import type {RingBuffer} from './ringBuffer'
+import type {CompiledExpr} from './mathExpr'
 export interface Spec{
  name:string
  address:string
@@ -55,9 +56,11 @@ export type AckStatus='pending'|'verified'|'unverified'|'mismatch'|'failed'
 export interface WatchVar extends StreamChannel{
  uid:string
  spec:Spec
- calc:(x:number)=>number
+ calc:CompiledExpr
  rawBits?:bigint
  value?:number
+ lastCalc?:number
+ prevSampleT?:number
  min:number
  max:number
  ack?:string

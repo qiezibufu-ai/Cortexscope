@@ -299,7 +299,7 @@ class WindowAPI:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CortexScope Studio v2")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v2.3")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
     parser.add_argument("--ws-port", type=int, default=0, help="WebSocket port (0 = auto)")
@@ -328,7 +328,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v2.3] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -339,14 +339,14 @@ def main() -> int:
     if args.workspace:
         params["workspace"] = args.workspace
     url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
-    print(f"[CortexScope v2] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    print(f"[CortexScope v2.3] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2] SELF-TEST OK", flush=True)
+        print("[CortexScope v2.3] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
@@ -365,7 +365,7 @@ def main() -> int:
     win_state = _load_window_state()
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v2",
+        title="CortexScope Studio v2.3",
         url=url,
         width=win_state["width"],
         height=win_state["height"],

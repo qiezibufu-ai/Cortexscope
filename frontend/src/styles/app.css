@@ -195,10 +195,15 @@ header button, header select, header input, header .run-widget {
   border: none;
   background: transparent;
   color: var(--jb-text);
-  font-size: 11px;
-  padding: 0 6px;
+  font: 11px var(--jb-mono);
+  padding: 0 2px 0 6px;
 }
 .run-widget select:hover { background: var(--jb-bg-hover); }
+.rate-readout {
+  font: 11px var(--jb-mono);
+  padding: 0 5px 0 0;
+  white-space: nowrap;
+}
 .run-btn {
   width: 26px;
   height: 24px;
@@ -661,7 +666,29 @@ dialog {
 dialog::backdrop { background: #00000088; }
 dialog h3 { margin: 0 0 14px; font-size: 14px; }
 dialog input, dialog select { width: 210px; }
-.end { justify-content: flex-end; margin-top: 16px; gap: 8px; }
+.expr-modal { min-width: 520px; max-width: 660px; }
+.expr-modal form { display: flex; flex-direction: column; gap: 8px; }
+.expr-input-row { justify-content: space-between; gap: 10px; margin: 0 !important; }
+.expr-input { flex: 1; width: auto !important; font: 12px var(--jb-mono) !important; color: var(--jb-text) !important; height: 30px; }
+.expr-hint { white-space: normal; line-height: 1.5; color: var(--jb-text-muted); }
+.expr-hint code { background: var(--jb-bg-editor); padding: 1px 4px; border-radius: 3px; font-size: 11px; color: var(--jb-cyan); }
+.expr-err { color: var(--jb-red); font-family: var(--jb-mono); }
+.expr-section { display: flex; flex-direction: column; gap: 5px; }
+.chip-wrap { display: flex; flex-wrap: wrap; gap: 5px; }
+.expr-chip, .preset-chip {
+  height: 22px;
+  padding: 0 7px;
+  font: 11px var(--jb-mono);
+  border-radius: 4px;
+  background: var(--jb-bg-editor);
+  border: 1px solid var(--jb-border-strong);
+  color: var(--jb-text-secondary);
+}
+.expr-chip:hover { border-color: var(--jb-blue); color: var(--jb-blue-soft); background: var(--jb-selection); }
+.expr-chip.self { border-color: var(--jb-purple); color: var(--jb-purple); }
+.preset-chip { font-family: inherit; }
+.preset-chip:hover { border-color: var(--jb-green); color: var(--jb-green-text); background: #263829; }
+.end { justify-content: flex-end; margin-top: 12px; gap: 8px; }
 
 #alerts { position: fixed; bottom: 32px; right: 14px; pointer-events: none; z-index: 99999; }
 #alerts div {

@@ -24,6 +24,10 @@ export const state={
  svdLabel:'',
  rttCb:null as RttControlBlock|null,
  sampleCount:0,
+ watchSampleCount:0,
+ streamSampleCount:0,
+ actualWatchHz:0,
+ actualStreamHz:0,
  dataVersion:0,
  env:null as Env|null,
  workspaces:[] as string[],
@@ -53,6 +57,20 @@ export function fail(msg:string){toast(msg,true);log(msg)}
 export const channels=():StreamChannel[]=>[...s.streams,...s.watch]
 export const find=(id:string)=>channels().find(c=>c.chId===id||c.uid===id)
 export const specs=()=>s.watch.map(c=>({...c.spec,uid:c.uid}))
+export function knownExprVars():Set<string>{
+ const out=new Set<string>()
+ for(const c of s.watch){out.add(c.chId);out.add(c.name)}
+ for(const c of s.streams){out.add(c.chId);out.add(c.name)}
+ return out
+}
+export function resolveVar(name:string):number{
+ const low=name.toLowerCase()
+ const w=s.watch.find(c=>c.chId.toLowerCase()===low||c.name===name)||s.watch.find(c=>c.name.toLowerCase()===low)
+ if(w)return w.lastCalc!==undefined?w.lastCalc:(w.value??NaN)
+ const st=s.streams.find(c=>c.chId.toLowerCase()===low||c.name===name)||s.streams.find(c=>c.name.toLowerCase()===low)
+ if(st)return st.buf.count?st.buf.at():NaN
+ return NaN
+}
 
 let uidSeq=1
 function syncUidSeq(uid:string){
@@ -111,6 +129,8 @@ export function watch(vars:Spec[]){
    calc:reuse?old.calc:compile(formula),
    rawBits:reuse?old.rawBits:undefined,
    value:reuse?old.value:undefined,
+   lastCalc:reuse?old.lastCalc:undefined,
+   prevSampleT:reuse?old.prevSampleT:undefined,
    min:reuse?old.min:Infinity,
    max:reuse?old.max:-Infinity,
    ack:addrChanged?undefined:old?.ack,
@@ -151,7 +171,7 @@ export function add(spec:Spec){
 }
 
 export function clearMinMax(){
- for(const c of s.watch){c.min=Infinity;c.max=-Infinity}
+ for(const c of s.watch){c.min=Infinity;c.max=-Infinity;c.calc.reset();c.prevSampleT=undefined}
  emit('channels')
 }
 
@@ -285,18 +305,26 @@ function rebindWatchesAfterElf(symbols:SymbolNode[]){
 }
 
 function sample(stream:boolean,i:number,t:number,y:number,raw?:bigint){
- if(i===0)s.sampleCount++
+ if(i===0){
+  s.sampleCount++
+  if(stream)s.streamSampleCount++
+  else s.watchSampleCount++
+ }
  s.dataVersion++
  if(stream){s.streams[i]?.buf.push(t,y);return}
  if(acks||!s.watch[i])return
  const c=s.watch[i]
  if(!Number.isFinite(y)){
-  c.value=NaN;c.rawBits=undefined
+  c.value=NaN;c.lastCalc=NaN;c.rawBits=undefined
   c.buf.push(t,NaN)
   return
  }
+ const dt=c.prevSampleT!==undefined&&t>=c.prevSampleT?t-c.prevSampleT:0
+ c.prevSampleT=t
  c.value=y;c.rawBits=raw
- const v=c.calc(y);c.buf.push(t,v)
+ const v=c.calc(y,{t,dt,resolve:resolveVar})
+ c.lastCalc=v
+ c.buf.push(t,v)
  if(Number.isFinite(v)){c.min=Math.min(v,c.min);c.max=Math.max(v,c.max)}
 }
 
@@ -347,6 +375,7 @@ function receive(e:ServerEvent){
  case 'sampling_status':
   s.sampling=e.running
   if(e.rate)s.rate=e.rate
+  if(!e.running){s.actualWatchHz=0;emit('rate')}
   break
  case 'elf_symbols':
  case 'elf_reloaded':{
@@ -444,6 +473,7 @@ export function start(){
  client.addEventListener('close',()=>{
   if(s.online)fail('本地服务已断开，正在重连')
   s.online=s.live=s.ocd=s.sampling=false
+  s.actualWatchHz=0;s.actualStreamHz=0
   s.driver=s.stream=s.targetState=''
   if(s.streams.length){s.streams=[];s.dataVersion++;emit('channels')}
   acks=0
@@ -452,4 +482,13 @@ export function start(){
   emit('status')
  })
  client.connect(sample,receive)
+ let lastW=0,lastSt=0,lastRateTs=performance.now()
+ setInterval(()=>{
+  const now=performance.now(),dt=(now-lastRateTs)/1000
+  if(dt<=0)return
+  s.actualWatchHz=s.sampling?Math.round((s.watchSampleCount-lastW)/dt):0
+  s.actualStreamHz=s.stream?Math.round((s.streamSampleCount-lastSt)/dt):0
+  lastW=s.watchSampleCount;lastSt=s.streamSampleCount;lastRateTs=now
+  emit('rate')
+ },500)
 }

@@ -1,4 +1,4 @@
-# CortexScope Studio v2
+# CortexScope Studio v2.3
 
 面向 **STM32 + DAPLink + OpenOCD** 重构的离线嵌入式变量调试与高速 FOC 波形分析桌面应用。
 
@@ -41,5 +41,10 @@
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- `tests/`：17 项单元与环回 TCP/WS 集成测试（`python -m unittest discover -s tests -v`）。
+- **25 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.3 更新**：
+  - 顶部采样率改为 **`请求/实际 Hz`**（如 `500/186 Hz`），低于目标 85% 自动橙色提醒；
+  - 变量监视 **「数据处理」**：内置状态化滤波器（`lpf`、`lpf_hz`、`hpf`、`ma`、`median`、`diff`、`integ`、`rms`、`peak`/`valley`）、常用嵌入式换算预置及**跨变量表达式引用**（如 `lpf(x, 0.2) - P`、`CH1 + CH2`）；
+  - 示波器默认 **`Roll` 实时跟随**，清晰区分「跟随中 / 恢复跟随」状态，停止 RTT/串口流自动清除 `ST*` 通道；
+  - 已在真实 **STM32G431 + 4T_DAPLINK + OpenOCD 0.12** 上完成无扰读取、写入回读校验、MMIO 保护与 SVD 瘦身验证。
 - `build_dist.py`：一键构建前端并打包离线 `dist/CortexScope/CortexScope.exe`。
