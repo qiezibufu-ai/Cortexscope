@@ -1,4 +1,4 @@
-# CortexScope Studio v2.3
+# CortexScope Studio v2.4
 
 面向 **STM32 + DAPLink + OpenOCD** 重构的离线嵌入式变量调试与高速 FOC 波形分析桌面应用。
 
@@ -19,7 +19,7 @@
 ## STM32 + DAPLink + OpenOCD 实机接入
 
 1. 打开左侧 **连接与流** 选项卡。
-2. **OpenOCD 一键启动**：选择 `cmsis-dap`、目标芯片（自动扫描本机 `openocd` 的 `stm32*.cfg`）、SWD 速率（推荐 `4000 kHz`）。如需 RTT 高速流，勾选 **启用 RTT** 并填写 SRAM 起始地址/大小（如 `0x20000000` / `0x20000`）。
+2. **OpenOCD 一键启动**：选择 `cmsis-dap`、目标芯片（自动扫描本机 `openocd` 的 `stm32*.cfg`）、SWD 速率（推荐 `4000 kHz`）。RTT 已与 OpenOCD 启动解耦，连接后在 RTT 区域点击扫描即可运行时自动发现 SRAM 控制块、通道角色与轮询间隔。
 3. **SWD 调试器**：默认使用 **`openocd_tcl` (端口 6666)**，支持 `\x1a` 帧定界、4 字节对齐合包、MMIO 间隙隔离保护、**在线双击/滑块写变量并回读校验**，可与 CLion / VSCode GDB (3333) 共存。
 4. **高速 FOC 数据流（1 kHz – 20 kHz）**：
    - 将 [cortexscope_foc_rtt.h](firmware_snippets/cortexscope_foc_rtt.h) 加入固件，定义 `#define USE_SEGGER_RTT` 并在电流环 ISR 中调用：
@@ -41,7 +41,14 @@
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **25 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **28 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.4 更新**：
+  - **Windows 11 风格工作区窗口管理**：新增 6 种贴靠预设、标题栏顶部贴靠栏与最大化按钮悬停弹层、Snap Assist 补槽器、共享接缝联动缩放与 8 方向边缘缩放，OS 主窗口最小尺寸放宽至 `760×480`；
+  - **OpenOCD 与 RTT 解耦及运行时通道自动发现**：独立开关 Ch0 RTT 文本终端（`9091`）与 Ch1+ 高速波形流（`9090`），支持协议通道数自动识别与顶部/状态栏实时 RTT 采样率显示；
+  - **高精度 SWD 采样定时与 3 档自适应 RTT 轮询**：引入 Windows `1 ms` 定时器精度（消除 15.625 ms 系统时钟量化抖动），按探针延迟自适应 RTT 轮询（USB-HS `2 ms` / USB-FS Bulk `20-30 ms` / HID v1 `25-50 ms`），空闲时自动 `rtt stop` 释放 SWD 带宽；
+  - **变量监视表增强**：支持只读高速流通道 `ST*`（完整支持 `ƒx` 数据处理与跨变量表达式）、逐行重置极值/滤波状态，并修复侧边栏插件卡片溢出；
+  - **示波器显示与触发优化**：平滑 Roll 游标与子采样线性插值边沿触发（消除高速周期波横移糊屏与抖动），`AutoSet` 自动居中电平并锁定周期波，短时基（`≤ 100 ms`）智能切 `Auto` 触发；
+  - 已在 **STM32G431 + 4T_DAPLINK (HID v1)**、**STM32F103 + ST-Link V2**、**STM32F103 + WCH CMSIS-DAP v2 (WinUSB Bulk)** 三组实机环境验证通过。
 - **v2.3 更新**：
   - 顶部采样率改为 **`请求/实际 Hz`**（如 `500/186 Hz`），低于目标 85% 自动橙色提醒；
   - 变量监视 **「数据处理」**：内置状态化滤波器（`lpf`、`lpf_hz`、`hpf`、`ma`、`median`、`diff`、`integ`、`rms`、`peak`/`valley`）、常用嵌入式换算预置及**跨变量表达式引用**（如 `lpf(x, 0.2) - P`、`CH1 + CH2`）；

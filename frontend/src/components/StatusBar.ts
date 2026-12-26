@@ -15,7 +15,7 @@ export function statusBar(){
    <span class="sb-item sb-warn" id="sbDiag" hidden></span>
    <span class="sb-item sb-stream" id="sbStream" hidden>${icon('Radio',12)}<span></span></span>
    <span class="sb-item sb-mono" id="sbPerf">0 FPS | 0 点/s</span>
-   <span class="sb-item sb-brand">CortexScope Studio v2.3</span>
+   <span class="sb-item sb-brand">CortexScope Studio v2.4</span>
   </div>`
 
  let frames=0
@@ -45,7 +45,14 @@ export function statusBar(){
 
   const stream=q('#sbStream',el)
   stream.hidden=!s.stream
-  q('span',stream).textContent=s.stream?`Stream · ${s.streams.length}`:''
+  if(s.stream){
+   const tag=s.stream.startsWith('OpenOCD RTT')?'RTT':'Serial'
+   const chTxt=s.streams.length?`${s.streams.length}ch`:'检测中…'
+   const rateTxt=s.streamReqFs>0?`${Math.round(s.streamReqFs)}/${s.actualStreamHz} Hz`:`${s.actualStreamHz} Hz`
+   q('span',stream).textContent=`${tag} · ${chTxt} · ${rateTxt}`
+  }else{
+   q('span',stream).textContent=''
+  }
 
   const diag=q('#sbDiag',el)
   const st=s.streamStats
@@ -76,6 +83,7 @@ export function statusBar(){
  on('svd',update)
  on('channels',update)
  on('stream-stats',update)
+ on('rate',update)
  update()
  requestAnimationFrame(tick)
 }

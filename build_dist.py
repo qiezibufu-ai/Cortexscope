@@ -91,7 +91,7 @@ def update_desktop_shortcut() -> None:
         f"$s.TargetPath = '{DIST_EXE}'; "
         f"$s.WorkingDirectory = '{DIST_EXE.parent}'; "
         f"$s.IconLocation = '{DIST_EXE},0'; "
-        f"$s.Description = 'CortexScope Studio v2.3 - Embedded Debugger & FOC Scope'; "
+        f"$s.Description = 'CortexScope Studio v2.4 - Embedded Debugger & FOC Scope'; "
         f"$s.Save(); "
         f"Write-Host 'Updated shortcut:' $s.TargetPath"
     )

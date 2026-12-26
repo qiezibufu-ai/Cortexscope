@@ -1,5 +1,5 @@
 import {q,input,bind,btn,icon,options,esc,toast} from './ModalToast'
-import {state as s,send,on,add,emit,labels} from '../core/store'
+import {state as s,send,on,add,emit} from '../core/store'
 import type {Spec,SymbolNode,Driver,Protocol} from '../core/types'
 import {registry,openPlugin} from '../core/pluginHost'
 
@@ -117,25 +117,61 @@ function tree(r:HTMLElement,svd:boolean){
  })
 }
 
+function targetRamDefaults(target:string):{start:string;size:string}|null{
+ const t=target.toLowerCase()
+ if(t.includes('stm32h7'))return {start:'0x24000000',size:'0x80000'}
+ if(t.includes('stm32g4'))return {start:'0x20000000',size:'0x8000'}
+ if(t.includes('stm32f1'))return {start:'0x20000000',size:'0x5000'}
+ if(t.includes('stm32f4'))return {start:'0x20000000',size:'0x20000'}
+ if(t.includes('stm32f0')||t.includes('stm32g0'))return {start:'0x20000000',size:'0x2000'}
+ return null
+}
+
 function connection(r:HTMLElement){
  function render(){
   const cfg=s.settings
-  const field=(label:string,key:string,def:string|number,opts?:string[],optLabels?:Record<string,string>)=>{
+  const field=(label:string,key:string,def:string|number,opts?:string[],optLabels?:Record<string,string>,placeholder='')=>{
    const value=cfg[key]??def
-   return `<label>${label}${opts?`<select name="${key}">${opts.map(o=>`<option value="${esc(o)}" ${String(o)===String(value)?'selected':''}>${esc(optLabels?.[o]||o)}</option>`).join('')}</select>`:`<input name="${key}" value="${esc(value)}" ${typeof def==='number'?'type="number" min="0"':''}>`}</label>`
+   return `<label>${label}${opts?`<select name="${key}">${opts.map(o=>`<option value="${esc(o)}" ${String(o)===String(value)?'selected':''}>${esc(optLabels?.[o]||o)}</option>`).join('')}</select>`:`<input name="${key}" value="${esc(value)}" ${placeholder?`placeholder="${esc(placeholder)}"`:''} ${typeof def==='number'?'type="number" min="0"':''}>`}</label>`
   }
   const targets=s.env?.stm32_targets||[],ports=s.env?.serial_ports.map(p=>p.device)||[]
-  const rttHint=s.rttCb?`<small class="live">✓ 已从 ELF 定位 _SEGGER_RTT @ ${esc(s.rttCb.address)} (${s.rttCb.size}B)</small>`:''
-  r.innerHTML=`<h4>OpenOCD ${btn('env','RefreshCw','刷新环境')}</h4>
+  const scan=s.rttScan
+  const rttBadge=scan
+   ?(scan.found
+    ?`<small class="live">✓ 运行时发现 ${scan.up_channels.length} 个通道${scan.cb_address?` @ ${esc(scan.cb_address)}`:''}</small>`
+    :`<small class="amber">未检测到 RTT 控制块（确认固件已调用 SEGGER_RTT_Init）</small>`)
+   :(s.rttCb
+    ?`<small class="live">✓ ELF 定位 _SEGGER_RTT @ ${esc(s.rttCb.address)} (${s.rttCb.size}B)</small>`
+    :`<small class="muted">连接 OpenOCD 后点击「扫描 RTT 通道」自动发现</small>`)
+
+  const curStreamCh=String(cfg.rttCh??'1')
+  const rttCards=scan?.found?scan.up_channels.map(ch=>{
+   if(ch.role==='console'){
+    const onCon=s.rttConsole.running&&s.rttConsole.channel===ch.index
+    return `<div class="rtt-ch-card console">
+     <div class="rtt-ch-meta">
+      <span class="rtt-ch-badge console">Ch${ch.index}</span>
+      <strong>${esc(ch.name||'Terminal')}</strong>
+      <small>${ch.size}B</small>
+     </div>
+     <button type="button" class="rtt-console-btn ${onCon?'active':''}" data-console-ch="${ch.index}">${onCon?'关闭终端':'终端'}</button>
+    </div>`
+   }
+   const sel=curStreamCh===String(ch.index)
+   return `<button type="button" class="rtt-ch-card stream ${sel?'selected':''}" data-stream-ch="${ch.index}">
+    <div class="rtt-ch-meta">
+     <span class="rtt-ch-badge stream">Ch${ch.index}</span>
+     <strong>${esc(ch.name||'Stream')}</strong>
+     <small>${ch.size}B</small>
+    </div>
+    <small class="muted">${ch.suggested_labels.length?`${ch.suggested_labels.length}路 · 点击选用`:'波形通道'}</small>
+   </button>`
+  }).join(''):''
+
+  r.innerHTML=`<h4>OpenOCD 调试器 ${btn('env','RefreshCw','刷新环境')}</h4>
    ${field('接口','iface','cmsis-dap',['cmsis-dap','stlink','jlink'])}
    ${field('目标','target','stm32f4x',targets.length?targets:undefined)}
    ${field('SWD kHz','speed',4000)}
-   <label>启用 RTT<input name="rtt" type="checkbox" ${cfg.rtt==='1'?'checked':''}></label>
-   ${rttHint}
-   ${field('RAM 起址','ram','0x20000000')}
-   ${field('RAM 大小','size','0x20000')}
-   ${field('RTT 通道','rttCh',1)}
-   ${field('RTT 轮询 ms','rttPoll',2)}
    <button data-id="ocd"></button>
    <h4>SWD 调试器</h4>
    ${field('驱动','driver','openocd_tcl',['openocd_tcl','openocd_telnet','gdb_rsp','jlink'],{openocd_tcl:'openocd_tcl (推荐 · 无扰)',openocd_telnet:'openocd_telnet (4444)',gdb_rsp:'gdb_rsp (可能暂停 MCU!)',jlink:'jlink (DLL)'})}
@@ -143,35 +179,90 @@ function connection(r:HTMLElement){
    ${field('端口','port',6666)}
    ${field('J-Link 设备','device','STM32F407VG')}
    <button data-id="debug"></button>
-   <h4>高速数据流 · FOC</h4>
-   ${field('数据源','source','rtt_tcp',['rtt_tcp','serial'])}
-   <label title="连接 OpenOCD TCL 时自动下发 rtt setup/polling_interval/start/server">自动配 RTT<input name="rttAuto" type="checkbox" ${cfg.rttAuto!=='0'?'checked':''}></label>
-   ${field('RTT 主机','tcp','127.0.0.1')}
-   ${field('RTT 端口','tcpPort',9090)}
+   <h4>高速数据流 &amp; RTT</h4>
+   ${field('数据源','source','rtt_tcp',['rtt_tcp','serial'],{rtt_tcp:'RTT (SWD 运行时)',serial:'串口 (COM)'})}
+   <div data-sec="rtt">
+    <button type="button" data-id="scanRtt" class="rtt-scan-btn">${icon('Search',13)}扫描 RTT 通道</button>
+    <div class="rtt-badge-row">${rttBadge}</div>
+    ${rttCards?`<div class="rtt-ch-list">${rttCards}</div>`:''}
+    <details class="rtt-adv">
+     <summary>高级 RTT 参数</summary>
+     ${field('RAM 起址','ram','0x20000000')}
+     ${field('RAM 大小','size','0x8000')}
+     ${field('轮询 ms (0=自动)','rttPoll',0)}
+     ${field('波形通道','rttCh',1)}
+     ${field('波形端口','tcpPort',9090)}
+     ${field('终端端口','conPort',9091)}
+     ${field('RTT 主机','tcp','127.0.0.1')}
+     <small class="muted">轮询 ms 填 0 自动适配（HID 用 25–50ms，FS DAPv2/ST-Link 用 20–30ms，HS 探针用 2ms）。</small>
+    </details>
+   </div>
    ${field('串口','com','',ports.length?ports:undefined)}
    ${field('波特率','baud',921600)}
    ${field('协议','protocol','justfloat',['justfloat','cortex_seq','firewater','custom_bin','raw_text'])}
    ${field('固定 Fs Hz','fs',0)}
-   ${field('通道','labels',labels)}
-   <small class="muted">提示：固定 Fs=0 使用平滑主机时钟；填写 10000/20000 可锁定精准 FFT 频轴。</small>
+   ${field('子通道名','labels','',undefined,undefined,'留空自动识别，或逗号分隔')}
+   <small class="muted">提示：留空自动识别帧宽并生成 ch1..chN；固定 Fs=0 使用平滑主机时钟，填写 1000/10000 可锁定 FFT 频轴。</small>
    <button data-id="stream"></button>`
+
   const el=(key:string)=>input('[name='+key+']',r),v=(key:string)=>el(key).value
   function visibility(){
    const src=v('source'),d=v('driver')
-   for(const [key,show] of Object.entries({com:src==='serial',baud:src==='serial',tcp:src==='rtt_tcp',tcpPort:src==='rtt_tcp',rttAuto:src==='rtt_tcp',device:d==='jlink',host:d!=='jlink',port:d!=='jlink'}))
+   q('[data-sec="rtt"]',r).hidden=src!=='rtt_tcp'
+   for(const [key,show] of Object.entries({com:src==='serial',baud:src==='serial',device:d==='jlink',host:d!=='jlink',port:d!=='jlink'}))
     el(key).parentElement!.hidden=!show
   }
   r.oninput=e=>{
    const a=e.target as HTMLInputElement
+   if(!a.name)return
    cfg[a.name]=a.type==='checkbox'?(a.checked?'1':'0'):a.value
    if(a.name==='driver')el('port').value=cfg.port=({openocd_telnet:'4444',gdb_rsp:'3333'} as Record<string,string>)[a.value]||'6666'
+   if(a.name==='target'&&!s.rttCb){
+    const def=targetRamDefaults(a.value)
+    if(def){
+     el('ram').value=cfg.ram=def.start
+     el('size').value=cfg.size=def.size
+    }
+   }
    visibility()
   }
   const num=(key:string,fallback=0)=>{
-   const i=el(key);if(i.parentElement!.hidden)return fallback
-   if(!i.value||!i.checkValidity())throw Error('无效参数 '+key)
+   const i=el(key)
+   if(!i.value)return fallback
+   if(!i.checkValidity())throw Error('无效参数 '+key)
    return +i.value
   }
+  r.querySelectorAll<HTMLButtonElement>('[data-stream-ch]').forEach(btnEl=>{
+   btnEl.onclick=()=>{
+    const idx=Number(btnEl.dataset.streamCh)
+    cfg.rttCh=String(idx)
+    el('rttCh').value=String(idx)
+    const ch=s.rttScan?.up_channels.find(c=>c.index===idx)
+    if(ch&&ch.suggested_labels.length){
+     cfg.labels=ch.suggested_labels.join(',')
+     el('labels').value=cfg.labels
+    }
+    render()
+   }
+  })
+  r.querySelectorAll<HTMLButtonElement>('[data-console-ch]').forEach(btnEl=>{
+   btnEl.onclick=()=>{
+    const idx=Number(btnEl.dataset.consoleCh)
+    if(s.rttConsole.running&&s.rttConsole.channel===idx){
+     send({cmd:'stop_rtt_console'})
+    }else{
+     send({
+      cmd:'start_rtt_console',
+      host:v('tcp')||'127.0.0.1',
+      port:num('conPort',9091),
+      channel:idx,
+      ram_start:v('ram')||'0x20000000',
+      ram_size:v('size')||'0x8000',
+      polling_interval_ms:Math.max(0,num('rttPoll',0)),
+     })
+    }
+   }
+  })
   bind(r,{
    env:()=>send({cmd:'get_env'}),
    ocd:()=>send(s.ocd?{cmd:'openocd_stop'}:{
@@ -179,12 +270,6 @@ function connection(r:HTMLElement){
     interface:v('iface'),
     target:v('target'),
     speed_khz:num('speed',4000),
-    enable_rtt:el('rtt').checked,
-    rtt_ram_start:v('ram'),
-    rtt_ram_size:v('size'),
-    rtt_channel:num('rttCh',1),
-    rtt_polling_interval_ms:Math.max(1,num('rttPoll',2)),
-    rtt_port:num('tcpPort',9090),
    }),
    debug:()=>send(s.driver?{cmd:'disconnect_debugger'}:{
     cmd:'connect_debugger',
@@ -194,30 +279,53 @@ function connection(r:HTMLElement){
     device:v('device'),
     speed_khz:num('speed',4000),
    }),
-   stream:()=>send(s.stream?{cmd:'stop_stream'}:{
-    cmd:'start_stream',
-    source:v('source') as 'serial'|'rtt_tcp',
-    channels:v('labels').split(',').map(x=>x.trim()).filter(Boolean),
-    protocol:v('protocol') as Protocol,
-    host:v('tcp'),
-    port:num('tcpPort',9090),
-    serial_port:v('com'),
-    baudrate:num('baud',921600),
-    sample_rate_hz:num('fs',0),
-    rtt_auto_config:(v('source')==='rtt_tcp'&&el('rttAuto').checked&&s.driver==='openocd_tcl')?{
-     ram_start:v('ram'),
-     ram_size:v('size'),
-     channel:num('rttCh',1),
-     polling_interval_ms:Math.max(1,num('rttPoll',2)),
-    }:undefined,
+   scanRtt:()=>send({
+    cmd:'scan_rtt',
+    ram_start:v('ram')||'0x20000000',
+    ram_size:v('size')||'0x8000',
+    polling_interval_ms:Math.max(0,num('rttPoll',0)),
    }),
+   stream:()=>{
+    if(s.stream){send({cmd:'stop_stream'});return}
+    const src=v('source') as 'serial'|'rtt_tcp'
+    const chIdx=num('rttCh',1)
+    send({
+     cmd:'start_stream',
+     source:src,
+     channels:v('labels').split(',').map(x=>x.trim()).filter(Boolean),
+     protocol:v('protocol') as Protocol,
+     host:v('tcp')||'127.0.0.1',
+     port:num('tcpPort',9090),
+     serial_port:v('com'),
+     baudrate:num('baud',921600),
+     sample_rate_hz:num('fs',0),
+     rtt_channel:src==='rtt_tcp'?chIdx:undefined,
+     rtt_scan_config:src==='rtt_tcp'?{
+      ram_start:v('ram')||'0x20000000',
+      ram_size:v('size')||'0x8000',
+      channel:chIdx,
+      polling_interval_ms:Math.max(0,num('rttPoll',0)),
+     }:undefined,
+    })
+   },
   })
   visibility();status()
  }
  function status(){
-  for(const [key,label] of Object.entries({ocd:s.ocd?'停止 OpenOCD':'启动 OpenOCD',debug:s.driver?'断开 '+s.driver:'连接调试器',stream:s.stream?'停止数据流':'启动数据流'}))
+  for(const [key,label] of Object.entries({ocd:s.ocd?'停止 OpenOCD':'启动 OpenOCD',debug:s.driver?'断开 '+s.driver:'连接调试器',stream:s.stream?'停止高速流':'启动高速流'}))
    q('[data-id='+key+']',r).textContent=label
  }
+ on('rtt',()=>{
+  const first=s.rttScan?.up_channels.find(c=>c.role==='stream')
+  if(first){
+   const curOk=s.rttScan?.up_channels.some(c=>String(c.index)===String(s.settings.rttCh))
+   if(!curOk)s.settings.rttCh=String(first.index)
+   if(!s.settings.labels&&first.suggested_labels.length){
+    s.settings.labels=first.suggested_labels.join(',')
+   }
+  }
+  render()
+ })
  render();on('env',render);on('elf',render);on('restore',render);on('status',status)
 }
 

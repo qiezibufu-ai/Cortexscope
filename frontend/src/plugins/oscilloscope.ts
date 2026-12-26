@@ -23,8 +23,9 @@ export const scope:PluginManifest={
  description:'多通道波形、实时跟随、分栏 Y 轴、边沿触发与双游标',
  create(root,p){
   const {tools,canvas,life,pick,field,select}=chart(root,p),tr=new Trigger()
-  p.mode??='Roll';p.edge??='Rising';p.level??='0';p.hyst??='0';p.pre??='30';p.holdoff??='0';p.ymode??='Shared'
-  let traces:StreamChannel[]=[],frozen:StreamChannel[]|undefined,windowStart=0,span=.05,range=1,mid=0,hold=false,statusEl:HTMLElement|null=null
+  p.edge??='Rising';p.level??='0';p.hyst??='0';p.pre??='30';p.holdoff??='0';p.ymode??='Shared'
+  let traces:StreamChannel[]=[],frozen:StreamChannel[]|undefined,windowStart=0,span=.05,range=1,mid=0,lastActMid=0,hold=false,statusEl:HTMLElement|null=null
+  let playheadT:number|undefined=undefined,lastRawLast=-Infinity,lastAdvanceWall=0,lastFrameWall=0,burstPeriodS=.02
   const cursors=[.25,.7,.35,.75],timeline=document.createElement('div')
   timeline.className='timeline';timeline.title='拖拽查看历史 · 拖回最右端或双击恢复实时跟随';timeline.innerHTML='<div><b></b><b></b><b></b></div>';root.append(timeline)
   const strip=q('div',timeline)
@@ -46,6 +47,10 @@ export const scope:PluginManifest={
    tr.rearm(trigBuf())
    hold=false
    frozen=undefined
+   playheadT=undefined
+   lastRawLast=-Infinity
+   lastAdvanceWall=0
+   lastFrameWall=0
    syncFollowBtn()
   }
   function syncSpanSelect(){
@@ -59,26 +64,58 @@ export const scope:PluginManifest={
    }
    sel.value=p.span
   }
+  function maybeAutoMode(nextSpanS:number){
+   if(p.modeLocked==='1'||(p.mode!=='Roll'&&p.mode!=='Auto'))return
+   const desired=nextSpanS<=0.1?'Auto':'Roll'
+   if(desired!==p.mode){
+    p.mode=desired
+    const sel=tools.querySelector<HTMLSelectElement>('select[name="mode"]')
+    if(sel)sel.value=desired
+    tr.rearm(trigBuf())
+   }
+  }
+  function switchToAutoLock(){
+   delete p.modeLocked
+   p.mode='Auto'
+   if(Number.isFinite(lastActMid))p.level=String(Number(lastActMid.toFixed(4)))
+   reset()
+   setup()
+  }
   function setup(){
    const all=channels()
    if(p.src?.startsWith('ST')&&!find(p.src))delete p.src
    if(p.span===undefined){
     p.span=all.some(c=>c.chId.startsWith('ST'))?'50ms':'5s'
    }
+   if(p.mode===undefined){
+    p.mode=parseSpan(p.span)<=0.1?'Auto':'Roll'
+   }
    if(p.traces===undefined&&all.length)p.traces=all.slice(0,3).map(chKey).join(',')
    const selected=new Set((p.traces||'').split(',').filter(Boolean))
    traces=all.filter(c=>selected.has(chKey(c))||selected.has(c.chId))
    const spanChoices=SPANS.includes(p.span)?SPANS:[...SPANS,p.span]
    const paused=hold||!!frozen
-   tools.innerHTML=`<div class="row scope-ch-row"><div class="chip-strip">${all.map(c=>`<button class="chip ${traces.includes(c)?'lit':''}" style="--ch:${c.color}" title="${c.chId} · ${esc(c.name)}" data-ch="${esc(chKey(c))}">${c.chId} ${esc(c.name.replace(/^foc\./,''))}</button>`).join('')}</div><div class="scope-acts">${select('span',spanChoices)}${select('ymode',['Shared','Stacked'])}${btn('hold',paused?'Play':'Radio',paused?'波形已暂停，点击恢复实时跟随':'正在实时跟随最新波形（点击暂停/冻结）',paused?'恢复跟随':'跟随中',paused?'follow-btn paused':'follow-btn live')}${btn('auto','Expand','恢复自动 Y 轴','AutoSet')}${btn('cursor','Crosshair','A/B 游标','',p.cursor==='1'?'active':'')}${btn('snap','Camera','导出 PNG')}</div></div><div class="row trig-row"><small>MODE</small>${select('mode',['Roll','Auto','Normal','Single'])}${select('edge',['Rising','Falling'])}${pick('src')}${field('level','电平',0)}${field('hyst','迟滞',0)}${field('pre','前置%',30)}${field('holdoff','Holdoff ms',0)}${btn('arm','RefreshCw','重置触发并返回实时跟随','Rearm')}<small class="status"></small></div>`
+   tools.innerHTML=`<div class="row scope-ch-row"><div class="chip-strip">${all.map(c=>`<button class="chip ${traces.includes(c)?'lit':''}" style="--ch:${c.color}" title="${c.chId} · ${esc(c.name)}" data-ch="${esc(chKey(c))}">${c.chId} ${esc(c.name.replace(/^foc\./,''))}</button>`).join('')}</div><div class="scope-acts">${select('span',spanChoices)}${select('ymode',['Shared','Stacked'])}${btn('hold',paused?'Play':'Radio',paused?'波形已暂停，点击恢复实时跟随':'正在实时跟随最新波形（点击暂停/冻结）',paused?'恢复跟随':'跟随中',paused?'follow-btn paused':'follow-btn live')}${btn('auto','Expand','自动 Y 轴并居中触发电平','AutoSet')}${btn('cursor','Crosshair','A/B 游标','',p.cursor==='1'?'active':'')}${btn('snap','Camera','导出 PNG')}</div></div><div class="row trig-row"><small>MODE</small>${select('mode',['Roll','Auto','Normal','Single'])}${select('edge',['Rising','Falling'])}${pick('src')}${field('level','电平',0)}${field('hyst','迟滞',0)}${field('pre','前置%',30)}${field('holdoff','Holdoff ms',0)}${btn('arm','RefreshCw','重置触发并返回实时跟随','Rearm')}<small class="status"></small></div>`
    statusEl=q('.status',tools)
+   statusEl.onclick=()=>{if(statusEl!.classList.contains('clickable'))switchToAutoLock()}
+   const spanSel=tools.querySelector<HTMLSelectElement>('select[name="span"]')
+   if(spanSel)spanSel.addEventListener('change',()=>maybeAutoMode(parseSpan(spanSel.value)))
+   const modeSel=tools.querySelector<HTMLSelectElement>('select[name="mode"]')
+   if(modeSel)modeSel.addEventListener('change',()=>{p.modeLocked='1';reset()})
    tools.querySelectorAll<HTMLButtonElement>('[data-ch]').forEach(b=>b.onclick=()=>{
     const id=b.dataset.ch!,set=new Set((p.traces||'').split(',').filter(Boolean))
     if(set.has(id))set.delete(id);else set.add(id)
     p.traces=[...set].join(',');reset();setup()
    })
    bind(tools,{
-    auto:()=>{delete p.range;delete p.mid},
+    auto:()=>{
+     delete p.range;delete p.mid
+     if(Number.isFinite(lastActMid))p.level=String(Number(lastActMid.toFixed(4)))
+     const lvEl=tools.querySelector<HTMLInputElement>('input[name="level"]')
+     if(lvEl)lvEl.value=p.level
+     if(parseSpan(p.span)<=0.1&&p.mode==='Roll'){switchToAutoLock();return}
+     tr.rearm(trigBuf())
+    },
     cursor:()=>{p.cursor=p.cursor==='1'?'0':'1';setup()},
     snap:()=>snapshot(canvas),
     arm:()=>{reset();setup()},
@@ -96,6 +133,7 @@ export const scope:PluginManifest={
     span=next
     p.span=formatSpan(next)
     syncSpanSelect()
+    maybeAutoMode(next)
     if(hold)freezeWindow(windowStart,windowStart+span)
    }else{
     p.range=String(Math.max(1e-12,range*(e.deltaY>0?1.18:.85)))
@@ -160,7 +198,32 @@ export const scope:PluginManifest={
    if(!hold&&!frozen){
     span=parseSpan(p.span)
     if(p.mode==='Roll'){
-     windowStart=last-span
+     const nowS=performance.now()*0.001
+     const dtFrame=lastFrameWall>0?Math.min(0.1,Math.max(0,nowS-lastFrameWall)):0
+     lastFrameWall=nowS
+     if(last>lastRawLast){
+      if(lastAdvanceWall>0){
+       const est=Math.min(0.2,Math.max(0.004,nowS-lastAdvanceWall))
+       burstPeriodS=burstPeriodS*0.8+est*0.2
+      }
+      lastRawLast=last
+      lastAdvanceWall=nowS
+     }
+     if(nowS-lastAdvanceWall<0.35){
+      const targetLag=Math.min(0.06,span*0.25,Math.max(0,burstPeriodS*0.85))
+      const targetT=Math.max(first,last-targetLag)
+      if(playheadT===undefined||Math.abs(targetT-playheadT)>span*0.5){
+       playheadT=targetT
+      }else{
+       playheadT+=dtFrame
+       playheadT+=(targetT-playheadT)*Math.min(1,dtFrame*6)
+      }
+      if(playheadT>last)playheadT=last
+      windowStart=playheadT-span
+     }else{
+      playheadT=last
+      windowStart=last-span
+     }
     }else{
      const tb=trigBuf()!
      const pre=Math.max(0,Math.min(1,+p.pre/100))
@@ -181,7 +244,17 @@ export const scope:PluginManifest={
    const left=Math.max(0,(windowStart-first)/duration)
    strip.style.left=left*100+'%'
    strip.style.width=Math.max(0,Math.min(1,(end-first)/duration)-left)*100+'%'
-   if(status)status.textContent=hold?'HOLD':frozen?'SINGLE':(p.mode==='Roll'?'LIVE':tr.state)
+   if(status){
+    if(!hold&&!frozen&&p.mode==='Roll'&&span<=0.1){
+     status.textContent='Roll 过快 · 切 Auto'
+     status.classList.add('clickable','amber')
+     status.title='点击切换为 Auto 触发锁定波形，消除高速滚动模糊'
+    }else{
+     status.textContent=hold?'HOLD':frozen?'SINGLE':(p.mode==='Roll'?'LIVE':tr.state)
+     status.classList.remove('clickable','amber')
+     status.title=''
+    }
+   }
 
    const active=data.find(a=>a.chId===p.src||chKey(a)===p.src)||data[0]
    const statsByTrace=data.map(a=>a.buf.rangeStats(windowStart,end))
@@ -191,6 +264,7 @@ export const scope:PluginManifest={
 
    const activeIdx=Math.max(0,data.indexOf(active))
    const actSt=statsByTrace[activeIdx]
+   if(Number.isFinite(actSt.min)&&Number.isFinite(actSt.max))lastActMid=(actSt.min+actSt.max)/2
    const stacked=p.ymode==='Stacked'&&data.length>1
    const amber='#e09953'
 

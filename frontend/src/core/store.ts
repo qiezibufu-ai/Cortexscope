@@ -1,4 +1,4 @@
-import type {Env,Config,Spec,WatchVar,StreamChannel,SymbolNode,SVDPeripheral,ServerEvent,WorkspaceState,Layout,RttControlBlock,StreamStats} from './types'
+import type {Env,Config,Spec,WatchVar,StreamChannel,SymbolNode,SVDPeripheral,ServerEvent,WorkspaceState,Layout,RttControlBlock,RttScanInfo,StreamStats} from './types'
 import {Client} from './wsClient'
 import {RingBuffer} from './ringBuffer'
 import {compile} from './mathExpr'
@@ -23,9 +23,12 @@ export const state={
  svdPath:'',
  svdLabel:'',
  rttCb:null as RttControlBlock|null,
+ rttScan:null as RttScanInfo|null,
+ rttConsole:{running:false,channel:0,port:9091},
  sampleCount:0,
  watchSampleCount:0,
  streamSampleCount:0,
+ streamReqFs:0,
  actualWatchHz:0,
  actualStreamHz:0,
  dataVersion:0,
@@ -68,7 +71,7 @@ export function resolveVar(name:string):number{
  const w=s.watch.find(c=>c.chId.toLowerCase()===low||c.name===name)||s.watch.find(c=>c.name.toLowerCase()===low)
  if(w)return w.lastCalc!==undefined?w.lastCalc:(w.value??NaN)
  const st=s.streams.find(c=>c.chId.toLowerCase()===low||c.name===name)||s.streams.find(c=>c.name.toLowerCase()===low)
- if(st)return st.buf.count?st.buf.at():NaN
+ if(st)return st.lastCalc!==undefined?st.lastCalc:(st.buf.count?st.buf.at():NaN)
  return NaN
 }
 
@@ -126,6 +129,8 @@ export function watch(vars:Spec[]){
    chId:'CH'+(i+1),
    color:palette[i%8],
    buf:reuse?old.buf:new RingBuffer(200000,true),
+   formula,
+   unit:cleanSpec.unit||'',
    calc:reuse?old.calc:compile(formula),
    rawBits:reuse?old.rawBits:undefined,
    value:reuse?old.value:undefined,
@@ -170,8 +175,33 @@ export function add(spec:Spec){
  }])
 }
 
+export function setStreamFormula(chId:string,formula:string,unit:string){
+ const c=s.streams.find(x=>x.chId===chId)
+ if(!c)return
+ const clean=(formula||'x').trim()||'x'
+ c.formula=clean
+ c.unit=(unit||'').trim()
+ c.calc=compile(clean)
+ c.buf=new RingBuffer(200000,false)
+ c.min=Infinity;c.max=-Infinity
+ c.lastCalc=undefined;c.prevSampleT=undefined
+ s.dataVersion++
+ emit('channels')
+}
+
+export function resetChannelMinMax(chIdOrUid:string){
+ const w=s.watch.find(c=>c.uid===chIdOrUid||c.chId===chIdOrUid)
+ const st=!w?s.streams.find(c=>c.chId===chIdOrUid):undefined
+ const t=w||st
+ if(!t)return
+ t.min=Infinity;t.max=-Infinity
+ t.calc.reset();t.prevSampleT=undefined
+ emit('channels')
+}
+
 export function clearMinMax(){
  for(const c of s.watch){c.min=Infinity;c.max=-Infinity;c.calc.reset();c.prevSampleT=undefined}
+ for(const c of s.streams){c.min=Infinity;c.max=-Infinity;c.calc.reset();c.prevSampleT=undefined}
  emit('channels')
 }
 
@@ -311,7 +341,22 @@ function sample(stream:boolean,i:number,t:number,y:number,raw?:bigint){
   else s.watchSampleCount++
  }
  s.dataVersion++
- if(stream){s.streams[i]?.buf.push(t,y);return}
+ if(stream){
+  const c=s.streams[i]
+  if(!c)return
+  if(!Number.isFinite(y)){
+   c.value=NaN;c.lastCalc=NaN;c.buf.push(t,NaN)
+   return
+  }
+  const dt=c.prevSampleT!==undefined&&t>=c.prevSampleT?t-c.prevSampleT:0
+  c.prevSampleT=t
+  c.value=y
+  const v=c.formula==='x'?y:c.calc(y,{t,dt,resolve:resolveVar})
+  c.lastCalc=v
+  c.buf.push(t,v)
+  if(Number.isFinite(v)){c.min=Math.min(v,c.min);c.max=Math.max(v,c.max)}
+  return
+ }
  if(acks||!s.watch[i])return
  const c=s.watch[i]
  if(!Number.isFinite(y)){
@@ -336,7 +381,12 @@ function receive(e:ServerEvent){
   s.mode=e.mode
   s.targetState=e.target_state||''
   s.live=e.capabilities.live_write
-  if(!e.connected){s.sampling=false;s.regs={};s.warning='';emit('regs')}
+  if(!e.connected){
+   s.sampling=false;s.regs={};s.warning=''
+   s.rttScan=null;s.rttConsole={running:false,channel:0,port:9091}
+   s.actualStreamHz=0;s.streamReqFs=0
+   emit('regs');emit('rtt');emit('rate')
+  }
   log(e.mode+(s.targetState?` [${s.targetState}]`:''))
   break
  case 'openocd_status':
@@ -348,15 +398,46 @@ function receive(e:ServerEvent){
   s.workspaces=e.names;emit('workspaces');break
  case 'stream_status':
   s.stream=e.running?e.source:''
+  s.streamReqFs=e.running?(e.sample_rate_hz||0):0
   s.streamStats={dropped_queue:0,dropped_seq:0,mismatch_count:0,detected_channels:0,ws_gaps:client.wsGaps}
   if(e.running){
-   s.streams=e.channels.map((c,i)=>({...c,color:palette[i%8],buf:new RingBuffer(200000,false)}))
+   const same=s.streams.length===e.channels.length&&s.streams.every((c,i)=>c.chId===e.channels[i].chId&&c.name===e.channels[i].name)
+   if(!same){
+    s.streams=e.channels.map((c,i)=>({
+     ...c,
+     color:palette[i%8],
+     buf:new RingBuffer(200000,false),
+     formula:'x',
+     unit:'',
+     calc:compile('x'),
+     min:Infinity,
+     max:-Infinity,
+    }))
+   }
   }else{
    s.streams=[]
+   s.actualStreamHz=0
   }
   s.dataVersion++
   emit('channels')
   emit('stream-stats')
+  emit('rate')
+  break
+ case 'rtt_channels':
+  s.rttScan={
+   found:e.found,
+   cb_address:e.cb_address,
+   ram_start:e.ram_start,
+   ram_size:e.ram_size,
+   polling_interval_ms:e.polling_interval_ms,
+   up_channels:e.up_channels||[],
+   down_channels:e.down_channels||[],
+  }
+  emit('rtt')
+  return
+ case 'rtt_console_status':
+  s.rttConsole={running:e.running,channel:e.channel,port:e.port}
+  emit('rtt')
   break
  case 'stream_stats':
   s.streamStats={
@@ -473,22 +554,33 @@ export function start(){
  client.addEventListener('close',()=>{
   if(s.online)fail('本地服务已断开，正在重连')
   s.online=s.live=s.ocd=s.sampling=false
-  s.actualWatchHz=0;s.actualStreamHz=0
+  s.actualWatchHz=0;s.actualStreamHz=0;s.streamReqFs=0
   s.driver=s.stream=s.targetState=''
+  s.rttScan=null;s.rttConsole={running:false,channel:0,port:9091}
   if(s.streams.length){s.streams=[];s.dataVersion++;emit('channels')}
   acks=0
   pendingByReq.clear();inFlightByUid.clear();queuedByUid.clear()
   flushTimerByUid.forEach(t=>clearTimeout(t));flushTimerByUid.clear()
-  emit('status')
+  emit('rtt');emit('rate');emit('status')
  })
  client.connect(sample,receive)
- let lastW=0,lastSt=0,lastRateTs=performance.now()
+ const rateHist:{t:number;w:number;st:number}[]=[{t:performance.now(),w:s.watchSampleCount,st:s.streamSampleCount}]
  setInterval(()=>{
-  const now=performance.now(),dt=(now-lastRateTs)/1000
+  const now=performance.now()
+  if(!s.sampling&&!s.stream){
+   rateHist.length=0
+   rateHist.push({t:now,w:s.watchSampleCount,st:s.streamSampleCount})
+   if(s.actualWatchHz||s.actualStreamHz){s.actualWatchHz=0;s.actualStreamHz=0;emit('rate')}
+   return
+  }
+  rateHist.push({t:now,w:s.watchSampleCount,st:s.streamSampleCount})
+  // 2-bucket (~1.0s) sliding window updated every 500ms for smooth yet responsive Hz readout
+  while(rateHist.length>3)rateHist.shift()
+  const base=rateHist[0]
+  const dt=(now-base.t)/1000
   if(dt<=0)return
-  s.actualWatchHz=s.sampling?Math.round((s.watchSampleCount-lastW)/dt):0
-  s.actualStreamHz=s.stream?Math.round((s.streamSampleCount-lastSt)/dt):0
-  lastW=s.watchSampleCount;lastSt=s.streamSampleCount;lastRateTs=now
+  s.actualWatchHz=s.sampling?Math.round((s.watchSampleCount-base.w)/dt):0
+  s.actualStreamHz=s.stream?Math.round((s.streamSampleCount-base.st)/dt):0
   emit('rate')
  },500)
 }

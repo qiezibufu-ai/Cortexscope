@@ -70,8 +70,8 @@ def _load_window_state() -> dict:
     try:
         if WINDOW_STATE_PATH.is_file():
             data = json.loads(WINDOW_STATE_PATH.read_text(encoding="utf-8"))
-            w = max(1024, min(7680, int(data.get("width", 1440))))
-            h = max(680, min(4320, int(data.get("height", 900))))
+            w = max(760, min(7680, int(data.get("width", 1440))))
+            h = max(480, min(4320, int(data.get("height", 900))))
             x = data.get("x")
             y = data.get("y")
             if isinstance(x, int) and isinstance(y, int) and _is_rect_on_any_monitor(x, y, w, h):
@@ -299,7 +299,7 @@ class WindowAPI:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CortexScope Studio v2.3")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v2.4")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
     parser.add_argument("--ws-port", type=int, default=0, help="WebSocket port (0 = auto)")
@@ -328,7 +328,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2.3] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v2.4] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -339,14 +339,14 @@ def main() -> int:
     if args.workspace:
         params["workspace"] = args.workspace
     url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
-    print(f"[CortexScope v2.3] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    print(f"[CortexScope v2.4] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2.3] SELF-TEST OK", flush=True)
+        print("[CortexScope v2.4] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
@@ -365,11 +365,11 @@ def main() -> int:
     win_state = _load_window_state()
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v2.3",
+        title="CortexScope Studio v2.4",
         url=url,
         width=win_state["width"],
         height=win_state["height"],
-        min_size=(1024, 680),
+        min_size=(760, 480),
         resizable=True,
         frameless=False,
         easy_drag=False,

@@ -31,17 +31,23 @@ class FrameStreamDecoder:
         protocol: str,
         channel_count: int,
         on_diag: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_channels_detected: Optional[Callable[[int], None]] = None,
     ):
         self.protocol = protocol
-        self.channel_count = max(1, channel_count)
+        self._auto_channels = channel_count <= 0
+        self.channel_count = 0 if self._auto_channels else int(channel_count)
         self.on_diag = on_diag
+        self.on_channels_detected = on_channels_detected
         self._buf = bytearray()
-        self._jf_fmt = struct.Struct(f"<{self.channel_count}f")
-        self._jf_payload_len = self._jf_fmt.size
-        self._seq_fmt = struct.Struct(f"<I{self.channel_count}f")
-        self._custom_fmt = struct.Struct(f"<{self.channel_count}f")
+        self._jf_fmt: Optional[struct.Struct] = None
+        self._jf_payload_len = 0
+        self._seq_fmt: Optional[struct.Struct] = None
+        self._custom_fmt: Optional[struct.Struct] = None
+        if not self._auto_channels:
+            self._init_structs(self.channel_count)
 
         self._synced = False
+        self._pending_auto_ch = 0
         self._last_seq: Optional[int] = None
         self._last_diag_ts = 0.0
         self.frame_count = 0
@@ -49,6 +55,20 @@ class FrameStreamDecoder:
         self.dropped_frames = 0
         self.last_detected_channels = 0
         self.pending_seq_gap = 0
+
+    def _init_structs(self, count: int) -> None:
+        self._jf_fmt = struct.Struct(f"<{count}f")
+        self._jf_payload_len = self._jf_fmt.size
+        self._seq_fmt = struct.Struct(f"<I{count}f")
+        self._custom_fmt = struct.Struct(f"<{count}f")
+
+    def _lock_channels(self, count: int) -> None:
+        self.channel_count = count
+        self._auto_channels = False
+        self.last_detected_channels = count
+        self._init_structs(count)
+        if self.on_channels_detected is not None:
+            self.on_channels_detected(count)
 
     def _emit_diag(self, message: str, force: bool = False) -> None:
         if self.on_diag is None:
@@ -95,20 +115,37 @@ class FrameStreamDecoder:
             self._synced = False
 
     def _decode_justfloat(self, on_frame: Callable[[List[float]], None]) -> None:
-        expected = self._jf_payload_len
         while True:
             tail_idx = self._buf.find(JUSTFLOAT_TAIL)
             if tail_idx == -1:
                 return
+            if self._auto_channels:
+                if 4 <= tail_idx <= 256 and (tail_idx % 4) == 0:
+                    cand = tail_idx // 4
+                    if cand == self._pending_auto_ch:
+                        self._lock_channels(cand)
+                        vals = list(self._jf_fmt.unpack_from(self._buf, 0))  # type: ignore[union-attr]
+                        del self._buf[: tail_idx + 4]
+                        self._synced = True
+                        self.frame_count += 1
+                        on_frame(vals)
+                        continue
+                    self._pending_auto_ch = cand
+                else:
+                    self._pending_auto_ch = 0
+                del self._buf[: tail_idx + 4]
+                continue
+
+            expected = self._jf_payload_len
             if tail_idx == expected:
-                vals = list(self._jf_fmt.unpack_from(self._buf, 0))
+                vals = list(self._jf_fmt.unpack_from(self._buf, 0))  # type: ignore[union-attr]
                 del self._buf[: tail_idx + 4]
                 self._synced = True
                 self.frame_count += 1
                 on_frame(vals)
             elif not self._synced and tail_idx > expected:
                 # Initial lock: allow leading garbage bytes before first valid frame
-                vals = list(self._jf_fmt.unpack_from(self._buf, tail_idx - expected))
+                vals = list(self._jf_fmt.unpack_from(self._buf, tail_idx - expected))  # type: ignore[union-attr]
                 del self._buf[: tail_idx + 4]
                 self._synced = True
                 self.frame_count += 1
@@ -145,13 +182,15 @@ class FrameStreamDecoder:
             frame_len = 7 + count * 4
             if len(self._buf) < frame_len:
                 return
-            if count != self.channel_count:
+            if self._auto_channels:
+                self._lock_channels(count)
+            elif count != self.channel_count:
                 self.mismatch_count += 1
                 self.last_detected_channels = count
                 self._emit_diag(f"cortex_seq 通道数不匹配：收到 {count} 路，当前配置 {self.channel_count} 路")
                 del self._buf[:frame_len]
                 continue
-            unpacked = self._seq_fmt.unpack_from(self._buf, 3)
+            unpacked = self._seq_fmt.unpack_from(self._buf, 3)  # type: ignore[union-attr]
             del self._buf[:frame_len]
             seq = unpacked[0]
             gap = 0
@@ -183,13 +222,15 @@ class FrameStreamDecoder:
             frame_len = 3 + count * 4
             if len(self._buf) < frame_len:
                 return
-            if count != self.channel_count:
+            if self._auto_channels:
+                self._lock_channels(count)
+            elif count != self.channel_count:
                 self.mismatch_count += 1
                 self.last_detected_channels = count
                 self._emit_diag(f"custom_bin 通道数不匹配：收到 {count} 路，当前配置 {self.channel_count} 路")
                 del self._buf[:frame_len]
                 continue
-            vals = list(self._custom_fmt.unpack_from(self._buf, 3))
+            vals = list(self._custom_fmt.unpack_from(self._buf, 3))  # type: ignore[union-attr]
             del self._buf[:frame_len]
             self.frame_count += 1
             on_frame(vals)
@@ -212,6 +253,8 @@ class FrameStreamDecoder:
             try:
                 vals = [float(p) for p in parts]
                 if vals:
+                    if self._auto_channels:
+                        self._lock_channels(len(vals))
                     self.frame_count += 1
                     on_frame(vals)
                     continue
@@ -228,13 +271,22 @@ class _ChunkTimestamper:
     def __init__(self, sample_rate_hz: float, t0: float):
         self.sample_rate_hz = float(sample_rate_hz) if sample_rate_hz and sample_rate_hz > 0 else 0.0
         self.t0 = t0
-        self._prev_t = max(0.0, time.perf_counter() - t0)
-        self._start_t = self._prev_t
+        self._initialized = False
+        self._prev_t = 0.0
+        self._start_t = 0.0
         self._sample_idx = 0
 
     def stamp(self, frames: List[List[float]], gaps: List[int]) -> List[Tuple[float, List[float]]]:
         if not frames:
             return []
+        now_t = max(0.0, time.perf_counter() - self.t0)
+        if not self._initialized:
+            self._initialized = True
+            if self.sample_rate_hz > 0.0:
+                self._start_t = max(0.0, now_t - len(frames) / self.sample_rate_hz)
+            else:
+                self._prev_t = max(0.0, now_t - 0.01)
+
         if self.sample_rate_hz > 0.0:
             inv_fs = 1.0 / self.sample_rate_hz
             out: List[Tuple[float, List[float]]] = []
@@ -245,11 +297,11 @@ class _ChunkTimestamper:
                 self._sample_idx += 1
             return out
 
-        now_t = max(self._prev_t + 1e-6, time.perf_counter() - self.t0)
+        end_t = max(self._prev_t + 1e-6, now_t)
         n = len(frames)
-        step = (now_t - self._prev_t) / n
+        step = (end_t - self._prev_t) / n
         start_t = self._prev_t
-        self._prev_t = now_t
+        self._prev_t = end_t
         return [(start_t + (i + 1) * step, vals) for i, vals in enumerate(frames)]
 
 
@@ -284,6 +336,7 @@ class RTTStreamSource(BaseStreamSource):
         on_batch: Optional[Callable[[List[Tuple[float, List[float]]]], None]] = None,
         on_stop: Optional[Callable[[str], None]] = None,
         on_diag: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_channels_detected: Optional[Callable[[int], None]] = None,
     ) -> bool:
         self.stop()
         try:
@@ -300,7 +353,7 @@ class RTTStreamSource(BaseStreamSource):
         self.last_error = ""
         self._thread = threading.Thread(
             target=self._reader_loop,
-            args=(on_sample, on_text, on_batch, on_stop, on_diag),
+            args=(on_sample, on_text, on_batch, on_stop, on_diag, on_channels_detected),
             daemon=True,
             name="CortexScope-RTT",
         )
@@ -314,8 +367,14 @@ class RTTStreamSource(BaseStreamSource):
         on_batch: Optional[Callable[[List[Tuple[float, List[float]]]], None]],
         on_stop: Optional[Callable[[str], None]],
         on_diag: Optional[Callable[[Dict[str, Any]], None]],
+        on_channels_detected: Optional[Callable[[int], None]],
     ) -> None:
-        decoder = FrameStreamDecoder(self.protocol, self.channel_count, on_diag=on_diag)
+        decoder = FrameStreamDecoder(
+            self.protocol,
+            self.channel_count,
+            on_diag=on_diag,
+            on_channels_detected=on_channels_detected,
+        )
         self.decoder = decoder
         t0 = self.t0 if self.t0 is not None else time.perf_counter()
         stamper = _ChunkTimestamper(self.sample_rate_hz, t0)

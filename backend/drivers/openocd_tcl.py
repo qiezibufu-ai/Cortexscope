@@ -17,7 +17,8 @@ import math
 import re
 import socket
 import struct
-from typing import Dict, List, Optional, Tuple
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.memory_packer import MemoryBlock, MemoryPacker
 
@@ -27,7 +28,74 @@ TCL_TERMINATOR = b"\x1a"
 _STRICT_MEM_TOKEN_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]+|[0-9]+)$")
 _MDW_LINE_RE = re.compile(r"0x[0-9a-fA-F]+:\s+((?:[0-9a-fA-F]{2,8}\s*)+)")
 _REG_LINE_RE = re.compile(r"\(?\d+\)?\s*([rR]\d+|sp|lr|pc|xpsr|msp|psp)\s*\([^)]*\):\s*(0x[0-9a-fA-F]+)")
+_RTT_CH_LINE_RE = re.compile(r"^\s*(\d+):\s*(.*?)\s+(\d+)\s+(\d+)\s*$")
+_HEX_ADDR_RE = re.compile(r"0[xX][0-9a-fA-F]+")
 _ERROR_WORDS = ("error", "failed", "invalid", "timed out", "not halted", "cannot")
+
+
+def compute_auto_rtt_poll_ms(probe_ms: float, buffer_size: int) -> int:
+    """Choose RTT polling interval by probe latency tier to preserve SWD watch concurrency."""
+    buf = buffer_size or 2048
+    if probe_ms >= 1.2:
+        # CMSIS-DAP v1 HID probes (~2ms/read)
+        return min(50, max(25, buf // 45))
+    if probe_ms >= 0.25:
+        # USB Full-Speed Bulk probes (WCH DAP v2, ST-Link V2: ~0.5-1.0ms/read)
+        return min(30, max(20, buf // 80))
+    # USB High-Speed probes (J-Link / DAP-Link-HS: <0.25ms/read)
+    return 2
+
+
+def _parse_rtt_channels(text: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Parse OpenOCD `rtt channels` output into `(up_channels, down_channels)`."""
+    up_channels: List[Dict[str, Any]] = []
+    down_channels: List[Dict[str, Any]] = []
+    section: Optional[str] = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        low = line.lower()
+        if low.startswith("up-channels"):
+            section = "up"
+            continue
+        if low.startswith("down-channels"):
+            section = "down"
+            continue
+        if section is None:
+            continue
+        m = _RTT_CH_LINE_RE.match(raw)
+        if not m:
+            continue
+        idx = int(m.group(1))
+        name = m.group(2).strip()
+        size = int(m.group(3))
+        flags = int(m.group(4))
+        if section == "up":
+            if size <= 0:
+                continue
+            is_console = (
+                idx == 0
+                and "," not in name
+                and name.lower() in ("terminal", "log", "console", "stdout", "")
+            )
+            suggested = [p.strip() for p in name.split(",") if p.strip()] if "," in name else []
+            up_channels.append({
+                "index": idx,
+                "name": name,
+                "size": size,
+                "flags": flags,
+                "role": "console" if is_console else "stream",
+                "suggested_labels": suggested,
+            })
+        else:
+            if size <= 0:
+                continue
+            down_channels.append({
+                "index": idx,
+                "name": name,
+                "size": size,
+                "flags": flags,
+            })
+    return up_channels, down_channels
 
 
 def _parse_memory_words(resp: str, width: int, count: int) -> Optional[bytes]:
@@ -81,6 +149,7 @@ class OpenOCDTCLClient(BaseDebuggerClient):
         self.sock: Optional[socket.socket] = None
         self._recv_buf = bytearray()
         self._use_legacy_md = False
+        self._cached_probe_ms = 0.0
 
     def connect(self) -> bool:
         self.close()
@@ -109,6 +178,7 @@ class OpenOCDTCLClient(BaseDebuggerClient):
         self.sock = None
         self._recv_buf.clear()
         self.connected = False
+        self._cached_probe_ms = 0.0
 
     def command(self, cmd: str) -> str:
         """Send a TCL command terminated with 0x1A and return the framed response text."""
@@ -313,6 +383,154 @@ class OpenOCDTCLClient(BaseDebuggerClient):
         state = resp.strip().lower()
         return state if state in ("running", "halted", "reset", "debug-running", "unknown") else ""
 
+    def stop_rtt(self) -> Tuple[bool, str]:
+        """Stop OpenOCD background RTT polling so it never contends with SWD watch reads."""
+        return self._exec_checked("rtt stop")
+
+    def probe_swd_latency_ms(self, address: int = 0x20000000) -> float:
+        """Time a single 4-byte SWD memory read in milliseconds (cached per connection)."""
+        if self._cached_probe_ms > 0.0:
+            return self._cached_probe_ms
+        if not self.connected:
+            return 0.0
+        t0 = time.perf_counter()
+        raw = self.read_memory(address, 4)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if len(raw) == 4 and elapsed_ms > 0.0:
+            self._cached_probe_ms = elapsed_ms
+            return elapsed_ms
+        return 0.0
+
+    def ensure_rtt_running(
+        self,
+        ram_start: int = 0x20000000,
+        ram_size: int = 0x20000,
+        polling_interval_ms: int = 0,
+        buffer_size: int = 2048,
+        already_running: bool = False,
+    ) -> Tuple[bool, int, List[str]]:
+        """Start RTT (or update polling interval if active) with probe-aware auto-backoff."""
+        logs: List[str] = []
+        if polling_interval_ms > 0:
+            poll_ms = int(polling_interval_ms)
+        else:
+            probe_ms = self._cached_probe_ms if already_running and self._cached_probe_ms > 0.0 else self.probe_swd_latency_ms(ram_start)
+            poll_ms = compute_auto_rtt_poll_ms(probe_ms, buffer_size)
+
+        if already_running:
+            ok, out = self._exec_checked(f"rtt polling_interval {poll_ms}")
+            if out:
+                logs.append(out)
+            if ok:
+                return True, poll_ms, logs
+
+        self._exec_checked("rtt stop")
+        for cmd in (
+            f'rtt setup 0x{ram_start:08X} 0x{ram_size:X} "SEGGER RTT"',
+            f"rtt polling_interval {poll_ms}",
+            "capture {rtt start}",
+        ):
+            ok, out = self._exec_checked(cmd)
+            if out:
+                logs.append(out)
+            if not ok:
+                logs.append(f"FAILED: {cmd}")
+                return False, poll_ms, logs
+        return True, poll_ms, logs
+
+    def scan_rtt(
+        self,
+        ram_start: int = 0x20000000,
+        ram_size: int = 0x20000,
+        polling_interval_ms: int = 0,
+        keep_running: bool = False,
+    ) -> Dict[str, Any]:
+        """Setup/start OpenOCD RTT over a running target and return discovered up/down channels."""
+        poll_ms = max(1, int(polling_interval_ms)) if polling_interval_ms > 0 else 20
+        logs: List[str] = []
+        # Stop any prior RTT session cleanly before re-scanning
+        self._exec_checked("rtt stop")
+
+        for cmd in (
+            f'rtt setup 0x{ram_start:08X} 0x{ram_size:X} "SEGGER RTT"',
+            f"rtt polling_interval {poll_ms}",
+        ):
+            ok, out = self._exec_checked(cmd)
+            if out:
+                logs.append(out)
+            if not ok:
+                logs.append(f"FAILED: {cmd}")
+                return {
+                    "found": False,
+                    "cb_address": "",
+                    "ram_start": f"0x{ram_start:08X}",
+                    "ram_size": f"0x{ram_size:X}",
+                    "polling_interval_ms": poll_ms,
+                    "up_channels": [],
+                    "down_channels": [],
+                    "logs": logs,
+                    "error": out or f"FAILED: {cmd}",
+                }
+
+        ok_start, out_start = self._exec_checked("capture {rtt start}")
+        if out_start:
+            logs.append(out_start)
+        if not ok_start:
+            return {
+                "found": False,
+                "cb_address": "",
+                "ram_start": f"0x{ram_start:08X}",
+                "ram_size": f"0x{ram_size:X}",
+                "polling_interval_ms": poll_ms,
+                "up_channels": [],
+                "down_channels": [],
+                "logs": logs,
+                "error": out_start or "RTT control block not found.",
+            }
+
+        cb_match = _HEX_ADDR_RE.search(out_start)
+        cb_addr = cb_match.group(0) if cb_match else ""
+
+        ok_ch, out_ch = self._exec_checked("capture {rtt channels}")
+        if out_ch:
+            logs.append(out_ch)
+        if not keep_running:
+            self.stop_rtt()
+        if not ok_ch:
+            return {
+                "found": False,
+                "cb_address": cb_addr,
+                "ram_start": f"0x{ram_start:08X}",
+                "ram_size": f"0x{ram_size:X}",
+                "polling_interval_ms": poll_ms,
+                "up_channels": [],
+                "down_channels": [],
+                "logs": logs,
+                "error": out_ch or "Failed to query RTT channels.",
+            }
+
+        up_channels, down_channels = _parse_rtt_channels(out_ch)
+        return {
+            "found": bool(up_channels),
+            "cb_address": cb_addr,
+            "ram_start": f"0x{ram_start:08X}",
+            "ram_size": f"0x{ram_size:X}",
+            "polling_interval_ms": poll_ms,
+            "up_channels": up_channels,
+            "down_channels": down_channels,
+            "logs": logs,
+        }
+
+    def start_rtt_server(self, port: int, channel: int) -> Tuple[bool, str]:
+        """Bind/rebind an OpenOCD RTT TCP server on `port` for `channel`."""
+        self._exec_checked(f"rtt server stop {int(port)}")
+        ok, out = self._exec_checked(f"rtt server start {int(port)} {int(channel)}")
+        return ok, out
+
+    def stop_rtt_server(self, port: int) -> Tuple[bool, str]:
+        """Stop an OpenOCD RTT TCP server on `port`."""
+        return self._exec_checked(f"rtt server stop {int(port)}")
+
     def configure_rtt(
         self,
         ram_start: int = 0x20000000,
@@ -324,6 +542,8 @@ class OpenOCDTCLClient(BaseDebuggerClient):
         """Configure and start OpenOCD RTT server with low-latency polling interval."""
         logs: List[str] = []
         poll_ms = max(1, int(polling_interval_ms))
+        self._exec_checked("rtt stop")
+        self._exec_checked(f"rtt server stop {int(rtt_port)}")
         cmds = [
             f'rtt setup 0x{ram_start:08X} 0x{ram_size:X} "SEGGER RTT"',
             f"rtt polling_interval {poll_ms}",

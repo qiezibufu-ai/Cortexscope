@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ctypes
 import json
 import math
 import os
+import sys
 import threading
 import time
 from collections import deque
@@ -87,6 +89,14 @@ class CortexScopeServer:
         self.active_stream: Optional[BaseStreamSource] = None
         self.stream_channels: List[str] = []
         self.stream_protocol: str = "justfloat"
+        self.stream_sample_rate_req: float = 0.0
+
+        self.active_console: Optional[RTTStreamSource] = None
+        self.console_channel: Optional[int] = None
+        self.console_port: int = 9091
+        self.rtt_scan_result: Optional[Dict[str, Any]] = None
+        self._rtt_running: bool = False
+        self._stream_rtt_port: Optional[int] = None
 
         # ELF hot-reload watch state + generation counter to prevent stale parse races
         self._elf_path: Optional[str] = None
@@ -154,6 +164,9 @@ class CortexScopeServer:
             "rate": self.sample_rate_hz,
         })
         await self._send_json(websocket, self._stream_status_payload())
+        await self._send_json(websocket, self._rtt_console_status_payload())
+        if self.rtt_scan_result is not None:
+            await self._send_json(websocket, {"type": "rtt_channels", **self.rtt_scan_result})
         await self._send_json(websocket, {
             "type": "openocd_status",
             "running": self.openocd.running,
@@ -203,10 +216,20 @@ class CortexScopeServer:
             "running": running,
             "source": self.active_stream.name if running and self.active_stream else "",
             "protocol": self.stream_protocol,
+            "sample_rate_hz": self.stream_sample_rate_req if running else 0,
             "channels": [
                 {"chId": f"ST{i + 1}", "name": name}
                 for i, name in enumerate(self.stream_channels)
             ] if running else [],
+        }
+
+    def _rtt_console_status_payload(self) -> Dict[str, Any]:
+        running = bool(self.active_console and self.active_console.running)
+        return {
+            "type": "rtt_console_status",
+            "running": running,
+            "channel": self.console_channel if running and self.console_channel is not None else 0,
+            "port": self.console_port,
         }
 
     async def _flusher_loop(self) -> None:
@@ -242,6 +265,9 @@ class CortexScopeServer:
                     while self._event_queue:
                         events.append(self._event_queue.popleft())
 
+            for ev in events:
+                await self.broadcast_json(ev)
+
             if watch_batch and watch_ch_count > 0:
                 self._watch_seq += 1
                 frame = encode_watch_batch(self._watch_seq, watch_ch_count, watch_batch)
@@ -254,9 +280,6 @@ class CortexScopeServer:
 
             if rtt_chunks:
                 await self.broadcast_json({"type": "rtt_text", "text": "".join(rtt_chunks)})
-
-            for ev in events:
-                await self.broadcast_json(ev)
 
             now = time.perf_counter()
             if self.active_stream and self.active_stream.running and (now - self._last_stats_emit) >= 0.5:
@@ -425,6 +448,18 @@ class CortexScopeServer:
             await loop.run_in_executor(None, self._stop_stream_sync)
             await self.broadcast_json(self._stream_status_payload())
 
+        elif cmd == "scan_rtt":
+            res = await loop.run_in_executor(None, self._scan_rtt_sync, data)
+            await self.broadcast_json({"type": "rtt_channels", **res})
+
+        elif cmd == "start_rtt_console":
+            res = await loop.run_in_executor(None, self._start_rtt_console_sync, data)
+            await self.broadcast_json(res)
+
+        elif cmd == "stop_rtt_console":
+            await loop.run_in_executor(None, self._stop_rtt_console_sync)
+            await self.broadcast_json(self._rtt_console_status_payload())
+
         elif cmd == "parse_elf":
             await self._handle_parse_elf(ws, data, loop)
 
@@ -552,6 +587,10 @@ class CortexScopeServer:
 
     def _disconnect_sync(self) -> None:
         self._stop_sampling()
+        self._stop_rtt_console_sync()
+        self.rtt_scan_result = None
+        self._rtt_running = False
+        self._stream_rtt_port = None
         with self._io_lock:
             if self.active_client is not None:
                 self.active_client.close()
@@ -585,45 +624,61 @@ class CortexScopeServer:
         self._sample_thread = None
 
     def _sampling_worker(self, stop_ev: threading.Event, rate_hz: int) -> None:
+        hi_res = False
+        if sys.platform.startswith("win"):
+            try:
+                ctypes.windll.winmm.timeBeginPeriod(1)
+                hi_res = True
+            except Exception:
+                hi_res = False
         period = 1.0 / max(1, rate_hz)
         next_tick = time.perf_counter()
         last_state_poll = 0.0
-        while not stop_ev.is_set():
-            with self._io_lock:
-                client = self.active_client
-                blocks = list(self.packed_blocks)
-                count = len(self.watched_vars)
-                gen = self._watch_gen
-                if client is None or not client.connected:
-                    break
-                if blocks and count > 0:
-                    row = client.read_memory_blocks(blocks, count)
-                    ts = time.perf_counter() - self._session_t0
-                    with self._queue_lock:
-                        self._watch_queue.append((gen, count, ts, row))
-                now = time.perf_counter()
-                if (now - last_state_poll) >= 1.0:
-                    last_state_poll = now
-                    new_state = client.get_target_state()
-                    if new_state and new_state != self.target_state:
-                        self.target_state = new_state
+        try:
+            while not stop_ev.is_set():
+                with self._io_lock:
+                    client = self.active_client
+                    blocks = list(self.packed_blocks)
+                    count = len(self.watched_vars)
+                    gen = self._watch_gen
+                    if client is None or not client.connected:
+                        break
+                    if blocks and count > 0:
+                        row = client.read_memory_blocks(blocks, count)
+                        ts = time.perf_counter() - self._session_t0
+                        with self._queue_lock:
+                            self._watch_queue.append((gen, count, ts, row))
+                    now = time.perf_counter()
+                    if (now - last_state_poll) >= 1.0:
+                        last_state_poll = now
+                        new_state = client.get_target_state()
+                        if new_state and new_state != self.target_state:
+                            self.target_state = new_state
+                            with self._queue_lock:
+                                self._event_queue.append(self._connection_status_payload())
+                    if not client.connected:
                         with self._queue_lock:
                             self._event_queue.append(self._connection_status_payload())
-                if not client.connected:
-                    with self._queue_lock:
-                        self._event_queue.append(self._connection_status_payload())
-                        self._event_queue.append({"type": "sampling_status", "running": False})
-                    break
+                            self._event_queue.append({"type": "sampling_status", "running": False})
+                        break
 
-            next_tick += period
-            delay = next_tick - time.perf_counter()
-            if delay > 0:
-                stop_ev.wait(delay)
-            else:
-                next_tick = time.perf_counter()
-
-        if self._sample_stop_event is stop_ev:
-            self.is_sampling = False
+                next_tick += period
+                delay = next_tick - time.perf_counter()
+                if delay > 0:
+                    if delay > 0.002:
+                        stop_ev.wait(delay - 0.0015)
+                    while not stop_ev.is_set() and time.perf_counter() < next_tick:
+                        time.sleep(0)
+                else:
+                    next_tick = time.perf_counter()
+        finally:
+            if hi_res:
+                try:
+                    ctypes.windll.winmm.timeEndPeriod(1)
+                except Exception:
+                    pass
+            if self._sample_stop_event is stop_ev:
+                self.is_sampling = False
 
     def _write_var_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
         req_id = data.get("reqId")
@@ -752,17 +807,163 @@ class CortexScopeServer:
                 return {}, "未读取到内核寄存器（请确认目标已连接且处于暂停状态）。"
             return regs, ""
 
+    def _has_active_rtt_consumer(self) -> bool:
+        return bool(
+            (self.active_console is not None and self.active_console.running)
+            or (isinstance(self.active_stream, RTTStreamSource) and self.active_stream.running)
+        )
+
+    def _lookup_rtt_buf_size(self, channel: int, fallback: int = 2048) -> int:
+        if not self.rtt_scan_result:
+            return fallback
+        for ch in self.rtt_scan_result.get("up_channels", []):
+            if int(ch.get("index", -1)) == channel and int(ch.get("size", 0)) > 0:
+                return int(ch["size"])
+        return fallback
+
+    def _resolve_rtt_range(self, cfg: Dict[str, Any]) -> Tuple[int, int]:
+        if self.rtt_scan_result and self.rtt_scan_result.get("cb_address"):
+            return int(str(self.rtt_scan_result["cb_address"]), 0), 96
+        return (
+            int(str(cfg.get("ram_start", "0x20000000")), 0),
+            int(str(cfg.get("ram_size", "0x20000")), 0),
+        )
+
+    def _scan_rtt_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        ram_start = int(str(data.get("ram_start", "0x20000000")), 0)
+        ram_size = int(str(data.get("ram_size", "0x20000")), 0)
+        poll_ms = max(0, int(data.get("polling_interval_ms", 0)))
+        with self._io_lock:
+            client = self.active_client
+            if not isinstance(client, OpenOCDTCLClient) or not client.connected:
+                return {
+                    "found": False,
+                    "cb_address": "",
+                    "ram_start": f"0x{ram_start:08X}",
+                    "ram_size": f"0x{ram_size:X}",
+                    "polling_interval_ms": poll_ms,
+                    "up_channels": [],
+                    "down_channels": [],
+                    "error": "请先连接 OpenOCD TCL 调试器。",
+                }
+            keep_running = self._has_active_rtt_consumer()
+            res = client.scan_rtt(
+                ram_start=ram_start,
+                ram_size=ram_size,
+                polling_interval_ms=poll_ms,
+                keep_running=keep_running,
+            )
+            self._rtt_running = bool(keep_running and res.get("found"))
+            for line in res.get("logs", []):
+                self._on_openocd_log("info" if res.get("found") else "warn", f"[RTT Scan] {line}")
+            self.rtt_scan_result = {k: v for k, v in res.items() if k != "logs"}
+            return self.rtt_scan_result
+
+    def _start_rtt_console_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        self._stop_rtt_console_sync()
+        host = str(data.get("host", "127.0.0.1"))
+        port = int(data.get("port", 9091))
+        channel = int(data.get("channel", 0))
+        poll_req = max(0, int(data.get("polling_interval_ms", 0)))
+        self.console_port = port
+        self.console_channel = channel
+
+        with self._io_lock:
+            client = self.active_client
+            if not isinstance(client, OpenOCDTCLClient) or not client.connected:
+                return {**self._rtt_console_status_payload(), "error": "请先连接 OpenOCD TCL 调试器。"}
+            if not self.rtt_scan_result or not self.rtt_scan_result.get("found"):
+                ram_start = int(str(data.get("ram_start", "0x20000000")), 0)
+                ram_size = int(str(data.get("ram_size", "0x20000")), 0)
+                scan = client.scan_rtt(ram_start=ram_start, ram_size=ram_size, polling_interval_ms=poll_req, keep_running=False)
+                self._rtt_running = False
+                self.rtt_scan_result = {k: v for k, v in scan.items() if k != "logs"}
+                with self._queue_lock:
+                    self._event_queue.append({"type": "rtt_channels", **self.rtt_scan_result})
+                if not scan.get("found"):
+                    return {**self._rtt_console_status_payload(), "error": scan.get("error", "未检测到 RTT 控制块。")}
+            ram_start, ram_size = self._resolve_rtt_range(data)
+            buf_size = self._lookup_rtt_buf_size(channel, 512)
+            ok_run, chosen_ms, run_logs = client.ensure_rtt_running(
+                ram_start=ram_start,
+                ram_size=ram_size,
+                polling_interval_ms=poll_req,
+                buffer_size=buf_size,
+                already_running=self._rtt_running,
+            )
+            for line in run_logs:
+                self._on_openocd_log("info" if ok_run else "error", f"[RTT] {line}")
+            if not ok_run:
+                return {**self._rtt_console_status_payload(), "error": "启动 RTT 轮询失败"}
+            self._rtt_running = True
+            self._on_openocd_log("info", f"[RTT] polling_interval={chosen_ms}ms (console ch={channel})")
+            ok, out = client.start_rtt_server(port=port, channel=channel)
+            if not ok:
+                if not self._has_active_rtt_consumer():
+                    client.stop_rtt()
+                    self._rtt_running = False
+                return {**self._rtt_console_status_payload(), "error": out or f"启动 RTT Console 端口 {port} 失败"}
+
+        src = RTTStreamSource(
+            host=host,
+            port=port,
+            protocol="raw_text",
+            channel_count=1,
+            sample_rate_hz=0,
+            t0=self._session_t0,
+        )
+
+        def on_text(txt: str) -> None:
+            with self._queue_lock:
+                self._rtt_text_queue.append(txt)
+
+        def on_stop(reason: str) -> None:
+            if self.active_console is src:
+                with self._queue_lock:
+                    self._event_queue.append({
+                        "type": "rtt_console_status",
+                        "running": False,
+                        "channel": channel,
+                        "port": port,
+                        "error": reason,
+                    })
+
+        if not src.start(on_sample=lambda _t, _v: None, on_text=on_text, on_stop=on_stop):
+            with self._io_lock:
+                if isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
+                    self.active_client.stop_rtt_server(port)
+                    if not self._has_active_rtt_consumer():
+                        self.active_client.stop_rtt()
+                        self._rtt_running = False
+            return {**self._rtt_console_status_payload(), "error": src.last_error or "RTT Console TCP 连接失败"}
+        self.active_console = src
+        return self._rtt_console_status_payload()
+
+    def _stop_rtt_console_sync(self) -> None:
+        src = self.active_console
+        self.active_console = None
+        port = self.console_port
+        if src is not None:
+            src.stop()
+        with self._io_lock:
+            if isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
+                self.active_client.stop_rtt_server(port)
+                if not self._has_active_rtt_consumer():
+                    self.active_client.stop_rtt()
+                    self._rtt_running = False
+
     def _start_stream_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
         self._stop_stream_sync()
         source_type = str(data.get("source", "rtt_tcp"))
         protocol = str(data.get("protocol", "justfloat"))
-        channels = list(data.get("channels") or [])
-        if not channels:
-            channels = list(DEFAULT_STREAM_CHANNELS)
+        raw_channels = data.get("channels")
+        channels = [str(c).strip() for c in raw_channels if str(c).strip()] if isinstance(raw_channels, list) else []
+        auto_channels = len(channels) == 0 and protocol != "raw_text"
         sample_rate_hz = float(data.get("sample_rate_hz", 0) or 0)
 
         self.stream_protocol = protocol
         self.stream_channels = channels
+        self.stream_sample_rate_req = sample_rate_hz
         self._stream_dropped_queue = 0
         self._last_stats_emit = 0.0
         with self._queue_lock:
@@ -773,7 +974,76 @@ class CortexScopeServer:
             host = str(data.get("host", "127.0.0.1"))
             port = int(data.get("port", 9090))
             rtt_cfg = data.get("rtt_auto_config")
-            if rtt_cfg and isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
+            rtt_scan_cfg = data.get("rtt_scan_config")
+            rtt_ch_arg = data.get("rtt_channel")
+            if (rtt_scan_cfg or rtt_ch_arg is not None) and isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
+                cfg = rtt_scan_cfg or {}
+                poll_req = max(0, int(cfg.get("polling_interval_ms", 0)))
+                ch_num = int(rtt_ch_arg if rtt_ch_arg is not None else cfg.get("channel", 1))
+                with self._io_lock:
+                    if not self.rtt_scan_result or not self.rtt_scan_result.get("found"):
+                        scan = self.active_client.scan_rtt(
+                            ram_start=int(str(cfg.get("ram_start", "0x20000000")), 0),
+                            ram_size=int(str(cfg.get("ram_size", "0x20000")), 0),
+                            polling_interval_ms=poll_req,
+                            keep_running=False,
+                        )
+                        self._rtt_running = False
+                        for line in scan.get("logs", []):
+                            self._on_openocd_log("info" if scan.get("found") else "warn", f"[RTT Scan] {line}")
+                        self.rtt_scan_result = {k: v for k, v in scan.items() if k != "logs"}
+                        with self._queue_lock:
+                            self._event_queue.append({"type": "rtt_channels", **self.rtt_scan_result})
+                        if not scan.get("found"):
+                            return {
+                                "type": "stream_status",
+                                "running": False,
+                                "source": "",
+                                "protocol": protocol,
+                                "sample_rate_hz": 0,
+                                "channels": [],
+                                "error": scan.get("error", "未检测到 RTT 控制块。"),
+                            }
+                    ram_start, ram_size = self._resolve_rtt_range(cfg)
+                    buf_size = self._lookup_rtt_buf_size(ch_num, 2048)
+                    ok_run, chosen_ms, run_logs = self.active_client.ensure_rtt_running(
+                        ram_start=ram_start,
+                        ram_size=ram_size,
+                        polling_interval_ms=poll_req,
+                        buffer_size=buf_size,
+                        already_running=self._rtt_running,
+                    )
+                    for line in run_logs:
+                        self._on_openocd_log("info" if ok_run else "error", f"[RTT] {line}")
+                    if not ok_run:
+                        return {
+                            "type": "stream_status",
+                            "running": False,
+                            "source": "",
+                            "protocol": protocol,
+                            "sample_rate_hz": 0,
+                            "channels": [],
+                            "error": "启动 RTT 轮询失败",
+                        }
+                    self._rtt_running = True
+                    self._on_openocd_log("info", f"[RTT] polling_interval={chosen_ms}ms (stream ch={ch_num}, buf={buf_size}B)")
+                    ok_srv, out_srv = self.active_client.start_rtt_server(port=port, channel=ch_num)
+                    self._on_openocd_log("info" if ok_srv else "error", f"[RTT Server] port={port} ch={ch_num} {out_srv}".strip())
+                    if not ok_srv:
+                        if not self._has_active_rtt_consumer():
+                            self.active_client.stop_rtt()
+                            self._rtt_running = False
+                        return {
+                            "type": "stream_status",
+                            "running": False,
+                            "source": "",
+                            "protocol": protocol,
+                            "sample_rate_hz": 0,
+                            "channels": [],
+                            "error": out_srv or f"启动 RTT 数据流端口 {port} 失败",
+                        }
+                    self._stream_rtt_port = port
+            elif rtt_cfg and isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
                 with self._io_lock:
                     rtt_ok, logs = self.active_client.configure_rtt(
                         ram_start=int(str(rtt_cfg.get("ram_start", "0x20000000")), 0),
@@ -784,13 +1054,16 @@ class CortexScopeServer:
                     )
                     for line in logs:
                         self._on_openocd_log("info" if rtt_ok else "error", f"[RTT Setup] {line}")
-                    if not rtt_ok:
+                    if rtt_ok:
+                        self._rtt_running = True
+                        self._stream_rtt_port = port
+                    else:
                         self._on_openocd_log("warn", "RTT auto-setup reported an error; still attempting TCP connect.")
             src = RTTStreamSource(
                 host=host,
                 port=port,
                 protocol=protocol,
-                channel_count=len(channels),
+                channel_count=0 if auto_channels else len(channels),
                 sample_rate_hz=sample_rate_hz,
                 t0=self._session_t0,
             )
@@ -799,7 +1072,7 @@ class CortexScopeServer:
                 port=str(data.get("serial_port", "")),
                 baudrate=int(data.get("baudrate", 921600)),
                 protocol=protocol,
-                channel_count=len(channels),
+                channel_count=0 if auto_channels else len(channels),
                 sample_rate_hz=sample_rate_hz,
                 t0=self._session_t0,
             )
@@ -809,6 +1082,7 @@ class CortexScopeServer:
                 "running": False,
                 "source": "",
                 "protocol": protocol,
+                "sample_rate_hz": 0,
                 "channels": [],
                 "error": f"Unknown stream source: {source_type}",
             }
@@ -830,6 +1104,12 @@ class CortexScopeServer:
             with self._queue_lock:
                 self._rtt_text_queue.append(txt)
 
+        def on_channels_detected(n: int) -> None:
+            if self.active_stream is src:
+                self.stream_channels = [f"ch{i + 1}" for i in range(n)]
+                with self._queue_lock:
+                    self._event_queue.append(self._stream_status_payload())
+
         def on_stop(reason: str) -> None:
             if self.active_stream is src:
                 with self._queue_lock:
@@ -838,6 +1118,7 @@ class CortexScopeServer:
                         "running": False,
                         "source": "",
                         "protocol": self.stream_protocol,
+                        "sample_rate_hz": 0,
                         "channels": [],
                         "error": reason,
                     })
@@ -852,6 +1133,7 @@ class CortexScopeServer:
             on_batch=on_batch,
             on_stop=on_stop,
             on_diag=on_diag,
+            on_channels_detected=on_channels_detected if auto_channels else None,
         )
         if not ok:
             return {
@@ -859,6 +1141,7 @@ class CortexScopeServer:
                 "running": False,
                 "source": "",
                 "protocol": protocol,
+                "sample_rate_hz": 0,
                 "channels": [],
                 "error": src.last_error or "Failed to start stream.",
             }
@@ -866,11 +1149,23 @@ class CortexScopeServer:
         return self._stream_status_payload()
 
     def _stop_stream_sync(self) -> None:
-        if self.active_stream is not None:
-            self.active_stream.stop()
-            self.active_stream = None
+        src = self.active_stream
+        self.active_stream = None
+        port = self._stream_rtt_port
+        self._stream_rtt_port = None
+        if src is not None:
+            src.stop()
+        self.stream_sample_rate_req = 0.0
+        if port is not None:
+            with self._io_lock:
+                if isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
+                    self.active_client.stop_rtt_server(port)
+                    if not self._has_active_rtt_consumer():
+                        self.active_client.stop_rtt()
+                        self._rtt_running = False
 
     def shutdown(self) -> None:
         self._stop_stream_sync()
+        self._stop_rtt_console_sync()
         self._disconnect_sync()
         self.openocd.stop()

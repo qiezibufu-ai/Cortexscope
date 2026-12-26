@@ -51,23 +51,30 @@ export interface SVDPeripheral{
  registers:SVDRegister[]
 }
 export interface ChannelInfo{chId:string;name:string;uid?:string}
-export interface StreamChannel extends ChannelInfo{buf:RingBuffer;color:string}
-export type AckStatus='pending'|'verified'|'unverified'|'mismatch'|'failed'
-export interface WatchVar extends StreamChannel{
- uid:string
- spec:Spec
+export interface StreamChannel extends ChannelInfo{
+ buf:RingBuffer
+ color:string
+ formula:string
+ unit:string
  calc:CompiledExpr
- rawBits?:bigint
  value?:number
  lastCalc?:number
  prevSampleT?:number
  min:number
  max:number
+}
+export type AckStatus='pending'|'verified'|'unverified'|'mismatch'|'failed'
+export interface WatchVar extends StreamChannel{
+ uid:string
+ spec:Spec
+ rawBits?:bigint
  ack?:string
  ackStatus?:AckStatus
  failed?:boolean
 }
 export interface RttControlBlock{address:string;address_num:number;size:number}
+export interface RttChannelInfo{index:number;name:string;size:number;flags:number;role:'console'|'stream';suggested_labels:string[]}
+export interface RttScanInfo{found:boolean;cb_address?:string;ram_start?:string;ram_size?:string;polling_interval_ms?:number;up_channels:RttChannelInfo[];down_channels:{index:number;name:string;size:number;flags:number}[]}
 export interface StreamStats{dropped_queue:number;dropped_seq:number;mismatch_count:number;detected_channels:number;ws_gaps:number}
 export type Config=Record<string,string>
 export interface Layout{kind:string;x:number;y:number;w:number;h:number;fold:boolean;max:boolean;cfg:Config}
@@ -77,15 +84,19 @@ export interface PluginManifest{kind:string;title:string;description:string;crea
 export interface Env{stm32_targets:string[];svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;jlink_dll:string|null}
 export type Driver='openocd_tcl'|'openocd_telnet'|'gdb_rsp'|'jlink'
 export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text'
-export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'openocd_stop'|'read_registers'|'list_workspaces'}|
+export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'openocd_stop'|'read_registers'|'list_workspaces'|'stop_rtt_console'}|
 {cmd:'set_watch';vars:Spec[]}|{cmd:'start_sampling';rate:number}|({cmd:'write_var';value:number;reqId?:number}&Spec)|
 {cmd:'connect_debugger';driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string}|
-{cmd:'openocd_launch';interface:string;target:string;speed_khz:number;enable_rtt:boolean;rtt_ram_start:string;rtt_ram_size:string;rtt_port?:number;tcl_port?:number;telnet_port?:number;gdb_port?:number;rtt_channel?:number;rtt_polling_interval_ms?:number}|
-{cmd:'start_stream';source:'rtt_tcp'|'serial';channels:string[];protocol:Protocol;host?:string;port?:number;serial_port?:string;baudrate?:number;sample_rate_hz?:number;rtt_auto_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number}}|
+{cmd:'openocd_launch';interface:string;target:string;speed_khz:number;enable_rtt?:boolean;rtt_ram_start?:string;rtt_ram_size?:string;rtt_port?:number;tcl_port?:number;telnet_port?:number;gdb_port?:number;rtt_channel?:number;rtt_polling_interval_ms?:number}|
+{cmd:'scan_rtt';ram_start:string;ram_size:string;polling_interval_ms:number}|
+{cmd:'start_rtt_console';host?:string;port:number;channel:number;ram_start?:string;ram_size?:string;polling_interval_ms?:number}|
+{cmd:'start_stream';source:'rtt_tcp'|'serial';channels:string[];protocol:Protocol;host?:string;port?:number;serial_port?:string;baudrate?:number;sample_rate_hz?:number;rtt_channel?:number;rtt_scan_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number};rtt_auto_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number}}|
 {cmd:'parse_elf';path?:string;b64data?:string;filename?:string}|{cmd:'parse_svd';path:string}|{cmd:'save_workspace';name:string;payload:WorkspaceState}|{cmd:'load_workspace';name:string}
 export type ServerEvent=({error?:string})&(
 {type:'connection_status';driver:string;connected:boolean;mode:string;target_state?:string;capabilities:{live_write:boolean;rtt:boolean;registers:boolean}}|
-{type:'stream_status';source:string;protocol:Protocol;running:boolean;channels:ChannelInfo[]}|
+{type:'stream_status';source:string;protocol:Protocol;running:boolean;sample_rate_hz?:number;channels:ChannelInfo[]}|
+({type:'rtt_channels'}&RttScanInfo)|
+{type:'rtt_console_status';running:boolean;channel:number;port:number}|
 {type:'stream_stats';dropped_queue:number;dropped_seq:number;mismatch_count:number;detected_channels:number}|
 {type:'stream_diag';protocol:string;expected_channels:number;detected_channels:number;mismatch_count:number;dropped_seq:number;message:string}|
 {type:'openocd_status';running:boolean;pid?:number;exit_code?:number;command?:string[]}|{type:'sampling_status';running:boolean;rate?:number}|

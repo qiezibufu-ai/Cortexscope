@@ -15,6 +15,7 @@ from backend.drivers import (
     RTTStreamSource,
 )
 from backend.drivers.gdb_rsp import decode_rle
+from backend.drivers.openocd_tcl import _parse_rtt_channels, compute_auto_rtt_poll_ms
 from backend.drivers.rtt_stream import CUSTOM_SYNC, JUSTFLOAT_TAIL, FrameStreamDecoder
 from backend.memory_packer import MemoryBlock, BlockVariable
 
@@ -313,6 +314,62 @@ class TestDrivers(unittest.TestCase):
         self.assertGreaterEqual(t_base, 0.0)
         for i in range(5):
             self.assertAlmostEqual(received[i][0] - t_base, i * 0.0001, places=7)
+
+    def test_parse_rtt_channels_roles_and_labels(self):
+        sample = (
+            "Channels: up=2, down=1\n"
+            "Up-channels:\n"
+            "0: Terminal 512 0\n"
+            "1: P,R37Vlt,sin50,saw20 2048 0\n"
+            "Down-channels:\n"
+            "0: Terminal 32 0\n"
+        )
+        up, down = _parse_rtt_channels(sample)
+        self.assertEqual(len(up), 2)
+        self.assertEqual(len(down), 1)
+        self.assertEqual(up[0]["role"], "console")
+        self.assertEqual(up[0]["size"], 512)
+        self.assertEqual(up[1]["role"], "stream")
+        self.assertEqual(up[1]["suggested_labels"], ["P", "R37Vlt", "sin50", "saw20"])
+        self.assertEqual(down[0]["size"], 32)
+
+    def test_auto_detect_channels_justfloat_seq_firewater(self):
+        detected_jf = []
+        frames_jf = []
+        dec_jf = FrameStreamDecoder("justfloat", 0, on_channels_detected=detected_jf.append)
+        f = struct.pack("<4f", 1.0, 2.0, 3.0, 4.0) + JUSTFLOAT_TAIL
+        dec_jf.feed(b"\x01\x02" + f + f + f, frames_jf.append)
+        self.assertEqual(detected_jf, [4])
+        self.assertEqual(len(frames_jf), 1)
+        self.assertAlmostEqual(frames_jf[0][2], 3.0, places=5)
+
+        detected_seq = []
+        frames_seq = []
+        dec_seq = FrameStreamDecoder("cortex_seq", 0, on_channels_detected=detected_seq.append)
+        dec_seq.feed(CUSTOM_SYNC + struct.pack("<BI3f", 3, 7, 1.5, 2.5, 3.5), frames_seq.append)
+        self.assertEqual(detected_seq, [3])
+        self.assertEqual(len(frames_seq), 1)
+        self.assertAlmostEqual(frames_seq[0][1], 2.5, places=5)
+
+        detected_fw = []
+        frames_fw = []
+        dec_fw = FrameStreamDecoder("firewater", 0, on_channels_detected=detected_fw.append)
+        dec_fw.feed(b"d:1.0, 2.0, 3.0\n", frames_fw.append)
+        self.assertEqual(detected_fw, [3])
+        self.assertEqual(len(frames_fw), 1)
+
+    def test_compute_auto_rtt_poll_ms(self):
+        # USB High-Speed probes (J-Link / DAP-Link-HS: <0.25ms) keep low 2ms polling
+        self.assertEqual(compute_auto_rtt_poll_ms(0.15, 2048), 2)
+        self.assertEqual(compute_auto_rtt_poll_ms(0.24, 4096), 2)
+        # USB Full-Speed Bulk probes (WCH DAP v2 / ST-Link V2: 0.25-1.2ms) balance concurrency
+        self.assertEqual(compute_auto_rtt_poll_ms(0.67, 4096), 30)
+        self.assertEqual(compute_auto_rtt_poll_ms(0.67, 2048), 25)
+        self.assertEqual(compute_auto_rtt_poll_ms(0.67, 512), 20)
+        # Slow HID v1 probes (>=1.2ms) back off based on buffer size
+        self.assertEqual(compute_auto_rtt_poll_ms(2.0, 2048), 45)
+        self.assertEqual(compute_auto_rtt_poll_ms(2.0, 4096), 50)
+        self.assertEqual(compute_auto_rtt_poll_ms(2.0, 512), 25)
 
 
 if __name__ == "__main__":

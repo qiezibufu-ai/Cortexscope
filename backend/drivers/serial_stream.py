@@ -52,6 +52,7 @@ class SerialStreamSource(BaseStreamSource):
         on_batch: Optional[Callable[[List[Tuple[float, List[float]]]], None]] = None,
         on_stop: Optional[Callable[[str], None]] = None,
         on_diag: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_channels_detected: Optional[Callable[[int], None]] = None,
     ) -> bool:
         self.stop()
         try:
@@ -69,7 +70,7 @@ class SerialStreamSource(BaseStreamSource):
         self.last_error = ""
         self._thread = threading.Thread(
             target=self._reader_loop,
-            args=(on_sample, on_text, on_batch, on_stop, on_diag),
+            args=(on_sample, on_text, on_batch, on_stop, on_diag, on_channels_detected),
             daemon=True,
             name=f"CortexScope-Serial-{self.port}",
         )
@@ -83,8 +84,14 @@ class SerialStreamSource(BaseStreamSource):
         on_batch: Optional[Callable[[List[Tuple[float, List[float]]]], None]],
         on_stop: Optional[Callable[[str], None]],
         on_diag: Optional[Callable[[Dict[str, Any]], None]],
+        on_channels_detected: Optional[Callable[[int], None]],
     ) -> None:
-        decoder = FrameStreamDecoder(self.protocol, self.channel_count, on_diag=on_diag)
+        decoder = FrameStreamDecoder(
+            self.protocol,
+            self.channel_count,
+            on_diag=on_diag,
+            on_channels_detected=on_channels_detected,
+        )
         self.decoder = decoder
         t0 = self.t0 if self.t0 is not None else time.perf_counter()
         stamper = _ChunkTimestamper(self.sample_rate_hz, t0)

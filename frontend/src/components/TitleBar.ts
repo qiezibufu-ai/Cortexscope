@@ -8,7 +8,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${icon('Cpu',15)}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v2.3</small>
+   <small>v2.4</small>
   </div>
   <button id="conn" class="tb-chip" title="连接与流"></button>
   <i></i>
@@ -33,6 +33,22 @@ export function titleBar(){
  const rateActual=q('#rateActual',h)
  const play=q('[data-id=play]',h)
 
+ function updateStreamChip(){
+  const stream=q('#stream',h)
+  if(s.stream){
+   const tag=s.stream.startsWith('OpenOCD RTT')?'RTT':'Serial'
+   const chTxt=s.streams.length?`${s.streams.length}ch`:'检测中…'
+   const rateTxt=s.streamReqFs>0?`${Math.round(s.streamReqFs)}/${s.actualStreamHz} Hz`:`${s.actualStreamHz} Hz`
+   stream.textContent=`${tag} · ${chTxt} · ${rateTxt}`
+   const lagging=s.streamReqFs>0&&s.actualStreamHz>0&&s.actualStreamHz<s.streamReqFs*0.85
+   stream.classList.toggle('amber',lagging)
+   stream.classList.toggle('live',!lagging)
+  }else{
+   stream.textContent='Stream'
+   stream.classList.remove('live','amber')
+  }
+ }
+
  function updateRate(){
   if(s.sampling){
    rateActual.textContent=`/${s.actualWatchHz} Hz`
@@ -45,18 +61,16 @@ export function titleBar(){
    rateActual.classList.remove('amber','live')
    rateActual.classList.add('muted')
   }
+  updateStreamChip()
  }
 
  function status(){
   rate.value=String(s.rate)
   const conn=q('#conn')
-  const stream=q('#stream')
   conn.textContent=s.driver?(s.targetState?`${s.driver} · ${s.targetState}`:s.driver):(s.online?'未连接':'离线')
   conn.title=s.driver?s.mode:'连接与流'
   conn.classList.toggle('live',!!s.driver)
   conn.classList.toggle('halted',s.targetState==='halted')
-  stream.textContent=s.stream?'Stream · '+s.streams.length:'Stream'
-  stream.classList.toggle('live',!!s.stream)
   play.innerHTML=icon(s.sampling?'Square':'Play',13)
   play.title=s.sampling?'停止采样':'开始采样'
   play.classList.toggle('running',s.sampling)
