@@ -16,6 +16,7 @@ import websockets
 from backend.drivers.rtt_stream import JUSTFLOAT_TAIL
 from backend.memory_packer import MemoryPacker
 from backend.protocol import (
+    FRAME_TYPE_SERIAL_STREAM,
     FRAME_TYPE_STREAM,
     FRAME_TYPE_WATCH,
     decode_frame,
@@ -83,6 +84,17 @@ class TestProtocolAndServer(unittest.TestCase):
         self.assertEqual(sd["frame_type"], FRAME_TYPE_STREAM)
         self.assertEqual(sd["sample_count"], 2)
         self.assertAlmostEqual(sd["samples"][1][1][0], 0.8, places=5)
+
+        serial_bytes = encode_stream_batch(
+            seq_id=12,
+            channel_count=2,
+            samples=[(0.01, [1.5, -2.5])],
+            frame_type=FRAME_TYPE_SERIAL_STREAM,
+        )
+        srd = decode_frame(serial_bytes)
+        self.assertEqual(srd["frame_type"], FRAME_TYPE_SERIAL_STREAM)
+        self.assertEqual(srd["seq_id"], 12)
+        self.assertAlmostEqual(srd["samples"][0][1][1], -2.5, places=5)
 
     def test_end_to_end_ws_openocd_tcl_rtt_and_live_write(self):
         mem = bytearray(struct.pack("<ff", 1.25, 2.50))
@@ -499,6 +511,138 @@ class TestProtocolAndServer(unittest.TestCase):
 
             asyncio.run(run())
 
+    def test_independent_serial_and_raw_data_monitor(self):
+        import base64
+        from unittest.mock import patch
+        from backend.drivers.serial_stream import SerialStreamSource
+
+        rtt_rx = []
+
+        def rtt_server(conn: socket.socket):
+            try:
+                conn.sendall(struct.pack("<2f", 1.25, -2.5) + JUSTFLOAT_TAIL)
+                conn.settimeout(0.8)
+                try:
+                    data = conn.recv(128)
+                    if data:
+                        rtt_rx.append(data)
+                except OSError:
+                    pass
+                time.sleep(0.25)
+            except OSError:
+                pass
+
+        rtt_port, rtt_thread = _start_tcp_server(rtt_server)
+        ser_tx = []
+
+        def fake_serial_start(self, on_sample, on_text=None, on_batch=None, on_stop=None, on_diag=None, on_channels_detected=None, on_raw=None):
+            self.running = True
+            self._fake_write = lambda b: ser_tx.append(b) or len(b)
+            if on_raw is not None:
+                on_raw(b"1.0,2.5\n")
+            if on_channels_detected is not None:
+                on_channels_detected(2)
+            if on_batch is not None:
+                on_batch([(0.05, [1.0, 2.5])])
+            if on_text is not None:
+                on_text("hello com\n")
+            return True
+
+        def fake_serial_write(self, data: bytes) -> int:
+            ser_tx.append(data)
+            return len(data)
+
+        def fake_serial_stop(self):
+            self.running = False
+
+        async def run():
+            port = _free_port()
+            server = CortexScopeServer(flush_interval_s=0.015)
+            with patch.object(SerialStreamSource, "start", fake_serial_start), \
+                 patch.object(SerialStreamSource, "write_bytes", fake_serial_write), \
+                 patch.object(SerialStreamSource, "stop", fake_serial_stop):
+                async with websockets.serve(server.ws_handler, "127.0.0.1", port):
+                    async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                        await ws.send(json.dumps({
+                            "cmd": "start_stream",
+                            "source": "rtt_tcp",
+                            "host": "127.0.0.1",
+                            "port": rtt_port,
+                            "protocol": "justfloat",
+                            "channels": ["ia", "ib"],
+                        }))
+                        await ws.send(json.dumps({
+                            "cmd": "start_serial",
+                            "serial_port": "COM99",
+                            "baudrate": 115200,
+                            "protocol": "firewater",
+                            "channels": [],
+                        }))
+                        await ws.send(json.dumps({
+                            "cmd": "send_raw",
+                            "target": "serial",
+                            "data": "AT+INFO",
+                            "is_hex": False,
+                            "append_crlf": True,
+                        }))
+                        await ws.send(json.dumps({
+                            "cmd": "send_raw",
+                            "target": "serial",
+                            "data": "AA 55",
+                            "is_hex": True,
+                        }))
+                        await ws.send(json.dumps({
+                            "cmd": "send_raw",
+                            "target": "serial",
+                            "data": "ZZ",
+                            "is_hex": True,
+                        }))
+
+                        got_serial_frame = False
+                        got_raw_rtt = False
+                        got_raw_ser_rx = False
+                        got_raw_ser_tx = False
+                        got_bad_hex_err = False
+                        deadline = asyncio.get_running_loop().time() + 2.5
+                        while asyncio.get_running_loop().time() < deadline and not (
+                            got_serial_frame and got_raw_rtt and got_raw_ser_rx and got_raw_ser_tx and got_bad_hex_err
+                        ):
+                            msg = await asyncio.wait_for(ws.recv(), timeout=1.5)
+                            if isinstance(msg, bytes):
+                                f = decode_frame(msg)
+                                if f["frame_type"] == FRAME_TYPE_SERIAL_STREAM and f["sample_count"] > 0:
+                                    got_serial_frame = True
+                            else:
+                                obj = json.loads(msg)
+                                if obj.get("type") == "raw_data":
+                                    for ch in obj.get("chunks", []):
+                                        if ch["source"] == "rtt_stream" and ch["dir"] == "rx":
+                                            got_raw_rtt = True
+                                        if ch["source"] == "serial" and ch["dir"] == "rx":
+                                            self.assertEqual(base64.b64decode(ch["b64"]), b"1.0,2.5\n")
+                                            got_raw_ser_rx = True
+                                        if ch["source"] == "serial" and ch["dir"] == "tx":
+                                            got_raw_ser_tx = True
+                                elif obj.get("type") == "error" and obj.get("scope") == "raw":
+                                    got_bad_hex_err = True
+
+                        self.assertTrue(got_serial_frame, "Expected binary 0x03 serial stream frame")
+                        self.assertTrue(got_raw_rtt, "Expected raw_data RX from RTT stream")
+                        self.assertTrue(got_raw_ser_rx, "Expected raw_data RX from Serial")
+                        self.assertTrue(got_raw_ser_tx, "Expected raw_data TX echo from Serial")
+                        self.assertTrue(got_bad_hex_err, "Expected invalid HEX error")
+                        self.assertEqual(ser_tx, [b"AT+INFO\r\n", b"\xaa\x55"])
+
+                        # Stopping RTT stream and disconnecting debugger must NOT stop independent Serial
+                        server._stop_stream_sync()
+                        server._disconnect_sync(stop_rtt_stream=True)
+                        self.assertIsNotNone(server.active_serial)
+                        self.assertTrue(server.active_serial.running)
+            server.shutdown()
+
+        asyncio.run(run())
+        rtt_thread.join(timeout=2)
+
     def test_workspace_crud_import_export(self):
         import tempfile
         from pathlib import Path
@@ -765,7 +909,7 @@ class TestProtocolAndServer(unittest.TestCase):
             })
 
         # 3. Auto-channel race: callback firing synchronously inside src.start() must still update stream_channels
-        def instant_start(self, on_sample, on_text=None, on_batch=None, on_stop=None, on_diag=None, on_channels_detected=None):
+        def instant_start(self, on_sample, on_text=None, on_batch=None, on_stop=None, on_diag=None, on_channels_detected=None, on_raw=None):
             self.running = True
             if on_channels_detected is not None:
                 on_channels_detected(3)

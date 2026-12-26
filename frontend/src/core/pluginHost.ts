@@ -14,6 +14,7 @@ import {
  type ResizeDir,
  type Seam,
 } from './windowSnap'
+import {monitor} from '../plugins/rawMonitor'
 import {scope} from '../plugins/oscilloscope'
 import {vector} from '../plugins/focVector'
 import {xy} from '../plugins/xyPhasePlot'
@@ -22,6 +23,7 @@ import {tuner} from '../plugins/liveTuner'
 import {gauge} from '../plugins/gaugeMeter'
 
 export const registry:PluginManifest[]=[
+ {...monitor,builtin:true},
  {...scope,builtin:true},
  {...vector,builtin:true},
  {...xy,builtin:true},
@@ -767,7 +769,7 @@ export async function syncExternalPlugins(items:UserPluginFile[]){
 export function host(){
  pluginApi=createPluginApi(markDirty)
  stage.innerHTML=`
-  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v2.8.0</small><h2>开始调试</h2><p>连接 STM32 (DAPLink / OpenOCD) 并导入 ELF / SVD 开始实时调试</p>${btn('connect','PlugZap','连接 OpenOCD (DAPLink)','连接 OpenOCD (DAPLink)','primary')}<div class="row">${btn('elf','FileCode2','导入 ELF 镜像','导入 ELF 镜像')}${btn('scope','Plus','添加示波器','添加示波器')}</div></div>
+  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v2.9.0</small><h2>开始调试</h2><p>连接 STM32 (DAPLink / OpenOCD) 并导入 ELF / SVD 开始实时调试</p>${btn('connect','PlugZap','连接 OpenOCD (DAPLink)','连接 OpenOCD (DAPLink)','primary')}<div class="row">${btn('elf','FileCode2','导入 ELF 镜像','导入 ELF 镜像')}${btn('scope','Plus','添加示波器','添加示波器')}</div></div>
   <div class="stage-seams"></div>
   <div class="snap-preview" hidden></div>
   <div class="snap-bar"></div>

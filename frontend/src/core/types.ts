@@ -75,6 +75,9 @@ export interface WatchVar extends StreamChannel{
 export interface RttControlBlock{address:string;address_num:number;size:number}
 export interface RttChannelInfo{index:number;name:string;size:number;flags:number;role:'console'|'stream';suggested_labels:string[]}
 export interface RttScanInfo{found:boolean;cb_address?:string;ram_start?:string;ram_size?:string;polling_interval_ms?:number;up_channels:RttChannelInfo[];down_channels:{index:number;name:string;size:number;flags:number}[]}
+export type RawSource='rtt_console'|'rtt_stream'|'serial'
+export interface RawChunk{id:number;source:RawSource;dir:'rx'|'tx';ts:number;wallTs:number;bytes:Uint8Array;text:string}
+export interface RawSourceStat{rxBytes:number;txBytes:number;rxBps:number;droppedPreview:number}
 export interface StreamStats{dropped_queue:number;dropped_seq:number;mismatch_count:number;detected_channels:number;ws_gaps:number}
 export type Config=Record<string,string>
 export interface Layout{kind:string;x:number;y:number;w:number;h:number;fold:boolean;max:boolean;cfg:Config}
@@ -119,7 +122,9 @@ export interface PluginManifest{
 export interface Env{stm32_targets:string[];svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;openocd_source?:'bundled'|'env'|'system'|'missing';jlink_dll:string|null}
 export type Driver='openocd_tcl'|'openocd_telnet'|'gdb_rsp'|'jlink'
 export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text'
-export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'openocd_stop'|'read_registers'|'list_workspaces'|'list_plugins'|'open_plugins_dir'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'}|
+export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'stop_serial'|'openocd_stop'|'read_registers'|'list_workspaces'|'list_plugins'|'open_plugins_dir'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'}|
+{cmd:'start_serial';serial_port:string;baudrate:number;protocol:Protocol;channels?:string[];sample_rate_hz?:number}|
+{cmd:'send_raw';target:RawSource;data:string;is_hex?:boolean;append_crlf?:boolean}|
 {cmd:'import_plugin';path?:string;filename?:string;content?:string}|{cmd:'delete_plugin';filename:string}|
 {cmd:'reconnect_all';ocd?:{interface:string;target:string;speed_khz:number};conn?:{driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string};was_sampling?:boolean}|
 {cmd:'set_watch';vars:Spec[]}|{cmd:'start_sampling';rate:number}|({cmd:'write_var';value:number;reqId?:number}&Spec)|
@@ -132,6 +137,9 @@ export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_s
 export type ServerEvent=({error?:string})&(
 {type:'connection_status';driver:string;connected:boolean;mode:string;target_state?:string;capabilities:{live_write:boolean;rtt:boolean;registers:boolean}}|
 {type:'stream_status';source:string;protocol:Protocol;running:boolean;sample_rate_hz?:number;channels:ChannelInfo[]}|
+{type:'serial_status';running:boolean;port:string;baudrate:number;protocol:Protocol;sample_rate_hz?:number;channels:ChannelInfo[]}|
+{type:'raw_data';chunks:{source:RawSource;dir:'rx'|'tx';ts:number;b64:string;total_rx:number;total_tx:number;dropped:number}[]}|
+{type:'raw_sent';ok:boolean;target:RawSource;bytes:number}|
 ({type:'rtt_channels'}&RttScanInfo)|
 {type:'rtt_console_status';running:boolean;channel:number;port:number}|
 {type:'stream_stats';dropped_queue:number;dropped_seq:number;mismatch_count:number;detected_channels:number}|
@@ -139,7 +147,7 @@ export type ServerEvent=({error?:string})&(
 {type:'openocd_status';running:boolean;pid?:number;exit_code?:number;command?:string[]}|{type:'sampling_status';running:boolean;rate?:number}|
 {type:'watch_ack';count:number;blocks:number;mmio_blocks:number;skipped_unsafe?:number}|
 {type:'write_ack';reqId?:number;address:string;ok:boolean;status?:AckStatus;readback_value?:number|null;readback_raw?:string}|
-{type:'cpu_registers';registers:Config;warning?:string}|{type:'openocd_log';level:string;text:string}|{type:'rtt_text';text:string}|
+{type:'cpu_registers';registers:Config;warning?:string}|{type:'openocd_log';level:string;text:string}|{type:'rtt_text';text:string}|{type:'serial_text';text:string}|
 {type:'elf_symbols'|'elf_reloaded';symbols:SymbolNode[];count:number;path:string;rtt_cb?:RttControlBlock|null;sections:{name:string;address:string;size:number;writable:boolean}[]}|
 {type:'svd_peripherals';peripherals:SVDPeripheral[];device:string;path:string}|({type:'env_info'}&Env)|
 {type:'workspaces_list';names:string[];items?:WorkspaceSummary[]}|{type:'workspace_saved';name:string;path:string}|{type:'workspace_data';name:string;payload:WorkspaceState}|{type:'workspace_deleted';name:string}|{type:'workspace_renamed';old_name:string;new_name:string}|{type:'workspace_export_data';name:string;payload:WorkspaceState}|{type:'workspace_imported';name:string;original_name:string;renamed:boolean;path:string}|

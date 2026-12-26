@@ -1,4 +1,4 @@
-import type {Env,Config,Spec,WatchVar,StreamChannel,SymbolNode,SVDPeripheral,ServerEvent,WorkspaceState,WorkspaceSummary,Layout,RttControlBlock,RttScanInfo,StreamStats,UserPluginFile} from './types'
+import type {Env,Config,Spec,WatchVar,StreamChannel,SymbolNode,SVDPeripheral,ServerEvent,WorkspaceState,WorkspaceSummary,Layout,RttControlBlock,RttScanInfo,StreamStats,UserPluginFile,RawSource,RawChunk,RawSourceStat,Protocol} from './types'
 import {Client} from './wsClient'
 import {RingBuffer} from './ringBuffer'
 import {compile} from './mathExpr'
@@ -15,6 +15,10 @@ export const state={
  live:false,
  ocd:false,
  stream:'',
+ serial:'',
+ serialPort:'',
+ serialBaud:115200,
+ serialProtocol:'raw_text' as Protocol,
  sampling:false,
  rate:50,
  summary:'',
@@ -28,10 +32,20 @@ export const state={
  sampleCount:0,
  watchSampleCount:0,
  streamSampleCount:0,
+ serialSampleCount:0,
  streamReqFs:0,
+ serialReqFs:0,
  actualWatchHz:0,
  actualStreamHz:0,
+ actualSerialHz:0,
  dataVersion:0,
+ rawVersion:0,
+ rawFeed:[] as RawChunk[],
+ rawStats:{
+  rtt_console:{rxBytes:0,txBytes:0,rxBps:0,droppedPreview:0},
+  rtt_stream:{rxBytes:0,txBytes:0,rxBps:0,droppedPreview:0},
+  serial:{rxBytes:0,txBytes:0,rxBps:0,droppedPreview:0},
+ } as Record<RawSource,RawSourceStat>,
  env:null as Env|null,
  workspaces:[] as string[],
  workspaceItems:[] as WorkspaceSummary[],
@@ -43,10 +57,11 @@ export const state={
  peripherals:[] as SVDPeripheral[],
  watch:[] as WatchVar[],
  streams:[] as StreamChannel[],
+ serialStreams:[] as StreamChannel[],
  regs:{} as Config,
  warning:'',
  streamStats:{dropped_queue:0,dropped_seq:0,mismatch_count:0,detected_channels:0,ws_gaps:0} as StreamStats,
- logs:[[] as string[],[] as string[],[] as string[]],
+ logs:[[] as string[],[] as string[],[] as string[],[] as string[]],
  layout:[] as Layout[],
  settings:{} as Config,
 }
@@ -62,13 +77,14 @@ export function log(msg:string,tab=0){
  emit('logs')
 }
 export function fail(msg:string){toast(msg,true);log(msg)}
-export const channels=():StreamChannel[]=>[...s.streams,...s.watch]
+export const channels=():StreamChannel[]=>[...s.streams,...s.serialStreams,...s.watch]
 export const find=(id:string)=>channels().find(c=>c.chId===id||c.uid===id)
 export const specs=()=>s.watch.map(c=>({...c.spec,uid:c.uid}))
 export function knownExprVars():Set<string>{
  const out=new Set<string>()
  for(const c of s.watch){out.add(c.chId);out.add(c.name)}
  for(const c of s.streams){out.add(c.chId);out.add(c.name)}
+ for(const c of s.serialStreams){out.add(c.chId);out.add(c.name)}
  return out
 }
 export function resolveVar(name:string):number{
@@ -77,7 +93,39 @@ export function resolveVar(name:string):number{
  if(w)return w.lastCalc!==undefined?w.lastCalc:(w.value??NaN)
  const st=s.streams.find(c=>c.chId.toLowerCase()===low||c.name===name)||s.streams.find(c=>c.name.toLowerCase()===low)
  if(st)return st.lastCalc!==undefined?st.lastCalc:(st.buf.count?st.buf.at():NaN)
+ const sr=s.serialStreams.find(c=>c.chId.toLowerCase()===low||c.name===name)||s.serialStreams.find(c=>c.name.toLowerCase()===low)
+ if(sr)return sr.lastCalc!==undefined?sr.lastCalc:(sr.buf.count?sr.buf.at():NaN)
  return NaN
+}
+
+const rawDecoder=new TextDecoder('utf-8',{fatal:false})
+let rawChunkSeq=1
+let rawFeedBytes=0
+const RAW_FEED_MAX_CHUNKS=1500
+const RAW_FEED_MAX_BYTES=512*1024
+
+function b64ToBytes(b64:string):Uint8Array{
+ const bin=atob(b64)
+ const out=new Uint8Array(bin.length)
+ for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i)
+ return out
+}
+
+export function clearRawFeed(source:RawSource|'all'='all'){
+ if(source==='all'){
+  s.rawFeed.length=0
+  rawFeedBytes=0
+ }else{
+  let keptBytes=0
+  s.rawFeed=s.rawFeed.filter(c=>{
+   if(c.source===source)return false
+   keptBytes+=c.bytes.length
+   return true
+  })
+  rawFeedBytes=keptBytes
+ }
+ s.rawVersion++
+ emit('raw-data')
 }
 
 let uidSeq=1
@@ -200,7 +248,7 @@ export function add(spec:Spec){
 }
 
 export function setStreamFormula(chId:string,formula:string,unit:string){
- const c=s.streams.find(x=>x.chId===chId)
+ const c=s.streams.find(x=>x.chId===chId)||s.serialStreams.find(x=>x.chId===chId)
  if(!c)return
  const clean=(formula||'x').trim()||'x'
  c.formula=clean
@@ -216,7 +264,8 @@ export function setStreamFormula(chId:string,formula:string,unit:string){
 export function resetChannelMinMax(chIdOrUid:string){
  const w=s.watch.find(c=>c.uid===chIdOrUid||c.chId===chIdOrUid)
  const st=!w?s.streams.find(c=>c.chId===chIdOrUid):undefined
- const t=w||st
+ const sr=!w&&!st?s.serialStreams.find(c=>c.chId===chIdOrUid):undefined
+ const t=w||st||sr
  if(!t)return
  t.min=Infinity;t.max=-Infinity
  t.calc.reset();t.prevSampleT=undefined
@@ -226,6 +275,7 @@ export function resetChannelMinMax(chIdOrUid:string){
 export function clearMinMax(){
  for(const c of s.watch){c.min=Infinity;c.max=-Infinity;c.calc.reset();c.prevSampleT=undefined}
  for(const c of s.streams){c.min=Infinity;c.max=-Infinity;c.calc.reset();c.prevSampleT=undefined}
+ for(const c of s.serialStreams){c.min=Infinity;c.max=-Infinity;c.calc.reset();c.prevSampleT=undefined}
  emit('channels')
 }
 
@@ -360,14 +410,18 @@ function rebindWatchesAfterElf(symbols:SymbolNode[]){
 
 // Same-frame lazy evaluation state so cross-channel formulas (e.g. CH1 = x - CH2) see current-row values
 let rowEvalActive=false
-let rowEvalStream=false
+let rowEvalKind:1|2|3=1
 let rowEvalT=0
 let rowEvalRaw:Float64Array|null=null
 let rowEvalCount=0
 let rowEvalState:Uint8Array|null=null // 0=todo, 1=visiting, 2=done
 
-function evalChannelInRow(isStream:boolean,idx:number):number{
- const list=isStream?s.streams:s.watch
+function listForKind(kind:1|2|3):StreamChannel[]{
+ return kind===2?s.streams:kind===3?s.serialStreams:s.watch
+}
+
+function evalChannelInRow(kind:1|2|3,idx:number):number{
+ const list=listForKind(kind)
  const c=list[idx]
  if(!c||!rowEvalRaw||!rowEvalState)return NaN
  if(rowEvalState[idx]===2)return c.lastCalc??NaN
@@ -388,38 +442,39 @@ function evalChannelInRow(isStream:boolean,idx:number):number{
 function resolveVarInRow(name:string):number{
  const low=name.toLowerCase()
  if(rowEvalActive){
-  const list=rowEvalStream?s.streams:s.watch
+  const list=listForKind(rowEvalKind)
   const lim=Math.min(rowEvalCount,list.length)
   for(let i=0;i<lim;i++){
    const c=list[i]
    if(c.chId.toLowerCase()===low||c.name===name||c.name.toLowerCase()===low){
-    return evalChannelInRow(rowEvalStream,i)
+    return evalChannelInRow(rowEvalKind,i)
    }
   }
  }
  return resolveVar(name)
 }
 
-function sampleRow(stream:boolean,t:number,vals:Float64Array,raws:BigUint64Array|null,k:number){
- if(!stream&&acks)return
- const list=stream?s.streams:s.watch
+function sampleRow(kind:1|2|3,t:number,vals:Float64Array,raws:BigUint64Array|null,k:number){
+ if(kind===1&&acks)return
+ const list=listForKind(kind)
  const n=Math.min(k,list.length)
  if(!n)return
  s.sampleCount++
- if(stream)s.streamSampleCount++
+ if(kind===2)s.streamSampleCount++
+ else if(kind===3)s.serialSampleCount++
  else s.watchSampleCount++
  s.dataVersion++
 
  if(!rowEvalState||rowEvalState.length<n)rowEvalState=new Uint8Array(n)
  else rowEvalState.fill(0,0,n)
- rowEvalActive=true;rowEvalStream=stream;rowEvalT=t;rowEvalRaw=vals;rowEvalCount=n
+ rowEvalActive=true;rowEvalKind=kind;rowEvalT=t;rowEvalRaw=vals;rowEvalCount=n
 
  // Pass 1: publish raw values & rawBits across all channels in this frame
  for(let i=0;i<n;i++){
   const c=list[i]
   const y=vals[i]
   c.value=y
-  if(!stream){
+  if(kind===1){
    const w=c as WatchVar
    w.rawBits=Number.isFinite(y)&&raws?raws[i]:undefined
   }
@@ -428,7 +483,7 @@ function sampleRow(stream:boolean,t:number,vals:Float64Array,raws:BigUint64Array
  try{
   for(let i=0;i<n;i++){
    const c=list[i]
-   const v=evalChannelInRow(stream,i)
+   const v=evalChannelInRow(kind,i)
    c.buf.push(t,v)
    if(Number.isFinite(v)){c.min=Math.min(v,c.min);c.max=Math.max(v,c.max)}
   }
@@ -489,6 +544,57 @@ function receive(e:ServerEvent){
   emit('stream-stats')
   emit('rate')
   break
+ case 'serial_status':
+  s.serial=e.running?e.port:''
+  s.serialPort=e.port||''
+  s.serialBaud=e.baudrate||115200
+  s.serialProtocol=e.protocol||'raw_text'
+  s.serialReqFs=e.running?(e.sample_rate_hz||0):0
+  if(e.running&&e.channels.length){
+   const same=s.serialStreams.length===e.channels.length&&s.serialStreams.every((c,i)=>c.chId===e.channels[i].chId&&c.name===e.channels[i].name)
+   if(!same){
+    s.serialStreams=e.channels.map((c,i)=>({
+     ...c,
+     color:palette[(i+4)%8],
+     buf:new RingBuffer(200000,false),
+     formula:'x',
+     unit:'',
+     calc:compile('x'),
+     min:Infinity,
+     max:-Infinity,
+    }))
+   }
+  }else{
+   s.serialStreams=[]
+   s.actualSerialHz=0
+  }
+  s.dataVersion++
+  emit('channels')
+  emit('rate')
+  break
+ case 'raw_data':
+  for(const ch of e.chunks){
+   const bytes=b64ToBytes(ch.b64)
+   const text=rawDecoder.decode(bytes)
+   s.rawFeed.push({id:rawChunkSeq++,source:ch.source,dir:ch.dir,ts:ch.ts,wallTs:Date.now(),bytes,text})
+   rawFeedBytes+=bytes.length
+   const st=s.rawStats[ch.source]
+   if(st){
+    st.rxBytes=ch.total_rx
+    st.txBytes=ch.total_tx
+    st.droppedPreview=ch.dropped
+   }
+  }
+  while(s.rawFeed.length>RAW_FEED_MAX_CHUNKS||rawFeedBytes>RAW_FEED_MAX_BYTES){
+   const old=s.rawFeed.shift()
+   if(!old)break
+   rawFeedBytes=Math.max(0,rawFeedBytes-old.bytes.length)
+  }
+  s.rawVersion++
+  emit('raw-data')
+  return
+ case 'raw_sent':
+  return
  case 'rtt_channels':
   s.rttScan={
    found:e.found,
@@ -601,6 +707,8 @@ function receive(e:ServerEvent){
   return log(e.level+' '+e.text,1)
  case 'rtt_text':
   return log(e.text,2)
+ case 'serial_text':
+  return log(e.text,3)
  case 'notice':
   toast(e.message);log(e.message);return
  case 'error':
@@ -656,33 +764,47 @@ export function start(){
  client.addEventListener('close',()=>{
   if(s.online)fail('本地服务已断开，正在重连')
   s.online=s.live=s.ocd=s.sampling=false
-  s.actualWatchHz=0;s.actualStreamHz=0;s.streamReqFs=0
-  s.driver=s.stream=s.targetState=''
+  s.actualWatchHz=0;s.actualStreamHz=0;s.actualSerialHz=0;s.streamReqFs=0;s.serialReqFs=0
+  s.driver=s.stream=s.serial=s.targetState=''
   s.rttScan=null;s.rttConsole={running:false,channel:0,port:9091}
-  if(s.streams.length){s.streams=[];s.dataVersion++;emit('channels')}
+  if(s.streams.length||s.serialStreams.length){s.streams=[];s.serialStreams=[];s.dataVersion++;emit('channels')}
   acks=0
   pendingByReq.clear();inFlightByUid.clear();queuedByUid.clear()
   flushTimerByUid.forEach(t=>clearTimeout(t));flushTimerByUid.clear()
   emit('rtt');emit('rate');emit('status')
  })
  client.connect(sampleRow,receive)
- const rateHist:{t:number;w:number;st:number}[]=[{t:performance.now(),w:s.watchSampleCount,st:s.streamSampleCount}]
+ const rateHist:{t:number;w:number;st:number;sr:number;rc:number;rs:number;sc:number}[]=[{
+  t:performance.now(),
+  w:s.watchSampleCount,
+  st:s.streamSampleCount,
+  sr:s.serialSampleCount,
+  rc:s.rawStats.rtt_console.rxBytes,
+  rs:s.rawStats.rtt_stream.rxBytes,
+  sc:s.rawStats.serial.rxBytes,
+ }]
  setInterval(()=>{
   const now=performance.now()
-  if(!s.sampling&&!s.stream){
-   rateHist.length=0
-   rateHist.push({t:now,w:s.watchSampleCount,st:s.streamSampleCount})
-   if(s.actualWatchHz||s.actualStreamHz){s.actualWatchHz=0;s.actualStreamHz=0;emit('rate')}
-   return
-  }
-  rateHist.push({t:now,w:s.watchSampleCount,st:s.streamSampleCount})
-  // 2-bucket (~1.0s) sliding window updated every 500ms for smooth yet responsive Hz readout
+  rateHist.push({
+   t:now,
+   w:s.watchSampleCount,
+   st:s.streamSampleCount,
+   sr:s.serialSampleCount,
+   rc:s.rawStats.rtt_console.rxBytes,
+   rs:s.rawStats.rtt_stream.rxBytes,
+   sc:s.rawStats.serial.rxBytes,
+  })
+  // 2-bucket (~1.0s) sliding window updated every 500ms for smooth yet responsive Hz & B/s readout
   while(rateHist.length>3)rateHist.shift()
   const base=rateHist[0]
   const dt=(now-base.t)/1000
   if(dt<=0)return
   s.actualWatchHz=s.sampling?Math.round((s.watchSampleCount-base.w)/dt):0
   s.actualStreamHz=s.stream?Math.round((s.streamSampleCount-base.st)/dt):0
-  emit('rate')
+  s.actualSerialHz=s.serial?Math.round((s.serialSampleCount-base.sr)/dt):0
+  s.rawStats.rtt_console.rxBps=Math.max(0,Math.round((s.rawStats.rtt_console.rxBytes-base.rc)/dt))
+  s.rawStats.rtt_stream.rxBps=Math.max(0,Math.round((s.rawStats.rtt_stream.rxBytes-base.rs)/dt))
+  s.rawStats.serial.rxBps=Math.max(0,Math.round((s.rawStats.serial.rxBytes-base.sc)/dt))
+  if(s.sampling||s.stream||s.serial||s.rawVersion>0)emit('rate')
  },500)
 }

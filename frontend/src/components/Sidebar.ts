@@ -135,7 +135,13 @@ function connection(r:HTMLElement){
    const value=cfg[key]??def
    return `<label>${label}${opts?`<select name="${key}">${opts.map(o=>`<option value="${esc(o)}" ${String(o)===String(value)?'selected':''}>${esc(optLabels?.[o]||o)}</option>`).join('')}</select>`:`<input name="${key}" value="${esc(value)}" ${placeholder?`placeholder="${esc(placeholder)}"`:''} ${typeof def==='number'?'type="number" min="0"':''}>`}</label>`
   }
-  const targets=s.env?.stm32_targets||[],ports=s.env?.serial_ports.map(p=>p.device)||[]
+  const targets=s.env?.stm32_targets||[]
+  const serialEntries=s.env?.serial_ports||[]
+  const ports=serialEntries.map(p=>p.device)
+  const portLabels=Object.fromEntries(serialEntries.map(p=>[p.device,p.description&&p.description!==p.device?`${p.device} — ${p.description}`:p.device]))
+  const comBadge=s.serial
+   ?`<span class="ocd-src-badge live" title="${esc(s.serial+' @ '+s.serialBaud)}">已连接</span>`
+   :''
   const scan=s.rttScan
   const rttBadge=scan
    ?(scan.found
@@ -196,8 +202,7 @@ function connection(r:HTMLElement){
     <button type="button" data-id="resumeTgt" title="从暂停状态恢复目标运行 (resume)">${icon('Play',12)}恢复运行</button>
     <button type="button" data-id="reconnect" title="清理并重启 OpenOCD，重新连接调试器与原数据流">${icon('RefreshCw',12)}一键重连</button>
    </div>
-   <h4>高速数据流 &amp; RTT</h4>
-   ${field('数据源','source','rtt_tcp',['rtt_tcp','serial'],{rtt_tcp:'RTT (SWD 运行时)',serial:'串口 (COM)'})}
+   <h4>RTT 实时传输</h4>
    <div data-sec="rtt">
     <button type="button" data-id="scanRtt" class="rtt-scan-btn">${icon('Search',13)}扫描 RTT 通道</button>
     <div class="rtt-badge-row">${rttBadge}</div>
@@ -214,19 +219,25 @@ function connection(r:HTMLElement){
      <small class="muted">轮询 ms 填 0 自动适配（HID 用 25–50ms，FS DAPv2/ST-Link 用 20–30ms，HS 探针用 2ms）。</small>
     </details>
    </div>
-   ${field('串口','com','',ports.length?ports:undefined)}
-   ${field('波特率','baud',921600)}
    ${field('协议','protocol','justfloat',['justfloat','cortex_seq','firewater','custom_bin','raw_text'])}
    ${field('固定 Fs Hz','fs',0)}
    ${field('子通道名','labels','',undefined,undefined,'留空自动识别，或逗号分隔')}
    <small class="muted">提示：留空自动识别帧宽并生成 ch1..chN；固定 Fs=0 使用平滑主机时钟，填写 1000/10000 可锁定 FFT 频轴。</small>
-   <button data-id="stream"></button>`
+   <button data-id="stream"></button>
+   <h4>串口 (COM) ${comBadge}${btn('refreshCom','RefreshCw','刷新串口列表')}</h4>
+   ${field('串口','com',ports[0]||'',ports.length?ports:undefined,portLabels,'无可用串口')}
+   <label>波特率<input name="baud" type="number" min="300" list="baudPresets" value="${esc(cfg.baud??115200)}"></label>
+   <datalist id="baudPresets"><option value="9600"><option value="115200"><option value="230400"><option value="460800"><option value="921600"><option value="1000000"><option value="2000000"></datalist>
+   ${field('协议','comProto','raw_text',['raw_text','firewater','justfloat','cortex_seq','custom_bin'],{raw_text:'raw_text (原始文本/HEX)',firewater:'firewater (逗号文本帧)',justfloat:'justfloat (高速浮点帧)',cortex_seq:'cortex_seq (带序号帧)',custom_bin:'custom_bin (自定义二进制)'})}
+   ${field('固定 Fs Hz','comFs',0)}
+   ${field('子通道名','comLabels','',undefined,undefined,'留空自动识别 COM1..N')}
+   <button data-id="serialBtn"></button>`
 
   const el=(key:string)=>input('[name='+key+']',r),v=(key:string)=>el(key).value
   function visibility(){
-   const src=v('source'),d=v('driver')
-   q('[data-sec="rtt"]',r).hidden=src!=='rtt_tcp'
-   for(const [key,show] of Object.entries({com:src==='serial',baud:src==='serial',device:d==='jlink',host:d!=='jlink',port:d!=='jlink'}))
+   const d=v('driver'),cp=v('comProto')
+   const comWave=cp!=='raw_text'
+   for(const [key,show] of Object.entries({comFs:comWave,comLabels:comWave,device:d==='jlink',host:d!=='jlink',port:d!=='jlink'}))
     el(key).parentElement!.hidden=!show
   }
   r.oninput=e=>{
@@ -282,6 +293,7 @@ function connection(r:HTMLElement){
   })
   bind(r,{
    env:()=>send({cmd:'get_env'}),
+   refreshCom:()=>send({cmd:'get_env'}),
    ocd:()=>send(s.ocd?{cmd:'openocd_stop'}:{
     cmd:'openocd_launch',
     interface:v('iface'),
@@ -312,32 +324,47 @@ function connection(r:HTMLElement){
    }),
    stream:()=>{
     if(s.stream){send({cmd:'stop_stream'});return}
-    const src=v('source') as 'serial'|'rtt_tcp'
     const chIdx=num('rttCh',1)
     send({
      cmd:'start_stream',
-     source:src,
+     source:'rtt_tcp',
      channels:v('labels').split(',').map(x=>x.trim()).filter(Boolean),
      protocol:v('protocol') as Protocol,
      host:v('tcp')||'127.0.0.1',
      port:num('tcpPort',9090),
-     serial_port:v('com'),
-     baudrate:num('baud',921600),
      sample_rate_hz:num('fs',0),
-     rtt_channel:src==='rtt_tcp'?chIdx:undefined,
-     rtt_scan_config:src==='rtt_tcp'?{
+     rtt_channel:chIdx,
+     rtt_scan_config:{
       ram_start:v('ram')||'0x20000000',
       ram_size:v('size')||'0x8000',
       channel:chIdx,
       polling_interval_ms:Math.max(0,num('rttPoll',0)),
-     }:undefined,
+     },
+    })
+   },
+   serialBtn:()=>{
+    if(s.serial){send({cmd:'stop_serial'});return}
+    const port=v('com')
+    if(!port)throw Error('未检测到可用串口，请先插入设备并刷新')
+    send({
+     cmd:'start_serial',
+     serial_port:port,
+     baudrate:num('baud',115200),
+     protocol:v('comProto') as Protocol,
+     channels:v('comLabels').split(',').map(x=>x.trim()).filter(Boolean),
+     sample_rate_hz:num('comFs',0),
     })
    },
   })
   visibility();status()
  }
  function status(){
-  for(const [key,label] of Object.entries({ocd:s.ocd?'停止 OpenOCD':'启动 OpenOCD',debug:s.driver?'断开 '+s.driver:'连接调试器',stream:s.stream?'停止高速流':'启动高速流'}))
+  for(const [key,label] of Object.entries({
+   ocd:s.ocd?'停止 OpenOCD':'启动 OpenOCD',
+   debug:s.driver?'断开 '+s.driver:'连接调试器',
+   stream:s.stream?'停止 RTT 数据流':'启动 RTT 数据流',
+   serialBtn:s.serial?`关闭串口 (${s.serial})`:'打开串口',
+  }))
    q('[data-id='+key+']',r).textContent=label
   const rstBtn=q<HTMLButtonElement>('[data-id=resetTgt]',r)
   const resBtn=q<HTMLButtonElement>('[data-id=resumeTgt]',r)

@@ -14,8 +14,9 @@ export function statusBar(){
   <div class="sb-group">
    <span class="sb-item sb-warn" id="sbDiag" hidden></span>
    <span class="sb-item sb-stream" id="sbStream" hidden>${icon('Radio',12)}<span></span></span>
+   <span class="sb-item sb-stream" id="sbSerial" hidden>${icon('Cable',12)}<span></span></span>
    <span class="sb-item sb-mono" id="sbPerf">0 FPS | 0 点/s</span>
-   <span class="sb-item sb-brand">CortexScope Studio v2.8.0</span>
+   <span class="sb-item sb-brand">CortexScope Studio v2.9.0</span>
   </div>`
 
  let frames=0
@@ -46,12 +47,19 @@ export function statusBar(){
   const stream=q('#sbStream',el)
   stream.hidden=!s.stream
   if(s.stream){
-   const tag=s.stream.startsWith('OpenOCD RTT')?'RTT':'Serial'
    const chTxt=s.streams.length?`${s.streams.length}ch`:'检测中…'
    const rateTxt=s.streamReqFs>0?`${Math.round(s.streamReqFs)}/${s.actualStreamHz} Hz`:`${s.actualStreamHz} Hz`
-   q('span',stream).textContent=`${tag} · ${chTxt} · ${rateTxt}`
+   q('span',stream).textContent=`RTT · ${chTxt} · ${rateTxt}`
   }else{
    q('span',stream).textContent=''
+  }
+
+  const ser=q('#sbSerial',el)
+  ser.hidden=!s.serial
+  if(s.serial){
+   q('span',ser).textContent=s.serialStreams.length?`${s.serial} · ${s.serialStreams.length}ch · ${s.actualSerialHz} Hz`:`${s.serial} · ${s.serialBaud}`
+  }else{
+   q('span',ser).textContent=''
   }
 
   const diag=q('#sbDiag',el)

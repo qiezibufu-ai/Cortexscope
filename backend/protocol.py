@@ -31,6 +31,7 @@ from typing import List, Sequence, Tuple
 FRAME_MAGIC = 0xC5
 FRAME_TYPE_WATCH = 0x01
 FRAME_TYPE_STREAM = 0x02
+FRAME_TYPE_SERIAL_STREAM = 0x03
 
 HEADER_STRUCT = struct.Struct("<BBHII")
 HEADER_SIZE = HEADER_STRUCT.size  # 12 bytes
@@ -83,6 +84,7 @@ def encode_stream_batch(
     seq_id: int,
     channel_count: int,
     samples: Sequence[Tuple[float, Sequence[float]]],
+    frame_type: int = FRAME_TYPE_STREAM,
 ) -> bytes:
     """Encode a batch of high-speed stream samples (float32[K]) into a binary WebSocket frame."""
     sample_count = len(samples)
@@ -90,7 +92,7 @@ def encode_stream_batch(
     row_size = row_fmt.size
     buf = bytearray(HEADER_SIZE + sample_count * row_size)
     HEADER_STRUCT.pack_into(
-        buf, 0, FRAME_MAGIC, FRAME_TYPE_STREAM, channel_count, sample_count, seq_id & 0xFFFFFFFF
+        buf, 0, FRAME_MAGIC, frame_type & 0xFF, channel_count, sample_count, seq_id & 0xFFFFFFFF
     )
     offset = HEADER_SIZE
     pack_row = row_fmt.pack_into
@@ -130,7 +132,7 @@ def decode_frame(data: bytes) -> dict:
                 offset += WATCH_CELL_SIZE
                 cells.append((val, raw_bits))
             rows.append((ts, cells))
-    elif frame_type == FRAME_TYPE_STREAM:
+    elif frame_type in (FRAME_TYPE_STREAM, FRAME_TYPE_SERIAL_STREAM):
         row_fmt = struct.Struct(f"<d{channel_count}f")
         expected = HEADER_SIZE + sample_count * row_fmt.size
         if len(data) != expected:

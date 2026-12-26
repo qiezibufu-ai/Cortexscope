@@ -40,7 +40,7 @@ from backend.memory_packer import (
     WatchItemSpec,
 )
 from backend.openocd_launcher import OpenOCDLauncher, _is_port_open, discover_openocd_with_source, list_stm32_targets
-from backend.protocol import encode_stream_batch, encode_watch_batch
+from backend.protocol import FRAME_TYPE_SERIAL_STREAM, encode_stream_batch, encode_watch_batch
 from backend.svd_parser import SVDParser, discover_svd_files
 
 WORKSPACE_DIR = Path.home() / ".cortexscope" / "workspaces"
@@ -114,6 +114,35 @@ class CortexScopeServer:
         self.rtt_scan_result: Optional[Dict[str, Any]] = None
         self._rtt_running: bool = False
         self._stream_rtt_port: Optional[int] = None
+
+        # Independent Serial (COM) subsystem
+        self.active_serial: Optional[SerialStreamSource] = None
+        self.serial_port: str = ""
+        self.serial_baudrate: int = 115200
+        self.serial_protocol: str = "raw_text"
+        self.serial_channels: List[str] = []
+        self.serial_sample_rate_req: float = 0.0
+        self._serial_queue: Deque[Tuple[float, List[float]]] = deque(maxlen=STREAM_QUEUE_MAX)
+        self._serial_seq: int = 0
+        self._serial_text_queue: Deque[str] = deque(maxlen=2000)
+
+        # Throttled Raw-Data Tap for Raw Monitor dashboard
+        self._raw_stats: Dict[str, Dict[str, int]] = {
+            "rtt_console": {"rx_bytes": 0, "tx_bytes": 0, "dropped_preview": 0},
+            "rtt_stream": {"rx_bytes": 0, "tx_bytes": 0, "dropped_preview": 0},
+            "serial": {"rx_bytes": 0, "tx_bytes": 0, "dropped_preview": 0},
+        }
+        self._raw_rx_bufs: Dict[str, bytearray] = {
+            "rtt_console": bytearray(),
+            "rtt_stream": bytearray(),
+            "serial": bytearray(),
+        }
+        self._raw_rx_caps: Dict[str, int] = {
+            "rtt_console": 16384,
+            "rtt_stream": 4096,
+            "serial": 16384,
+        }
+        self._raw_events: Deque[Dict[str, Any]] = deque(maxlen=256)
 
         # Session memory & auto-recovery state
         self._ocd_session_gen: int = 0
@@ -317,6 +346,7 @@ class CortexScopeServer:
             "rate": self.sample_rate_hz,
         })
         await self._send_json(websocket, self._stream_status_payload())
+        await self._send_json(websocket, self._serial_status_payload())
         await self._send_json(websocket, self._rtt_console_status_payload())
         if self.rtt_scan_result is not None:
             await self._send_json(websocket, {"type": "rtt_channels", **self.rtt_scan_result})
@@ -388,15 +418,49 @@ class CortexScopeServer:
             "port": self.console_port,
         }
 
+    def _tap_raw_rx(self, source: str, chunk: bytes) -> None:
+        if not chunk:
+            return
+        cap = self._raw_rx_caps.get(source, 8192)
+        with self._queue_lock:
+            st = self._raw_stats[source]
+            st["rx_bytes"] += len(chunk)
+            buf = self._raw_rx_bufs[source]
+            avail = cap - len(buf)
+            if avail >= len(chunk):
+                buf.extend(chunk)
+            else:
+                if avail > 0:
+                    buf.extend(chunk[:avail])
+                    st["dropped_preview"] += len(chunk) - avail
+                else:
+                    st["dropped_preview"] += len(chunk)
+
+    def _serial_status_payload(self) -> Dict[str, Any]:
+        running = bool(self.active_serial and self.active_serial.running)
+        ch_list = [{"chId": f"COM{i + 1}", "name": ch} for i, ch in enumerate(self.serial_channels)] if running else []
+        return {
+            "type": "serial_status",
+            "running": running,
+            "port": self.serial_port if running else "",
+            "baudrate": self.serial_baudrate,
+            "protocol": self.serial_protocol,
+            "sample_rate_hz": self.serial_sample_rate_req if running else 0,
+            "channels": ch_list,
+        }
+
     async def _flusher_loop(self) -> None:
-        """Flush queued watch samples, high-speed stream samples, diagnostics, and ELF watch ticks at ~60 Hz."""
+        """Flush queued watch samples, high-speed stream samples, serial frames, raw monitor chunks, and ELF ticks."""
         loop = asyncio.get_running_loop()
         while self._clients:
             try:
                 watch_batch: List[Tuple[float, List[Tuple[float, int]]]] = []
                 watch_ch_count = 0
                 stream_batch: List[Tuple[float, List[float]]] = []
+                serial_batch: List[Tuple[float, List[float]]] = []
                 rtt_chunks: List[str] = []
+                serial_chunks: List[str] = []
+                raw_chunks: List[Dict[str, Any]] = []
                 events: List[Dict[str, Any]] = []
 
                 cur_gen = self._watch_gen
@@ -415,9 +479,33 @@ class CortexScopeServer:
                     if self._stream_queue:
                         while self._stream_queue and len(stream_batch) < 4096:
                             stream_batch.append(self._stream_queue.popleft())
+                    if self._serial_queue:
+                        while self._serial_queue and len(serial_batch) < 4096:
+                            serial_batch.append(self._serial_queue.popleft())
                     if self._rtt_text_queue:
                         while self._rtt_text_queue:
                             rtt_chunks.append(self._rtt_text_queue.popleft())
+                    if self._serial_text_queue:
+                        while self._serial_text_queue:
+                            serial_chunks.append(self._serial_text_queue.popleft())
+                    now_ts = time.perf_counter() - self._session_t0
+                    for src_key in ("rtt_console", "rtt_stream", "serial"):
+                        rbuf = self._raw_rx_bufs[src_key]
+                        if rbuf:
+                            st = self._raw_stats[src_key]
+                            raw_chunks.append({
+                                "source": src_key,
+                                "dir": "rx",
+                                "ts": round(now_ts, 4),
+                                "b64": base64.b64encode(bytes(rbuf)).decode("ascii"),
+                                "total_rx": st["rx_bytes"],
+                                "total_tx": st["tx_bytes"],
+                                "dropped": st["dropped_preview"],
+                            })
+                            rbuf.clear()
+                    if self._raw_events:
+                        while self._raw_events:
+                            raw_chunks.append(self._raw_events.popleft())
                     if self._event_queue:
                         while self._event_queue:
                             events.append(self._event_queue.popleft())
@@ -435,8 +523,24 @@ class CortexScopeServer:
                     frame = encode_stream_batch(self._stream_seq, len(self.stream_channels), stream_batch)
                     await self.broadcast_bytes(frame)
 
+                if serial_batch and self.serial_channels:
+                    self._serial_seq += 1
+                    frame = encode_stream_batch(
+                        self._serial_seq,
+                        len(self.serial_channels),
+                        serial_batch,
+                        frame_type=FRAME_TYPE_SERIAL_STREAM,
+                    )
+                    await self.broadcast_bytes(frame)
+
                 if rtt_chunks:
                     await self.broadcast_json({"type": "rtt_text", "text": "".join(rtt_chunks)})
+
+                if serial_chunks:
+                    await self.broadcast_json({"type": "serial_text", "text": "".join(serial_chunks)})
+
+                if raw_chunks:
+                    await self.broadcast_json({"type": "raw_data", "chunks": raw_chunks})
 
                 now = time.perf_counter()
                 if self.active_stream and self.active_stream.running and (now - self._last_stats_emit) >= 0.5:
@@ -1058,6 +1162,21 @@ class CortexScopeServer:
                 await self._send_json(ws, {"type": "notice", "message": f"已打开插件目录：{pdir}"})
             except Exception as exc:
                 await self._send_json(ws, {"type": "error", "scope": "plugin", "message": f"打开插件目录失败：{exc}"})
+
+        elif cmd == "start_serial":
+            res = await loop.run_in_executor(None, lambda: self._start_serial_sync(data))
+            await self.broadcast_json(res)
+
+        elif cmd == "stop_serial":
+            await loop.run_in_executor(None, self._stop_serial_sync)
+            await self.broadcast_json(self._serial_status_payload())
+
+        elif cmd == "send_raw":
+            try:
+                res = await loop.run_in_executor(None, lambda: self._send_raw_sync(data))
+                await self._send_json(ws, res)
+            except Exception as exc:
+                await self._send_json(ws, {"type": "error", "scope": "raw", "message": f"发送失败：{exc}"})
 
         else:
             await self._send_json(ws, {"type": "error", "scope": "rpc", "message": f"Unknown command: {cmd}"})
@@ -1682,7 +1801,12 @@ class CortexScopeServer:
                         "error": reason,
                     })
 
-        if not src.start(on_sample=lambda _t, _v: None, on_text=on_text, on_stop=on_stop):
+        if not src.start(
+            on_sample=lambda _t, _v: None,
+            on_text=on_text,
+            on_stop=on_stop,
+            on_raw=lambda b: self._tap_raw_rx("rtt_console", b),
+        ):
             with self._io_lock:
                 if isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
                     self.active_client.stop_rtt_server(port)
@@ -1887,6 +2011,7 @@ class CortexScopeServer:
 
         self._stream_gen += 1
         self.active_stream = src
+        raw_tap_key = "serial" if source_type == "serial" else "rtt_stream"
         ok = src.start(
             on_sample=on_sample,
             on_text=on_text,
@@ -1894,6 +2019,7 @@ class CortexScopeServer:
             on_stop=on_stop,
             on_diag=on_diag,
             on_channels_detected=on_channels_detected if auto_channels else None,
+            on_raw=lambda b, k=raw_tap_key: self._tap_raw_rx(k, b),
         )
         if not ok:
             if self.active_stream is src:
@@ -1935,8 +2061,151 @@ class CortexScopeServer:
                         self.active_client.stop_rtt()
                         self._rtt_running = False
 
+    def _start_serial_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        self._stop_serial_sync()
+        port = str(data.get("serial_port", "")).strip()
+        if not port:
+            return {**self._serial_status_payload(), "error": "请选择串口设备。"}
+        baudrate = max(300, int(data.get("baudrate", 115200)))
+        protocol = str(data.get("protocol", "raw_text") or "raw_text")
+        sample_rate_hz = float(data.get("sample_rate_hz", 0) or 0)
+        raw_channels = data.get("channels")
+        channels = [str(c).strip() for c in raw_channels if str(c).strip()] if isinstance(raw_channels, list) else []
+        auto_channels = (protocol != "raw_text") and (len(channels) == 0)
+
+        self.serial_port = port
+        self.serial_baudrate = baudrate
+        self.serial_protocol = protocol
+        self.serial_sample_rate_req = sample_rate_hz if protocol != "raw_text" else 0.0
+        self.serial_channels = [] if protocol == "raw_text" else list(channels)
+
+        with self._queue_lock:
+            self._serial_queue.clear()
+
+        src = SerialStreamSource(
+            port=port,
+            baudrate=baudrate,
+            protocol=protocol,
+            channel_count=0 if auto_channels else max(1, len(channels)),
+            sample_rate_hz=sample_rate_hz,
+            t0=self._session_t0,
+        )
+
+        def on_sample(ts: float, vals: List[float]) -> None:
+            if protocol == "raw_text":
+                return
+            with self._queue_lock:
+                self._serial_queue.append((ts, vals))
+
+        def on_batch(batch: List[Tuple[float, List[float]]]) -> None:
+            if protocol == "raw_text":
+                return
+            with self._queue_lock:
+                self._serial_queue.extend(batch)
+
+        def on_text(txt: str) -> None:
+            with self._queue_lock:
+                self._serial_text_queue.append(txt)
+
+        def on_channels_detected(n: int) -> None:
+            if self.active_serial is src and protocol != "raw_text":
+                self.serial_channels = [f"ch{i + 1}" for i in range(n)]
+                with self._queue_lock:
+                    self._event_queue.append(self._serial_status_payload())
+
+        def on_stop(reason: str) -> None:
+            if self.active_serial is src:
+                self.active_serial = None
+                self.serial_channels = []
+                self.serial_sample_rate_req = 0.0
+                with self._queue_lock:
+                    self._event_queue.append({**self._serial_status_payload(), "error": reason})
+
+        self.active_serial = src
+        ok = src.start(
+            on_sample=on_sample,
+            on_text=on_text,
+            on_batch=on_batch,
+            on_stop=on_stop,
+            on_channels_detected=on_channels_detected if auto_channels else None,
+            on_raw=lambda b: self._tap_raw_rx("serial", b),
+        )
+        if not ok:
+            if self.active_serial is src:
+                self.active_serial = None
+            self.serial_channels = []
+            self.serial_sample_rate_req = 0.0
+            return {**self._serial_status_payload(), "error": src.last_error or f"打开串口 {port} 失败"}
+        return self._serial_status_payload()
+
+    def _stop_serial_sync(self) -> None:
+        src = self.active_serial
+        self.active_serial = None
+        self.serial_channels = []
+        self.serial_sample_rate_req = 0.0
+        if src is not None:
+            src.stop()
+
+    def _send_raw_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        target = str(data.get("target", "")).strip()
+        text = str(data.get("data", ""))
+        is_hex = bool(data.get("is_hex", False))
+        append_crlf = bool(data.get("append_crlf", False))
+
+        if target not in ("serial", "rtt_console", "rtt_stream"):
+            raise ValueError(f"不支持的发送目标: {target}")
+
+        if is_hex:
+            cleaned = "".join(ch for ch in text if not ch.isspace()).replace("0x", "").replace("0X", "")
+            if not cleaned:
+                raise ValueError("HEX 发送内容不能为空")
+            if len(cleaned) % 2 != 0:
+                raise ValueError("HEX 字节长度必须为偶数（例如: AA 55 01 02）")
+            try:
+                payload = bytes.fromhex(cleaned)
+            except ValueError as exc:
+                raise ValueError(f"HEX 格式非法: {exc}") from exc
+        else:
+            out_str = text + ("\r\n" if append_crlf else "")
+            if not out_str:
+                raise ValueError("发送内容不能为空")
+            payload = out_str.encode("utf-8")
+
+        if target == "serial":
+            src_obj = self.active_serial
+            if src_obj is None or not src_obj.running:
+                raise RuntimeError("串口未打开")
+        elif target == "rtt_console":
+            src_obj = self.active_console
+            if src_obj is None or not src_obj.running:
+                raise RuntimeError("RTT 终端未连接")
+        else:
+            src_obj = self.active_stream
+            if src_obj is None or not src_obj.running:
+                raise RuntimeError("RTT 数据流未连接")
+
+        if not hasattr(src_obj, "write_bytes"):
+            raise RuntimeError("当前数据源不支持发送")
+
+        written = src_obj.write_bytes(payload)  # type: ignore[union-attr]
+        now_ts = time.perf_counter() - self._session_t0
+        with self._queue_lock:
+            st = self._raw_stats[target]
+            st["tx_bytes"] += written
+            self._raw_events.append({
+                "source": target,
+                "dir": "tx",
+                "ts": round(now_ts, 4),
+                "b64": base64.b64encode(payload).decode("ascii"),
+                "total_rx": st["rx_bytes"],
+                "total_tx": st["tx_bytes"],
+                "dropped": st["dropped_preview"],
+            })
+        return {"type": "raw_sent", "ok": True, "target": target, "bytes": written}
+
     def shutdown(self) -> None:
         self._stop_stream_sync()
+        self._stop_serial_sync()
         self._stop_rtt_console_sync()
         self._disconnect_sync()
         self.openocd.stop()

@@ -416,6 +416,15 @@ class RTTStreamSource(BaseStreamSource):
         self._sock: Optional[socket.socket] = None
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
+        self._write_lock = threading.Lock()
+
+    def write_bytes(self, data: bytes) -> int:
+        with self._write_lock:
+            sock = self._sock
+            if sock is None or not self.running:
+                raise RuntimeError("RTT TCP stream is not connected")
+            sock.sendall(data)
+            return len(data)
 
     def start(
         self,
@@ -425,6 +434,7 @@ class RTTStreamSource(BaseStreamSource):
         on_stop: Optional[Callable[[str], None]] = None,
         on_diag: Optional[Callable[[Dict[str, Any]], None]] = None,
         on_channels_detected: Optional[Callable[[int], None]] = None,
+        on_raw: Optional[Callable[[bytes], None]] = None,
     ) -> bool:
         self.stop()
         try:
@@ -441,7 +451,7 @@ class RTTStreamSource(BaseStreamSource):
         self.last_error = ""
         self._thread = threading.Thread(
             target=self._reader_loop,
-            args=(on_sample, on_text, on_batch, on_stop, on_diag, on_channels_detected),
+            args=(on_sample, on_text, on_batch, on_stop, on_diag, on_channels_detected, on_raw),
             daemon=True,
             name="CortexScope-RTT",
         )
@@ -456,6 +466,7 @@ class RTTStreamSource(BaseStreamSource):
         on_stop: Optional[Callable[[str], None]],
         on_diag: Optional[Callable[[Dict[str, Any]], None]],
         on_channels_detected: Optional[Callable[[int], None]],
+        on_raw: Optional[Callable[[bytes], None]],
     ) -> None:
         decoder = FrameStreamDecoder(
             self.protocol,
@@ -483,6 +494,8 @@ class RTTStreamSource(BaseStreamSource):
                 if not chunk:
                     self.last_error = "RTT stream closed by remote"
                     break
+                if on_raw is not None:
+                    on_raw(chunk)
                 chunk_frames.clear()
                 chunk_gaps.clear()
                 decoder.feed(chunk, collect_frame, on_text)

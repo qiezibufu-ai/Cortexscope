@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v2.8.0
+# CortexScope Studio v2.9.0
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v2.8.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v2.8.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_2.8.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v2.8.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v2.9.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v2.9.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_2.9.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v2.9.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_2.8.0_amd64.deb
+  sudo dpkg -i cortexscope_2.9.0_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v2.8.0-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v2.9.0-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -90,7 +90,10 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **42 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **43 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.9.0 更新（独立串口 COM 与 Raw Monitor 原始数据看板）**：
+  - **串口 (COM) 与 RTT 完全解耦**：侧边栏拆分为独立的 **「RTT 实时传输」** 与 **「串口 (COM)」** 模块，可同时运行且互不打断；新增独立二进制帧 `0x03`（`COM*` 通道，支持波形/监视表/数据处理与 `Serial COM` 日志页）及顶部/状态栏独立 `COM` 指示；
+  - **内置插件之首新增 `Raw Monitor · 原始数据看板`**：置顶于工作区插件第一位，实时汇总 RTT 终端、RTT 流与串口 COM 的原始字节流，支持 `UTF-8 文本 / HEX / HEX + ASCII` 三种视图、关键词过滤、时间戳/暂停/清屏/复制/导出、限流统计与三源 KPI 切换，并内置支持文本/`\r\n`/HEX 与历史记录的交互式发送栏（`send_raw`）。
 - **v2.8.0 更新（免编译外部插件系统与 Runtime Plugin SDK）**：
   - **零编译热加载插件架构**：后端新增 `~/.cortexscope/plugins/` 扫描、`/user-plugins/<name>.js` 无缓存 ESM 服务（防路径穿越校验）及 `list_plugins` / `import_plugin` / `delete_plugin` / `open_plugins_dir` WebSocket RPC，支持 `pywebview` 原生 `.js/.mjs` 文件选择器与浏览器回退；
   - **稳定 Runtime Plugin SDK**：新增 `pluginSdk.ts`（`window.CortexScope` + `create(root, cfg, api)` 注入）、[cortexscope-plugin.d.ts](plugin_sdk/cortexscope-plugin.d.ts) 与 [bldc_duty_monitor.js](plugin_sdk/examples/bldc_duty_monitor.js) 示例插件（随发行包分发至 `plugin_sdk/`）；

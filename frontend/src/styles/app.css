@@ -1326,6 +1326,130 @@ dialog input, dialog select { width: 210px; }
   user-select: text;
 }
 
+/* ===== Raw Monitor Dashboard (RTT / COM) ===== */
+.rm-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--jb-bg-editor);
+}
+.rm-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--jb-border);
+  background: var(--jb-bg-panel);
+}
+.rm-kpi {
+  height: auto;
+  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  text-align: left;
+  background: var(--jb-bg-editor);
+  border: 1px solid var(--jb-border);
+  border-radius: 5px;
+}
+.rm-kpi:hover { border-color: var(--jb-blue-soft); background: var(--jb-bg-elevated); }
+.rm-kpi.active { border-color: var(--jb-blue); background: var(--jb-selection) !important; color: var(--jb-text) !important; }
+.rm-kpi-top { display: flex; align-items: center; gap: 5px; font-size: 11px; }
+.rm-kpi-top strong { font-weight: 600; color: var(--jb-text); }
+.rm-rate { margin-left: auto; font: 11px var(--jb-mono); color: var(--jb-text-muted); }
+.rm-kpi.live .rm-rate { color: var(--jb-green-text); }
+.rm-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--jb-border-strong); flex: none; }
+.rm-kpi.live .rm-dot { background: var(--jb-green-text); box-shadow: 0 0 6px rgba(106, 171, 115, 0.55); }
+.rm-kpi-sub {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font: 10px var(--jb-mono);
+  color: var(--jb-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rm-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--jb-border);
+  background: var(--jb-bg-elevated);
+}
+.rm-tools select, .rm-tools input[type=text], .rm-tools button { height: 24px; font-size: 11px; }
+.rm-tools input[type=text] { flex: 1; min-width: 110px; }
+.rm-tools label { font-size: 11px; color: var(--jb-text-secondary); gap: 3px; }
+.rm-tools button { border: 1px solid var(--jb-border-strong); padding: 0 7px; gap: 4px; }
+.rm-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 8px;
+  font: 12px/1.45 var(--jb-mono);
+  user-select: text;
+  background: var(--jb-bg-editor);
+}
+.rm-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--jb-text-muted);
+  text-align: center;
+  user-select: none;
+}
+.rm-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 2px 4px;
+  border-bottom: 1px solid #26282e;
+}
+.rm-row.is-tx { background: rgba(53, 116, 240, 0.08); }
+.rm-row pre {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font: 12px/1.45 var(--jb-mono);
+  color: var(--jb-text);
+}
+.rm-ts { flex: none; font: 11px/1.55 var(--jb-mono); color: var(--jb-text-muted); }
+.rm-tag {
+  flex: none;
+  min-width: 44px;
+  text-align: center;
+  font: 600 10px/1.4 var(--jb-mono);
+  padding: 1px 5px;
+  border-radius: 3px;
+  margin-top: 1px;
+}
+.rm-tag.rtt0 { background: #21383c; color: var(--jb-cyan); }
+.rm-tag.rtts { background: #263829; color: var(--jb-green-text); }
+.rm-tag.com { background: #42311e; color: var(--jb-orange); }
+.rm-tag.tx { background: var(--jb-selection); color: var(--jb-blue-soft); }
+.rm-send {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--jb-border);
+  background: var(--jb-bg-panel);
+  flex: none;
+}
+.rm-send select, .rm-send input[type=text], .rm-send button { height: 26px; font-size: 12px; }
+.rm-send input[type=text] { flex: 1; min-width: 80px; font-family: var(--jb-mono); }
+.rm-send label { font-size: 11px; color: var(--jb-text-secondary); gap: 3px; }
+.rm-send button { padding: 0 12px; }
+.com-badge { border: 1px solid #8f5c2d; }
+
 #alerts { position: fixed; bottom: 32px; right: 14px; pointer-events: none; z-index: 99999; }
 #alerts div {
   max-width: 420px;

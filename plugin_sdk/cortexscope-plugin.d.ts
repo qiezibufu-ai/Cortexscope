@@ -104,7 +104,7 @@ export interface PluginInstance {
 }
 
 export interface CortexScopePluginManifest {
-  /** Unique ID matching /^[a-zA-Z0-9_-]{2,48}$/ (must not collide with built-in plugins). */
+  /** Unique ID matching /^[a-zA-Z0-9_-]{2,48}$/ (must not collide with built-in plugins: monitor, scope, vector, xy, fft, tuner, gauge). */
   kind: string
   /** Display name shown in sidebar and window title bar. */
   title: string

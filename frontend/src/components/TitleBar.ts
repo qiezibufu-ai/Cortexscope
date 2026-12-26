@@ -10,7 +10,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v2.8.0</small>
+   <small>v2.9.0</small>
   </div>
   <button id="conn" class="tb-chip" title="连接与流"></button>
   <i></i>
@@ -19,7 +19,8 @@ export function titleBar(){
    <span id="rateActual" class="rate-readout muted">Hz</span>
    <button data-id="play" class="run-btn" title="开始采样"></button>
   </div>
-  <button class="tb-chip" id="stream" title="高速数据流"></button>
+  <button class="tb-chip" id="stream" title="RTT 高速数据流"></button>
+  <button class="tb-chip" id="serialChip" title="独立串口 (COM)"></button>
   <b class="sep"></b>
   ${btn('tile','LayoutGrid','自动平铺','平铺')}
   ${btn('csv','Download','导出 CSV','CSV')}
@@ -38,16 +39,23 @@ export function titleBar(){
  function updateStreamChip(){
   const stream=q('#stream',h)
   if(s.stream){
-   const tag=s.stream.startsWith('OpenOCD RTT')?'RTT':'Serial'
    const chTxt=s.streams.length?`${s.streams.length}ch`:'检测中…'
    const rateTxt=s.streamReqFs>0?`${Math.round(s.streamReqFs)}/${s.actualStreamHz} Hz`:`${s.actualStreamHz} Hz`
-   stream.textContent=`${tag} · ${chTxt} · ${rateTxt}`
+   stream.textContent=`RTT · ${chTxt} · ${rateTxt}`
    const lagging=s.streamReqFs>0&&s.actualStreamHz>0&&s.actualStreamHz<s.streamReqFs*0.85
    stream.classList.toggle('amber',lagging)
    stream.classList.toggle('live',!lagging)
   }else{
-   stream.textContent='Stream'
+   stream.textContent='RTT'
    stream.classList.remove('live','amber')
+  }
+  const ser=q('#serialChip',h)
+  if(s.serial){
+   ser.textContent=s.serialStreams.length?`${s.serial} · ${s.serialStreams.length}ch · ${s.actualSerialHz} Hz`:`${s.serial} · ${s.serialBaud}`
+   ser.classList.add('live')
+  }else{
+   ser.textContent='COM'
+   ser.classList.remove('live')
   }
  }
 
@@ -79,7 +87,7 @@ export function titleBar(){
   updateRate()
  }
 
- q('#conn').onclick=q('#stream').onclick=()=>emit('connect')
+ q('#conn').onclick=q('#stream').onclick=q('#serialChip').onclick=()=>emit('connect')
  rate.onchange=()=>{s.rate=parseInt(rate.value);if(s.sampling)send({cmd:'start_sampling',rate:s.rate});updateRate()}
  bind(h,{
   play:()=>{if(!s.driver)throw Error('请先连接调试器');send(s.sampling?{cmd:'stop_sampling'}:{cmd:'start_sampling',rate:s.rate})},

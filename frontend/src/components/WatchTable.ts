@@ -134,7 +134,7 @@ export function watchTable(){
  let clean:(()=>void)[]=[],updates:(()=>void)[]=[]
  function render(){
   clean.forEach(f=>f());clean=[];updates=[]
-  const total=s.watch.length+s.streams.length
+  const total=s.watch.length+s.streams.length+s.serialStreams.length
   q('#count').textContent=String(total)
   const body=q('tbody')
   body.innerHTML=total?'':`<tr><td colspan="9" class="emptyrow">${icon('Plus')} 从 ELF 符号或 SVD 外设添加变量，或 <button>手动输入地址</button></td></tr>`
@@ -201,30 +201,33 @@ export function watchTable(){
    })
   })
 
-  // 2) Read-only high-speed stream channels (ST*) with DSP processing & per-row reset
-  const srcTag=s.stream.startsWith('OpenOCD RTT')?'RTT':'流'
-  s.streams.forEach(st=>{
-   const row=document.createElement('tr')
-   row.innerHTML=`<td><span class="ch-badge" style="background:${st.color}">${st.chId}</span></td><td class="sym-name" title="${esc(st.name+'（高速流只读）')}">${esc(st.name)}<small class="stream-tag">${srcTag}</small></td><td class="addr-cell">高速数据流</td><td><span class="type-tag">float32</span></td><td class="hex-cell stream-ro-val"><span>—</span></td><td class="dec-cell" title="高速数据流只读，不支持写入"></td><td><button class="formula-tag" title="点击配置滤波、换算与跨变量表达式">ƒx ${esc(st.formula||'x')}</button></td><td class="minmax-cell"></td><td><div class="row-acts">${btn('rst','RotateCcw','重置此通道极值与滤波器')}</div></td>`
-   body.append(row)
-   bind(row,{rst:()=>resetChannelMinMax(st.chId)})
-   q('.formula-tag',row).onclick=()=>dataProcModal(st)
-   const hexSpan=q('.hex-cell span',row)
-   const decCell=row.cells[5]
-   let lastHex='',lastDec='',lastMM=''
-   updates.push(()=>{
-    const hStr=float32Hex(st.value)
-    if(hStr!==lastHex){lastHex=hStr;hexSpan.textContent=hStr}
-    const shown=st.lastCalc!==undefined?st.lastCalc:st.value
-    const dStr=shown===undefined?'—':(Number.isNaN(shown)?'ERR':fmt(shown,6)+(st.unit?' '+st.unit:''))
-    if(dStr!==lastDec){
-     lastDec=dStr;decCell.textContent=dStr
-     decCell.classList.toggle('error',dStr==='ERR')
-    }
-    const mmStr=fmt(st.min)+' / '+fmt(st.max)
-    if(mmStr!==lastMM){lastMM=mmStr;row.cells[7].textContent=mmStr}
+  // 2) Read-only high-speed RTT & Serial COM stream channels (ST* / COM*) with DSP processing & per-row reset
+  const appendReadonlyRows=(list:StreamChannel[],tag:string,labelDesc:string,badgeCls:string)=>{
+   list.forEach(st=>{
+    const row=document.createElement('tr')
+    row.innerHTML=`<td><span class="ch-badge${badgeCls}" style="background:${st.color}">${st.chId}</span></td><td class="sym-name" title="${esc(st.name+'（'+labelDesc+'只读）')}">${esc(st.name)}<small class="stream-tag">${tag}</small></td><td class="addr-cell">${labelDesc}</td><td><span class="type-tag">float32</span></td><td class="hex-cell stream-ro-val"><span>—</span></td><td class="dec-cell" title="${labelDesc}只读，不支持写入"></td><td><button class="formula-tag" title="点击配置滤波、换算与跨变量表达式">ƒx ${esc(st.formula||'x')}</button></td><td class="minmax-cell"></td><td><div class="row-acts">${btn('rst','RotateCcw','重置此通道极值与滤波器')}</div></td>`
+    body.append(row)
+    bind(row,{rst:()=>resetChannelMinMax(st.chId)})
+    q('.formula-tag',row).onclick=()=>dataProcModal(st)
+    const hexSpan=q('.hex-cell span',row)
+    const decCell=row.cells[5]
+    let lastHex='',lastDec='',lastMM=''
+    updates.push(()=>{
+     const hStr=float32Hex(st.value)
+     if(hStr!==lastHex){lastHex=hStr;hexSpan.textContent=hStr}
+     const shown=st.lastCalc!==undefined?st.lastCalc:st.value
+     const dStr=shown===undefined?'—':(Number.isNaN(shown)?'ERR':fmt(shown,6)+(st.unit?' '+st.unit:''))
+     if(dStr!==lastDec){
+      lastDec=dStr;decCell.textContent=dStr
+      decCell.classList.toggle('error',dStr==='ERR')
+     }
+     const mmStr=fmt(st.min)+' / '+fmt(st.max)
+     if(mmStr!==lastMM){lastMM=mmStr;row.cells[7].textContent=mmStr}
+    })
    })
-  })
+  }
+  appendReadonlyRows(s.streams,s.stream.startsWith('OpenOCD RTT')?'RTT':'流','高速数据流','')
+  appendReadonlyRows(s.serialStreams,'COM','串口数据流',' com-badge')
  }
  on('channels',render)
  on('status',()=>q('#blocks').textContent=s.summary)
