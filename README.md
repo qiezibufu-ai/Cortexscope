@@ -1,19 +1,54 @@
-# CortexScope Studio v2.5.0
+# CortexScope Studio v2.6.0
 
-面向 **STM32 + DAPLink + OpenOCD** 重构的离线嵌入式变量调试与高速 FOC 波形分析桌面应用。
+面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**）。
+
+## 下载预编译发布包（GitHub Releases）
+
+每次推送 `v*` 标签后，GitHub Actions 自动构建并发布以下产物（附 `SHA256SUMS.txt` 校验文件）：
+
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| Windows x64 | `CortexScope-v2.6.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式） |
+| Windows x64 | `CortexScope-v2.6.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe` |
+| Linux x86_64 | `cortexscope_2.6.0_amd64.deb` | Debian/Ubuntu 安装包（含桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v2.6.0-linux-x86_64.tar.gz` | 通用便携包，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 ## 快速启动
 
-- **桌面成品**：双击桌面 `CortexScope.lnk`（指向 `dist/CortexScope/CortexScope.exe`）。
-- **命令行开发/无头模式**：
-  ```powershell
+- **Windows 桌面成品**：双击桌面 `CortexScope.lnk`（指向 `dist/CortexScope/CortexScope.exe`）。
+- **Linux 安装与调试器权限**：
+  ```bash
+  # 方式 A：Debian / Ubuntu .deb
+  sudo dpkg -i cortexscope_2.6.0_amd64.deb
+  sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
+  cortexscope
+
+  # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
+  tar -xzf CortexScope-v2.6.0-linux-x86_64.tar.gz
+  cd CortexScope && ./install.sh
+  # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
+  sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  ```
+  > 若 Linux 环境缺少 GTK/WebKit2GTK 桌面组件，可使用 `cortexscope --browser` 在默认浏览器打开 UI；无 `DISPLAY`/`WAYLAND_DISPLAY` 时会自动退回无头服务模式。
+- **命令行开发/无头/浏览器模式**：
+  ```bash
   python backend/main.py --headless --http-port 18080 --ws-port 18765
+  python backend/main.py --browser
   ```
 - **从源码构建与打包**：
-  ```powershell
+  ```bash
+  # Windows：生成 dist/CortexScope/ + .zip，并更新桌面快捷方式
   pip install -r requirements.txt
-  cd frontend; npm install; cd ..
-  python build_dist.py --update-shortcut
+  cd frontend && npm ci && cd ..
+  python build_dist.py --update-shortcut --archive
+
+  # Linux（Ubuntu 24.04 建议使用 --system-site-packages 复用系统 python3-gi）
+  sudo apt-get install -y python3-venv python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libwebkit2gtk-4.1-0 dpkg-dev
+  /usr/bin/python3 -m venv --system-site-packages .venv
+  .venv/bin/pip install -r requirements.txt
+  cd frontend && npm ci && cd ..
+  .venv/bin/python build_dist.py --archive --deb
   ```
 
 ## STM32 + DAPLink + OpenOCD 实机接入
@@ -41,7 +76,12 @@
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **38 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **40 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.6.0 更新（Linux 移植与 Windows/Linux 多平台自动发布）**：
+  - **Linux 后端与窗口壳适配**：`WindowAPI` 安全兼容 GTK/Qt 原生窗口（消除 `.Handle` 崩溃，补充 `is_maximized()`/`isMaximized()`）；新增 `--browser` 参数、无显示环境自动无头回退、`pywebview` 缺失/启动失败自动回退浏览器及 `SIGTERM` 优雅退出；
+  - **跨平台工具链自动发现**：`openocd_launcher.py`、`svd_parser.py`（新增 `CORTEXSCOPE_SVD_DIR` 环境变量与 `~/.cortexscope/svd/`）、`jlink_dll.py`（支持 `libjlinkarm.so` + `ctypes.util.find_library`）全部支持 Linux 路径；修复 POSIX 大小写敏感文件系统下工作区重命名冲突判断；
+  - **前端 Linux 字体与标题栏适配**：仅在 Windows 原生无边框壳（`chrome=win`）下启用 `body.win-chrome` 右侧按钮留白，并补充 Linux 等宽与中文 CJK 字体回退；
+  - **跨平台打包与 GitHub Actions 发布流水线**：提取 `assets/icon.png`，新增 `packaging/linux/`（`99-cortexscope-debuggers.rules`、`cortexscope.desktop`、`install.sh`）与 `packaging/windows/cortexscope.iss`；`build_dist.py` 动态读取版本号并支持 `--archive`（`.zip`/`.tar.gz`）与 `--deb`；新增 `.github/workflows/ci.yml` 与 `release.yml`（推送 `v*` 标签自动发布 Windows/Linux 四件套及 `SHA256SUMS.txt`）。
 - **v2.5.0 更新（全面审计修复）**：
   - **数据完整性与跨通道公式**：修复 `watch()` 复用同一个 `RingBuffer`、切换无 ELF 工作区时旧 ELF 热重载改写写入地址、暂停采样后写入回读未刷新十进制列、`STALE` 变量仍从旧地址采样、FireWater 空字段静默串道，并将 `wsClient` 升级为按行原子解码以支持同帧跨通道公式求值（含循环引用保护）；
   - **后端稳定性与恢复竞态修复**：隔离 `_flusher_loop` 与 `ws_handler` 异常、`encode_stream_batch` 钳制超 `float32` 数值防止 `OverflowError`；修复自动通道识别启动竞态、RTT TCP 失败未回滚、USB 拔出采样状态丢失、自动恢复覆盖用户停止操作、合法 IEEE-754 `NaN` 误触发恢复、扫描无 RTT 固件误触发恢复、外接外部 OpenOCD 时「一键重连」误启新进程、OpenOCD 启动超时误报成功及 `reset_run` 未检查 `resume` 结果；
@@ -72,4 +112,6 @@
   - 变量监视 **「数据处理」**：内置状态化滤波器（`lpf`、`lpf_hz`、`hpf`、`ma`、`median`、`diff`、`integ`、`rms`、`peak`/`valley`）、常用嵌入式换算预置及**跨变量表达式引用**（如 `lpf(x, 0.2) - P`、`CH1 + CH2`）；
   - 示波器默认 **`Roll` 实时跟随**，清晰区分「跟随中 / 恢复跟随」状态，停止 RTT/串口流自动清除 `ST*` 通道；
   - 已在真实 **STM32G431 + 4T_DAPLINK + OpenOCD 0.12** 上完成无扰读取、写入回读校验、MMIO 保护与 SVD 瘦身验证。
-- `build_dist.py`：一键构建前端并打包离线 `dist/CortexScope/CortexScope.exe`。
+- `packaging/`：Linux（udev / desktop / `install.sh`）与 Windows（Inno Setup）打包配置。
+- `.github/workflows/`：Windows + Linux 双平台 CI 测试与 `v*` 标签自动 Release 发布流水线。
+- `build_dist.py`：跨平台一键构建前端、打包离线应用并生成 `.zip` / `.tar.gz` / `.deb` 发行包。

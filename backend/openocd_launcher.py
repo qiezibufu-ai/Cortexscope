@@ -43,28 +43,45 @@ def discover_openocd() -> Optional[str]:
     found = shutil.which("openocd")
     if found:
         return found
-    patterns = [
-        r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\xpack-dev-tools.openocd*\*\bin\openocd.exe",
-        r"C:\ST\STM32CubeCLT_*\**\openocd.exe",
-        r"C:\openocd\bin\openocd.exe",
-    ]
+    if os.name == "nt":
+        patterns = [
+            r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\xpack-dev-tools.openocd*\*\bin\openocd.exe",
+            r"C:\ST\STM32CubeCLT_*\**\openocd.exe",
+            r"C:\openocd\bin\openocd.exe",
+        ]
+    else:
+        home = str(Path.home())
+        patterns = [
+            "/usr/bin/openocd",
+            "/usr/local/bin/openocd",
+            "/opt/st/stm32cubeclt_*/**/openocd",
+            "/opt/xpack-openocd*/**/bin/openocd",
+            "/opt/openocd/bin/openocd",
+            f"{home}/.local/bin/openocd",
+            f"{home}/.local/share/xpack-openocd*/**/bin/openocd",
+        ]
     for pat in patterns:
-        expanded = os.path.expandvars(pat)
+        expanded = os.path.expandvars(os.path.expanduser(pat))
         for p in sorted(glob.glob(expanded, recursive=True), reverse=True):
-            if os.path.isfile(p):
+            if os.path.isfile(p) and (os.name == "nt" or os.access(p, os.X_OK)):
                 return p
     return None
 
 
 def discover_openocd_scripts(openocd_exe: Optional[str]) -> Optional[Path]:
-    if not openocd_exe:
-        return None
-    exe_path = Path(openocd_exe).resolve()
-    candidates = [
-        exe_path.parent.parent / "openocd" / "scripts",
-        exe_path.parent.parent / "share" / "openocd" / "scripts",
-        exe_path.parent / "scripts",
-    ]
+    candidates: List[Path] = []
+    if openocd_exe:
+        exe_path = Path(openocd_exe).resolve()
+        candidates += [
+            exe_path.parent.parent / "openocd" / "scripts",
+            exe_path.parent.parent / "share" / "openocd" / "scripts",
+            exe_path.parent / "scripts",
+        ]
+    if os.name != "nt":
+        candidates += [
+            Path("/usr/share/openocd/scripts"),
+            Path("/usr/local/share/openocd/scripts"),
+        ]
     for c in candidates:
         if c.is_dir():
             return c
@@ -161,7 +178,12 @@ class OpenOCDLauncher:
             }
         exe = discover_openocd()
         if not exe:
-            return {"running": False, "error": "openocd.exe not found in PATH or standard WinGet folders."}
+            msg = (
+                "openocd.exe not found in PATH or standard WinGet folders."
+                if os.name == "nt"
+                else "openocd not found in PATH or standard Linux folders (install via apt/dnf/pacman or xPack OpenOCD)."
+            )
+            return {"running": False, "error": msg}
 
         interface_cfg_map = {
             "cmsis-dap": "interface/cmsis-dap.cfg",

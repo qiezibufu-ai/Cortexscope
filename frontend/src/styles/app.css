@@ -33,8 +33,8 @@
   --jb-red: #db5c5c;
   --jb-purple: #c77dbb;
 
-  --jb-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
-  font: 12px 'Inter', 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --jb-mono: 'JetBrains Mono', 'Cascadia Mono', 'Fira Code', 'Noto Sans Mono', 'DejaVu Sans Mono', Consolas, monospace;
+  font: 12px 'Inter', 'Segoe UI', 'Ubuntu', 'Noto Sans CJK SC', 'Microsoft YaHei', 'DejaVu Sans', system-ui, sans-serif;
   color: var(--jb-text);
   background: var(--jb-bg-editor);
 }
@@ -136,8 +136,8 @@ header {
   -webkit-app-region: drag;
   app-region: drag;
 }
-body.desktop header { height: 36px; padding-right: 146px; }
-body.desktop.maximized header { height: 40px; padding-right: 146px; }
+body.win-chrome header { height: 36px; padding-right: 146px; }
+body.win-chrome.maximized header { height: 40px; padding-right: 146px; }
 header button, header select, header input, header .run-widget {
   -webkit-app-region: no-drag;
   app-region: no-drag;

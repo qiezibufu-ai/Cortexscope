@@ -854,11 +854,14 @@ class CortexScopeServer:
                     await self._send_json(ws, {"type": "workspace_renamed", "old_name": old_safe, "new_name": new_safe})
                     await self._send_json(ws, self._list_workspaces_payload())
                 elif old_safe.lower() == new_safe.lower():
-                    tmp_path = WORKSPACE_DIR / f".rename_{int(time.time() * 1000)}.json.tmp"
-                    os.replace(old_path, tmp_path)
-                    os.replace(tmp_path, new_path)
-                    await self._send_json(ws, {"type": "workspace_renamed", "old_name": old_safe, "new_name": new_safe})
-                    await self._send_json(ws, self._list_workspaces_payload())
+                    if os.name != "nt" and new_path.exists():
+                        await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"工作区 '{new_safe}' 已存在。"})
+                    else:
+                        tmp_path = WORKSPACE_DIR / f".rename_{int(time.time() * 1000)}.json.tmp"
+                        os.replace(old_path, tmp_path)
+                        os.replace(tmp_path, new_path)
+                        await self._send_json(ws, {"type": "workspace_renamed", "old_name": old_safe, "new_name": new_safe})
+                        await self._send_json(ws, self._list_workspaces_payload())
                 elif new_path.exists():
                     await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"工作区 '{new_safe}' 已存在。"})
                 else:

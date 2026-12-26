@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CortexScope Studio
+Comment=Embedded SWD/RTT Debugger and High-Speed FOC Oscilloscope
+Exec=cortexscope
+Icon=cortexscope
+Terminal=false
+Categories=Development;Electronics;
+StartupWMClass=CortexScope

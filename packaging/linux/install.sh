@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/cortexscope"
+BIN_DIR="${HOME}/.local/bin"
+DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+LAUNCHER="${BIN_DIR}/cortexscope"
+DESKTOP_FILE="${DESKTOP_DIR}/cortexscope.desktop"
+ICON_FILE="${ICON_DIR}/cortexscope.png"
+
+if [[ "${1:-}" == "--uninstall" ]]; then
+  rm -rf "${APP_DIR}" "${LAUNCHER}" "${DESKTOP_FILE}" "${ICON_FILE}"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "${DESKTOP_DIR}" >/dev/null 2>&1 || true
+  fi
+  echo "Uninstalled CortexScope Studio from ${APP_DIR}"
+  exit 0
+fi
+
+if [[ ! -x "${SCRIPT_DIR}/CortexScope" ]]; then
+  echo "ERROR: ${SCRIPT_DIR}/CortexScope not found or not executable." >&2
+  exit 1
+fi
+
+mkdir -p "${APP_DIR}" "${BIN_DIR}" "${DESKTOP_DIR}" "${ICON_DIR}"
+rm -rf "${APP_DIR:?}/"*
+cp -a "${SCRIPT_DIR}/." "${APP_DIR}/"
+chmod +x "${APP_DIR}/CortexScope"
+
+ln -sfn "${APP_DIR}/CortexScope" "${LAUNCHER}"
+if [[ -f "${APP_DIR}/icon.png" ]]; then
+  cp -f "${APP_DIR}/icon.png" "${ICON_FILE}"
+fi
+if [[ -f "${APP_DIR}/cortexscope.desktop" ]]; then
+  cp -f "${APP_DIR}/cortexscope.desktop" "${DESKTOP_FILE}"
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "${DESKTOP_DIR}" >/dev/null 2>&1 || true
+fi
+
+echo "Installed CortexScope Studio to ${APP_DIR}"
+echo "Launcher: ${LAUNCHER}"
+echo
+echo "Optional: grant non-root USB access to DAPLink / ST-Link / J-Link / WCH probes:"
+echo "  sudo cp \"${APP_DIR}/99-cortexscope-debuggers.rules\" /etc/udev/rules.d/"
+echo "  sudo udevadm control --reload-rules && sudo udevadm trigger"
+echo "  sudo usermod -aG dialout,plugdev \"\$USER\"   # then re-login"
+echo
+echo "If desktop shell libraries (GTK/WebKit2GTK) are unavailable, run: cortexscope --browser"

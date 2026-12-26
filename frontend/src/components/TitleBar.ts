@@ -9,7 +9,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${icon('Cpu',15)}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v2.5.0</small>
+   <small>v2.6.0</small>
   </div>
   <button id="conn" class="tb-chip" title="连接与流"></button>
   <i></i>
@@ -96,10 +96,12 @@ export function titleBar(){
 
  function desktop(){
   const api=window.pywebview!.api
+  const isWinChrome=new URLSearchParams(location.search).get('chrome')==='win'
   const applyMaxState=(isMax:boolean)=>{
    document.body.classList.toggle('maximized',isMax)
   }
   document.body.classList.add('desktop')
+  if(isWinChrome)document.body.classList.add('win-chrome')
   q('#win').hidden=true
   window.__onWindowState=applyMaxState
   api.is_maximized().then(applyMaxState)

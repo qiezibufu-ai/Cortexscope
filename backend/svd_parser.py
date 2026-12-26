@@ -81,17 +81,32 @@ def _expand_dim_names(name_template: str, dim_elem: ET.Element) -> List[tuple[st
 
 
 def discover_svd_files() -> List[Dict[str, str]]:
-    """Discover installed CMSIS-SVD files from STM32CubeCLT / common toolchains."""
-    patterns = [
-        r"C:\ST\STM32CubeCLT_*\STMicroelectronics_CMSIS_SVD\*.svd",
-        r"C:\Program Files\STMicroelectronics\**\*.svd",
-    ]
+    """Discover installed CMSIS-SVD files from env, user dir, and STM32CubeCLT / common toolchains."""
+    patterns: List[str] = []
+    env_dir = os.environ.get("CORTEXSCOPE_SVD_DIR", "").strip()
+    if env_dir:
+        patterns.append(os.path.join(os.path.expanduser(os.path.expandvars(env_dir)), "**", "*.svd"))
+    patterns.append(str(Path.home() / ".cortexscope" / "svd" / "**" / "*.svd"))
+    if os.name == "nt":
+        patterns += [
+            r"C:\ST\STM32CubeCLT_*\STMicroelectronics_CMSIS_SVD\*.svd",
+            r"C:\Program Files\STMicroelectronics\**\*.svd",
+        ]
+    else:
+        patterns += [
+            "/opt/st/stm32cubeclt_*/STMicroelectronics_CMSIS_SVD/*.svd",
+            "/opt/st/stm32cubeclt_*/**/*.svd",
+            "/opt/STMicroelectronics/**/*.svd",
+            "/usr/share/cmsis-svd/**/*.svd",
+            "/usr/local/share/cmsis-svd/**/*.svd",
+            str(Path.home() / "STM32CubeCLT*" / "**" / "*.svd"),
+        ]
     found: Dict[str, str] = {}
     for pattern in patterns:
         for path in glob.glob(pattern, recursive=True):
             p = Path(path)
             if p.is_file():
-                found[p.stem] = str(p)
+                found.setdefault(p.stem, str(p))
     return [{"name": name, "path": path} for name, path in sorted(found.items())]
 
 

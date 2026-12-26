@@ -1,27 +1,72 @@
-"""Offline build & packaging script for CortexScope Studio v2.
+"""Offline build & packaging script for CortexScope Studio v2 (Windows & Linux).
 
 Steps:
 1. Build frontend production bundle with Vite into `backend/web_dist`.
-2. Package Python backend + web_dist + pywebview into `dist/CortexScope/CortexScope.exe`.
-3. Optionally update `%USERPROFILE%\\Desktop\\CortexScope.lnk` with `--update-shortcut`.
+2. On Windows, compile native `backend/WinChrome.dll` via .NET `csc.exe`.
+3. Package Python backend + web_dist + pywebview into `dist/CortexScope/`.
+4. Optionally update Desktop shortcut on Windows (`--update-shortcut`).
+5. Optionally create release archives (`--archive`: `.zip` on Windows, `.tar.gz` on Linux)
+   and Debian package (`--deb` on Linux when `dpkg-deb` is available).
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import json
 import os
+import platform
+import shutil
+import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
 WEB_DIST = ROOT / "backend" / "web_dist"
-ICON = ROOT / "assets" / "icon.ico"
+ICON_ICO = ROOT / "assets" / "icon.ico"
+ICON_PNG = ROOT / "assets" / "icon.png"
 WINCHROME_CS = ROOT / "backend" / "win_chrome.cs"
 WINCHROME_DLL = ROOT / "backend" / "WinChrome.dll"
 CSC_EXE = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
-DIST_EXE = ROOT / "dist" / "CortexScope" / "CortexScope.exe"
+LINUX_PKG_DIR = ROOT / "packaging" / "linux"
+DIST_ROOT = ROOT / "dist"
+DIST_DIR = DIST_ROOT / "CortexScope"
+DIST_EXE = DIST_DIR / ("CortexScope.exe" if os.name == "nt" else "CortexScope")
+
+
+def get_version() -> str:
+    pkg_json = FRONTEND / "package.json"
+    data = json.loads(pkg_json.read_text(encoding="utf-8"))
+    ver = str(data.get("version", "2.6.0")).strip()
+    return ver or "2.6.0"
+
+
+def _arch_tag() -> str:
+    m = platform.machine().lower()
+    if m in ("x86_64", "amd64"):
+        return "x64" if os.name == "nt" else "x86_64"
+    if m in ("aarch64", "arm64"):
+        return "arm64"
+    return m or "unknown"
+
+
+def _deb_arch() -> str:
+    m = platform.machine().lower()
+    if m in ("x86_64", "amd64"):
+        return "amd64"
+    if m in ("aarch64", "arm64"):
+        return "arm64"
+    return m or "amd64"
+
+
+def run(cmd: list[str], cwd: Path) -> None:
+    print(f"[build] {' '.join(cmd)}", flush=True)
+    subprocess.run(cmd, cwd=str(cwd), check=True)
 
 
 def build_winchrome() -> None:
@@ -43,16 +88,30 @@ def build_winchrome() -> None:
         raise RuntimeError(f"Expected compiled DLL not found: {WINCHROME_DLL}")
 
 
-def run(cmd: list[str], cwd: Path) -> None:
-    print(f"[build] {' '.join(cmd)}", flush=True)
-    subprocess.run(cmd, cwd=str(cwd), check=True)
-
-
 def build_frontend() -> None:
     npm = "npm.cmd" if os.name == "nt" else "npm"
     run([npm, "run", "build"], FRONTEND)
     if not (WEB_DIST / "index.html").is_file():
         raise RuntimeError(f"Frontend build missing {WEB_DIST / 'index.html'}")
+
+
+def _copy_linux_bundle_extras() -> None:
+    if os.name == "nt":
+        return
+    if ICON_PNG.is_file():
+        shutil.copy2(ICON_PNG, DIST_DIR / "icon.png")
+    readme = ROOT / "README.md"
+    if readme.is_file():
+        shutil.copy2(readme, DIST_DIR / "README.md")
+    if LINUX_PKG_DIR.is_dir():
+        for name in ("99-cortexscope-debuggers.rules", "cortexscope.desktop", "install.sh"):
+            src = LINUX_PKG_DIR / name
+            if src.is_file():
+                dst = DIST_DIR / name
+                shutil.copy2(src, dst)
+                if name == "install.sh":
+                    mode = dst.stat().st_mode
+                    dst.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
 def build_exe() -> None:
@@ -62,28 +121,40 @@ def build_exe() -> None:
         "--noconfirm",
         "--clean",
         "--onedir",
-        "--noconsole",
         "--name", "CortexScope",
-        "--icon", str(ICON),
         "--paths", str(ROOT),
         "--add-data", f"{WEB_DIST}{sep}web_dist",
         "--add-data", f"{ROOT / 'firmware_snippets'}{sep}firmware_snippets",
-        "--add-binary", f"{WINCHROME_DLL}{sep}.",
         "--collect-all", "webview",
         "--collect-all", "elftools",
         "--hidden-import", "serial.tools.list_ports",
         "--hidden-import", "websockets.asyncio.server",
         "--hidden-import", "backend.drivers",
-        str(ROOT / "backend" / "main.py"),
     ]
+    if os.name == "nt":
+        cmd += [
+            "--noconsole",
+            "--icon", str(ICON_ICO),
+            "--add-binary", f"{WINCHROME_DLL}{sep}.",
+        ]
+    else:
+        cmd += ["--hidden-import", "webview.platforms.gtk"]
+        if importlib.util.find_spec("gi") is not None:
+            cmd += ["--collect-submodules", "gi"]
+        if ICON_PNG.is_file():
+            cmd += ["--icon", str(ICON_PNG)]
+
+    cmd.append(str(ROOT / "backend" / "main.py"))
     run(cmd, ROOT)
     if not DIST_EXE.is_file():
         raise RuntimeError(f"Expected packaged binary not found: {DIST_EXE}")
+    _copy_linux_bundle_extras()
 
 
 def update_desktop_shortcut() -> None:
     if os.name != "nt":
         return
+    ver = get_version()
     lnk = Path.home() / "Desktop" / "CortexScope.lnk"
     ps = (
         f"$sh = New-Object -ComObject WScript.Shell; "
@@ -91,17 +162,114 @@ def update_desktop_shortcut() -> None:
         f"$s.TargetPath = '{DIST_EXE}'; "
         f"$s.WorkingDirectory = '{DIST_EXE.parent}'; "
         f"$s.IconLocation = '{DIST_EXE},0'; "
-        f"$s.Description = 'CortexScope Studio v2.5.0 - Embedded Debugger & FOC Scope'; "
+        f"$s.Description = 'CortexScope Studio v{ver} - Embedded Debugger & FOC Scope'; "
         f"$s.Save(); "
         f"Write-Host 'Updated shortcut:' $s.TargetPath"
     )
     run(["powershell", "-NoProfile", "-Command", ps], ROOT)
 
 
+def create_archive() -> Path:
+    ver = get_version()
+    arch = _arch_tag()
+    if os.name == "nt":
+        out = DIST_ROOT / f"CortexScope-v{ver}-windows-{arch}.zip"
+        if out.exists():
+            out.unlink()
+        print(f"[archive] Creating {out}", flush=True)
+        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for item in sorted(DIST_DIR.rglob("*")):
+                if item.is_file():
+                    zf.write(item, item.relative_to(DIST_ROOT))
+        return out
+
+    out = DIST_ROOT / f"CortexScope-v{ver}-linux-{arch}.tar.gz"
+    if out.exists():
+        out.unlink()
+    print(f"[archive] Creating {out}", flush=True)
+    with tarfile.open(out, "w:gz") as tf:
+        tf.add(DIST_DIR, arcname=DIST_DIR.name)
+    return out
+
+
+def create_deb() -> Path:
+    if os.name == "nt":
+        raise RuntimeError("--deb is only supported on Linux.")
+    dpkg_deb = shutil.which("dpkg-deb")
+    if not dpkg_deb:
+        raise RuntimeError("dpkg-deb not found. Install dpkg-dev first.")
+
+    ver = get_version()
+    arch = _deb_arch()
+    out = DIST_ROOT / f"cortexscope_{ver}_{arch}.deb"
+    if out.exists():
+        out.unlink()
+
+    with tempfile.TemporaryDirectory(prefix="cortexscope-deb-") as tmp:
+        stage = Path(tmp) / "pkg"
+        debian_dir = stage / "DEBIAN"
+        opt_dir = stage / "opt" / "cortexscope"
+        bin_dir = stage / "usr" / "bin"
+        apps_dir = stage / "usr" / "share" / "applications"
+        icon_dir = stage / "usr" / "share" / "icons" / "hicolor" / "256x256" / "apps"
+        udev_dir = stage / "lib" / "udev" / "rules.d"
+
+        for d in (debian_dir, opt_dir.parent, bin_dir, apps_dir, icon_dir, udev_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        shutil.copytree(DIST_DIR, opt_dir, symlinks=True)
+        os.symlink("/opt/cortexscope/CortexScope", bin_dir / "cortexscope")
+
+        desktop_src = LINUX_PKG_DIR / "cortexscope.desktop"
+        if desktop_src.is_file():
+            shutil.copy2(desktop_src, apps_dir / "cortexscope.desktop")
+        if ICON_PNG.is_file():
+            shutil.copy2(ICON_PNG, icon_dir / "cortexscope.png")
+        udev_src = LINUX_PKG_DIR / "99-cortexscope-debuggers.rules"
+        if udev_src.is_file():
+            shutil.copy2(udev_src, udev_dir / "99-cortexscope-debuggers.rules")
+
+        control = (
+            "Package: cortexscope\n"
+            f"Version: {ver}\n"
+            "Section: devel\n"
+            "Priority: optional\n"
+            f"Architecture: {arch}\n"
+            "Maintainer: CortexScope <noreply@github.com>\n"
+            "Depends: libc6, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, python3-gi | libgtk-3-0\n"
+            "Recommends: openocd\n"
+            "Description: Embedded SWD/RTT Debugger and High-Speed FOC Oscilloscope\n"
+            " CortexScope Studio connects to STM32 targets via OpenOCD/DAPLink/ST-Link/J-Link\n"
+            " for live watch sampling, RTT streaming, ELF/SVD inspection, and FFT/FOC plots.\n"
+        )
+        (debian_dir / "control").write_text(control, encoding="utf-8")
+
+        postinst = (
+            "#!/bin/sh\n"
+            "set -e\n"
+            "if command -v udevadm >/dev/null 2>&1; then\n"
+            "  udevadm control --reload-rules >/dev/null 2>&1 || true\n"
+            "  udevadm trigger >/dev/null 2>&1 || true\n"
+            "fi\n"
+            "if command -v update-desktop-database >/dev/null 2>&1; then\n"
+            "  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        postinst_path = debian_dir / "postinst"
+        postinst_path.write_text(postinst, encoding="utf-8")
+        postinst_path.chmod(0o755)
+
+        run([dpkg_deb, "--build", "--root-owner-group", str(stage), str(out)], ROOT)
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip-frontend", action="store_true")
     parser.add_argument("--update-shortcut", action="store_true")
+    parser.add_argument("--archive", action="store_true", help="Create .zip (Windows) or .tar.gz (Linux) release archive")
+    parser.add_argument("--deb", action="store_true", help="Create .deb package (Linux only)")
     args = parser.parse_args()
 
     if not args.skip_frontend:
@@ -110,6 +278,12 @@ def main() -> int:
     build_exe()
     if args.update_shortcut:
         update_desktop_shortcut()
+    if args.archive:
+        arc = create_archive()
+        print(f"[build] ARCHIVE -> {arc}")
+    if args.deb:
+        deb = create_deb()
+        print(f"[build] DEB -> {deb}")
     print(f"\n[build] DONE -> {DIST_EXE}")
     return 0
 

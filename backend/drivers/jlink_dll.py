@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import glob
 import os
 import sys
@@ -12,16 +13,32 @@ from .base import BaseDebuggerClient, DebuggerCapabilities
 
 
 def discover_jlink_dll() -> Optional[str]:
-    """Find matching-architecture JLink DLL in standard SEGGER install directories."""
-    is_64bit = sys.maxsize > 2**32
-    dll_names = ["JLink_x64.dll", "JLinkARM.dll"] if is_64bit else ["JLinkARM.dll"]
-    roots = sorted(glob.glob(r"C:\Program Files\SEGGER\JLink*"), reverse=True)
-    roots += sorted(glob.glob(r"C:\Program Files (x86)\SEGGER\JLink*"), reverse=True)
-    for root in roots:
-        for dll_name in dll_names:
-            candidate = os.path.join(root, dll_name)
+    """Find matching-architecture J-Link native library in standard SEGGER install directories."""
+    if os.name == "nt":
+        is_64bit = sys.maxsize > 2**32
+        dll_names = ["JLink_x64.dll", "JLinkARM.dll"] if is_64bit else ["JLinkARM.dll"]
+        roots = sorted(glob.glob(r"C:\Program Files\SEGGER\JLink*"), reverse=True)
+        roots += sorted(glob.glob(r"C:\Program Files (x86)\SEGGER\JLink*"), reverse=True)
+        for root in roots:
+            for dll_name in dll_names:
+                candidate = os.path.join(root, dll_name)
+                if os.path.isfile(candidate):
+                    return candidate
+        return None
+
+    patterns = [
+        "/opt/SEGGER/JLink*/libjlinkarm.so",
+        "/opt/SEGGER/JLink*/libjlinkarm.so.*",
+        "/usr/lib/libjlinkarm.so*",
+        "/usr/local/lib/libjlinkarm.so*",
+    ]
+    for pat in patterns:
+        for candidate in sorted(glob.glob(pat), reverse=True):
             if os.path.isfile(candidate):
                 return candidate
+    found = ctypes.util.find_library("jlinkarm")
+    if found:
+        return found
     return None
 
 

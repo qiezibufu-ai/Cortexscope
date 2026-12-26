@@ -7,11 +7,14 @@ import asyncio
 import ctypes
 import functools
 import json
+import os
 import secrets
+import signal
 import sys
 import threading
 import time
 import urllib.parse
+import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, IO, Optional
@@ -177,9 +180,15 @@ class WindowAPI:
         self._chrome = chrome
 
     def _get_hwnd(self) -> int:
-        if not self._window or self._window.native is None:
+        if not sys.platform.startswith("win") or not self._window or self._window.native is None:
             return 0
-        return int(self._window.native.Handle.ToInt64())
+        handle = getattr(self._window.native, "Handle", None)
+        if handle is None:
+            return 0
+        try:
+            return int(handle.ToInt64())
+        except Exception:
+            return 0
 
     def start_drag(self) -> bool:
         if self._chrome is not None:
@@ -198,6 +207,15 @@ class WindowAPI:
         hwnd = self._get_hwnd()
         if hwnd and sys.platform.startswith("win"):
             return bool(ctypes.windll.user32.IsZoomed(hwnd))
+        native = self._window.native if self._window is not None else None
+        if native is not None:
+            for attr in ("is_maximized", "isMaximized"):
+                fn = getattr(native, attr, None)
+                if callable(fn):
+                    try:
+                        return bool(fn())
+                    except Exception:
+                        pass
         return False
 
     def minimize(self) -> None:
@@ -310,9 +328,35 @@ class WindowAPI:
         return path
 
 
+def _serve_until_interrupt(stop_event: threading.Event, httpd: ThreadingHTTPServer, server: CortexScopeServer) -> None:
+    shutdown_flag = threading.Event()
+
+    def _on_signal(_signum, _frame) -> None:
+        shutdown_flag.set()
+
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _on_signal)
+            except (ValueError, OSError):
+                pass
+
+    try:
+        while not shutdown_flag.is_set():
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        httpd.shutdown()
+        server.shutdown()
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CortexScope Studio v2.5.0")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v2.6.0")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
+    parser.add_argument("--browser", action="store_true", help="Serve UI locally and open it in the default web browser")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
     parser.add_argument("--ws-port", type=int, default=0, help="WebSocket port (0 = auto)")
     parser.add_argument("--elf", type=str, default="", help="ELF/AXF file to auto-parse on startup")
@@ -340,7 +384,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2.5.0] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v2.6.0] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -350,34 +394,58 @@ def main() -> int:
         params["elf"] = args.elf
     if args.workspace:
         params["workspace"] = args.workspace
+    use_win_chrome = sys.platform.startswith("win") and not args.headless and not args.browser
+    if use_win_chrome:
+        params["chrome"] = "win"
     url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
-    print(f"[CortexScope v2.5.0] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    print(f"[CortexScope v2.6.0] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2.5.0] SELF-TEST OK", flush=True)
+        print("[CortexScope v2.6.0] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
-        try:
-            while True:
-                time.sleep(0.5)
-        except KeyboardInterrupt:
-            pass
-        finally:
-            stop_event.set()
-            httpd.shutdown()
-            server.shutdown()
+        _serve_until_interrupt(stop_event, httpd, server)
         return 0
 
-    import webview
+    if args.browser:
+        webbrowser.open(url)
+        _serve_until_interrupt(stop_event, httpd, server)
+        return 0
+
+    if not sys.platform.startswith("win") and sys.platform != "darwin":
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            print(
+                "[CortexScope v2.6.0] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
+                flush=True,
+            )
+            _serve_until_interrupt(stop_event, httpd, server)
+            return 0
+
+    try:
+        import webview
+    except Exception as exc:
+        if not sys.platform.startswith("win"):
+            print(
+                f"[CortexScope v2.6.0] Desktop shell unavailable ({exc}); falling back to browser mode.",
+                flush=True,
+            )
+            webbrowser.open(url)
+            _serve_until_interrupt(stop_event, httpd, server)
+            return 0
+        stop_event.set()
+        httpd.shutdown()
+        server.shutdown()
+        raise
+
     win_state = _load_window_state()
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v2.5.0",
+        title="CortexScope Studio v2.6.0",
         url=url,
         width=win_state["width"],
         height=win_state["height"],
@@ -450,7 +518,20 @@ def main() -> int:
 
     try:
         webview.start(debug=False)
-    finally:
+    except Exception as exc:
+        if not sys.platform.startswith("win"):
+            print(
+                f"[CortexScope v2.6.0] pywebview failed to start ({exc}); falling back to browser mode.",
+                flush=True,
+            )
+            webbrowser.open(url)
+            _serve_until_interrupt(stop_event, httpd, server)
+            return 0
+        stop_event.set()
+        httpd.shutdown()
+        server.shutdown()
+        raise
+    else:
         stop_event.set()
         httpd.shutdown()
         server.shutdown()

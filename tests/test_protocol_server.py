@@ -6,6 +6,7 @@ import math
 import re
 import socket
 import struct
+import sys
 import threading
 import time
 import unittest
@@ -294,11 +295,35 @@ class TestProtocolAndServer(unittest.TestCase):
             self.assertTrue(desc)
             self.assertTrue(exts)
 
+    @unittest.skipUnless(sys.platform.startswith("win"), "WinChrome.dll is Windows-only")
     def test_winchrome_dll_loads_and_exposes_api(self):
-        from backend.main import _load_winchrome
+        from backend.main import _get_winchrome_dll, _load_winchrome
+        if not _get_winchrome_dll().is_file():
+            self.skipTest("WinChrome.dll not built in this environment")
         wc = _load_winchrome()
         for name in ("Attach", "IsMaximized", "ToggleMaximize", "Minimize", "StartDrag"):
             self.assertTrue(hasattr(wc, name), f"Missing WinChrome.{name}")
+
+    def test_cross_platform_discovery_and_window_api_safety(self):
+        from types import SimpleNamespace
+        from backend.main import WindowAPI
+        from backend.openocd_launcher import discover_openocd, discover_openocd_scripts
+        from backend.drivers.jlink_dll import discover_jlink_dll
+
+        # Discovery functions must run cleanly without raising on any OS
+        ocd = discover_openocd()
+        _ = discover_openocd_scripts(ocd)
+        _ = discover_jlink_dll()
+
+        # WindowAPI must not crash when native handle is GTK/Qt (no .Handle attribute)
+        api = WindowAPI()
+        api.set_window(SimpleNamespace(native=SimpleNamespace(is_maximized=lambda: True)))
+        self.assertEqual(api._get_hwnd(), 0)
+        self.assertTrue(api.is_maximized())
+        self.assertFalse(api.start_drag())
+
+        api.set_window(SimpleNamespace(native=SimpleNamespace(isMaximized=lambda: False)))
+        self.assertFalse(api.is_maximized())
 
     def test_workspace_crud_import_export(self):
         import tempfile
