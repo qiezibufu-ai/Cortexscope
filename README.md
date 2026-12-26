@@ -1,4 +1,8 @@
-# CortexScope Studio v2.7.0
+<p align="left">
+  <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
+</p>
+
+# CortexScope Studio v2.7.1
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -8,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v2.7.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v2.7.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_2.7.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v2.7.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v2.7.1-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v2.7.1-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_2.7.1_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v2.7.1-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -21,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_2.7.0_amd64.deb
+  sudo dpkg -i cortexscope_2.7.1_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v2.7.0-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v2.7.1-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -79,6 +83,9 @@
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **41 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.7.1 更新（全新 JetBrains 风格矢量 Logo 与透明多尺寸图标）**：
+  - 全新设计方案 A（JetBrains 芯片核心 × 示波脉冲 + 琥珀触发点）矢量图标 [icon.svg](assets/icon.svg)，通过黑白双底差分抠图生成透明圆角 `assets/icon.png`（`256×256`）与 7 尺寸 `assets/icon.ico`（`16/24/32/48/64/128/256`）；
+  - 同步替换标题栏、欢迎页 Hero、网页 `favicon.svg` 与 README 品牌标识。
 - **v2.7.0 更新（内置 xPack OpenOCD `v0.12.0-7`，开箱即用）**：
   - **内置 OpenOCD 免安装发布**：Windows 与 Linux Release 包均自动下载校验（SHA256）并完整内置 **xPack OpenOCD `v0.12.0-7`**（含 `bin/`、`libexec/` 与完整 `openocd/scripts/`，保持相对路径与符号链接完整），附带 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)（GPL-2.0-or-later）；
   - **内置优先发现与显式 `-s` 脚本目录**：`openocd_launcher.py` 按 `CORTEXSCOPE_OPENOCD_PATH`（`自定义`）→ 内置 `openocd/`（`内置`）→ 系统 `PATH`/常见目录（`系统`）的顺序发现，并在启动命令中显式传入 `-s <scripts>` 确保任何工作目录下都能找到目标脚本；

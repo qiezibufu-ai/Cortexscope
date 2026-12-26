@@ -147,12 +147,11 @@ header button, header select, header input, header .run-widget {
 .brand-mark {
   width: 22px;
   height: 22px;
-  border-radius: 5px;
-  background: var(--jb-blue);
-  color: #fff;
+  background: transparent;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
 }
 .brand-name { font-size: 13px; font-weight: 600; color: var(--jb-text); letter-spacing: -.1px; }
 #brand small, .badge {
@@ -570,15 +569,15 @@ tbody tr:hover { background: #26282e; }
   box-shadow: 0 12px 32px #0006;
 }
 .hero {
-  width: 52px;
-  height: 52px;
+  width: 60px;
+  height: 60px;
   margin: 0 auto 14px;
   display: grid;
   place-items: center;
-  border-radius: 10px;
-  background: var(--jb-selection);
-  border: 1px solid #3f5b8f;
-  color: var(--jb-blue-soft);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  filter: drop-shadow(0 6px 18px rgba(53, 116, 240, 0.28));
 }
 #welcome small { font: 10px var(--jb-mono); color: var(--jb-text-muted); letter-spacing: 1.5px; }
 h2 { font-size: 20px; color: var(--jb-text); margin: 8px 0; }

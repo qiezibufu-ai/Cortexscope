@@ -1,15 +1,16 @@
 import {state as s,send,on,emit} from '../core/store'
 import {csv} from '../core/exportCsv'
 import {btn,bind,q,icon,options,modal,input} from './ModalToast'
+import {brandLogo} from './BrandLogo'
 import {openSaveWorkspaceModal,openWorkspaceManager,initWorkspaceExport} from './WorkspaceModal'
 
 export function titleBar(){
  const h=q('header')
  h.innerHTML=`
   <div id="brand">
-   <span class="brand-mark">${icon('Cpu',15)}</span>
+   <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v2.7.0</small>
+   <small>v2.7.1</small>
   </div>
   <button id="conn" class="tb-chip" title="连接与流"></button>
   <i></i>
