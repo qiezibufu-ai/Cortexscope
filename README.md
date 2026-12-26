@@ -1,4 +1,4 @@
-# CortexScope Studio v2.4.1
+# CortexScope Studio v2.4.2
 
 面向 **STM32 + DAPLink + OpenOCD** 重构的离线嵌入式变量调试与高速 FOC 波形分析桌面应用。
 
@@ -41,7 +41,10 @@
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **29 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **30 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.4.2 更新**：
+  - **修复示波器 `Auto` 模式无波形与残留提示**：当默认触发源（如未启动 SWD 采样时的 `CH1`）无数据时自动对齐到有数据的显示通道，`Auto` 自由运行下始终按最新活动通道窗口渲染并清除陈旧 `Roll 过快 · 切 Auto` 角标；
+  - **升级高速流时间戳为滑动窗口 PLL（消除波形错位/拉扁挤压）**：替代按单次 `recv()` 包线性摊平算法，消除 RTT 环形缓冲回绕拆分及 USB 轮询抖动导致的水平畸变，支持暂停恢复与动态变速平滑收敛。
 - **v2.4.1 更新**：
   - **工作区管理增强**：新增独立「工作区管理」与「保存工作区」弹窗，支持 JSON 文件**导入**（自动校验/包络解包、重名自动编号、可选导入后自动加载）、**导出**（已存或当前工作区独立导出为 `.json`）、**内联重命名**（兼容 Windows 仅改大小写）与**行内两步确认删除**；
   - **元数据与原生对话框**：列表展示变量数、面板数、采样率、目标芯片、ELF 名、修改时间与损坏标记（双击快速加载），桌面端接入 `pywebview` 原生 JSON 文件选择与保存对话框。

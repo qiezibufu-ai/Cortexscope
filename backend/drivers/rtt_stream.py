@@ -11,11 +11,12 @@ Supported protocols for FOC / high-rate embedded telemetry:
 
 from __future__ import annotations
 
+from collections import deque
 import socket
 import struct
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from .base import BaseStreamSource
 
@@ -265,29 +266,40 @@ class FrameStreamDecoder:
 
 
 class _ChunkTimestamper:
-    """Assigns monotonic timestamps: exact `idx / Fs` when fixed Fs is given,
-    otherwise spreads bursty TCP/USB recv() frames linearly across the chunk interval."""
+    """Assigns strictly monotonic timestamps:
+    - Fixed Fs mode: exact `idx / Fs` (honoring sequence gaps).
+    - Auto clock mode: sliding-window rate estimator + gentle PLL phase lock
+      so ring-buffer wrap splits or USB polling jitter never squash/stretch waves."""
 
     def __init__(self, sample_rate_hz: float, t0: float):
         self.sample_rate_hz = float(sample_rate_hz) if sample_rate_hz and sample_rate_hz > 0 else 0.0
         self.t0 = t0
         self._initialized = False
-        self._prev_t = 0.0
         self._start_t = 0.0
         self._sample_idx = 0
+        self._cursor_t = 0.0
+        self._last_recv_t = 0.0
+        self._est_dt = 0.0
+        self._last_step = 0.0
+        self._hist: Deque[Tuple[float, int]] = deque()
+        self._hist_frames = 0
 
-    def stamp(self, frames: List[List[float]], gaps: List[int]) -> List[Tuple[float, List[float]]]:
+    def stamp(
+        self,
+        frames: List[List[float]],
+        gaps: List[int],
+        now_t: Optional[float] = None,
+    ) -> List[Tuple[float, List[float]]]:
         if not frames:
             return []
-        now_t = max(0.0, time.perf_counter() - self.t0)
-        if not self._initialized:
-            self._initialized = True
-            if self.sample_rate_hz > 0.0:
-                self._start_t = max(0.0, now_t - len(frames) / self.sample_rate_hz)
-            else:
-                self._prev_t = max(0.0, now_t - 0.01)
+        if now_t is None:
+            now_t = max(0.0, time.perf_counter() - self.t0)
+        n = len(frames)
 
         if self.sample_rate_hz > 0.0:
+            if not self._initialized:
+                self._initialized = True
+                self._start_t = max(0.0, now_t - n / self.sample_rate_hz)
             inv_fs = 1.0 / self.sample_rate_hz
             out: List[Tuple[float, List[float]]] = []
             for vals, gap in zip(frames, gaps):
@@ -297,12 +309,79 @@ class _ChunkTimestamper:
                 self._sample_idx += 1
             return out
 
-        end_t = max(self._prev_t + 1e-6, now_t)
-        n = len(frames)
-        step = (end_t - self._prev_t) / n
-        start_t = self._prev_t
-        self._prev_t = end_t
-        return [(start_t + (i + 1) * step, vals) for i, vals in enumerate(frames)]
+        if not self._initialized:
+            self._initialized = True
+            step = max(1e-5, min(0.01, 0.01 / n))
+            start_t = max(0.0, now_t - n * step)
+            out = []
+            cursor = start_t
+            for vals, gap in zip(frames, gaps):
+                if gap > 0:
+                    cursor += gap * step
+                cursor += step
+                out.append((cursor, vals))
+            self._cursor_t = cursor
+            self._last_step = step
+            self._last_recv_t = now_t
+            self._hist.append((now_t, n))
+            self._hist_frames = n
+            return out
+
+        if (now_t - self._last_recv_t) > 0.45:
+            # Stream paused and resumed: reset window and jump cursor forward cleanly
+            fallback_dt = self._est_dt if self._est_dt > 0.0 else (self._last_step or 0.001)
+            self._hist.clear()
+            self._hist_frames = 0
+            self._cursor_t = max(self._cursor_t, now_t - n * fallback_dt)
+            self._hist.append((now_t, n))
+            self._hist_frames = n
+            step = fallback_dt
+        else:
+            self._hist_frames += n
+            self._hist.append((now_t, self._hist_frames))
+            while len(self._hist) > 2 and (now_t - self._hist[0][0]) > 0.8:
+                self._hist.popleft()
+
+            win_dt = now_t - self._hist[0][0]
+            win_n = self._hist_frames - self._hist[0][1]
+            if win_dt >= 0.04 and win_n > 0:
+                measured_dt = max(1e-6, min(1.0, win_dt / win_n))
+                if self._est_dt <= 0.0:
+                    self._est_dt = measured_dt
+                elif abs(measured_dt - self._est_dt) / self._est_dt > 0.25:
+                    self._est_dt = 0.5 * self._est_dt + 0.5 * measured_dt
+                else:
+                    self._est_dt = 0.85 * self._est_dt + 0.15 * measured_dt
+
+            if self._est_dt > 0.0:
+                dt = self._est_dt
+            elif (now_t - self._last_recv_t) >= 0.005:
+                dt = max(1e-5, min(0.01, (now_t - self._last_recv_t) / n))
+            else:
+                dt = self._last_step or 0.001
+
+            total_slots = n + sum(g for g in gaps if g > 0)
+            err = now_t - (self._cursor_t + total_slots * dt)
+            if err > 0.25:
+                self._cursor_t = max(self._cursor_t, now_t - total_slots * dt)
+                step = dt
+            elif err < -0.25:
+                step = dt * 0.85
+            else:
+                adj = max(-0.03 * dt, min(0.03 * dt, err * 0.08 / max(total_slots, 1)))
+                step = dt + adj
+
+        out = []
+        cursor = self._cursor_t
+        for vals, gap in zip(frames, gaps):
+            if gap > 0:
+                cursor += gap * step
+            cursor += step
+            out.append((cursor, vals))
+        self._cursor_t = cursor
+        self._last_step = step
+        self._last_recv_t = now_t
+        return out
 
 
 class RTTStreamSource(BaseStreamSource):

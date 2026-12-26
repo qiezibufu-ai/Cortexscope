@@ -74,9 +74,19 @@ export const scope:PluginManifest={
     tr.rearm(trigBuf())
    }
   }
+  function ensureTrigSrc(preferActive=false){
+   if(!traces.length)return
+   const cur=find(p.src)
+   const needAlign=!cur||(p.srcLocked!=='1'&&!traces.includes(cur))||(preferActive&&(!cur.buf.count||!traces.includes(cur)))
+   if(needAlign){
+    const next=traces.find(a=>a.buf.count>0)||traces[0]
+    p.src=next.chId
+   }
+  }
   function switchToAutoLock(){
    delete p.modeLocked
    p.mode='Auto'
+   ensureTrigSrc(true)
    if(Number.isFinite(lastActMid))p.level=String(Number(lastActMid.toFixed(4)))
    reset()
    setup()
@@ -93,6 +103,7 @@ export const scope:PluginManifest={
    if(p.traces===undefined&&all.length)p.traces=all.slice(0,3).map(chKey).join(',')
    const selected=new Set((p.traces||'').split(',').filter(Boolean))
    traces=all.filter(c=>selected.has(chKey(c))||selected.has(c.chId))
+   ensureTrigSrc(false)
    const spanChoices=SPANS.includes(p.span)?SPANS:[...SPANS,p.span]
    const paused=hold||!!frozen
    tools.innerHTML=`<div class="row scope-ch-row"><div class="chip-strip">${all.map(c=>`<button class="chip ${traces.includes(c)?'lit':''}" style="--ch:${c.color}" title="${c.chId} · ${esc(c.name)}" data-ch="${esc(chKey(c))}">${c.chId} ${esc(c.name.replace(/^foc\./,''))}</button>`).join('')}</div><div class="scope-acts">${select('span',spanChoices)}${select('ymode',['Shared','Stacked'])}${btn('hold',paused?'Play':'Radio',paused?'波形已暂停，点击恢复实时跟随':'正在实时跟随最新波形（点击暂停/冻结）',paused?'恢复跟随':'跟随中',paused?'follow-btn paused':'follow-btn live')}${btn('auto','Expand','自动 Y 轴并居中触发电平','AutoSet')}${btn('cursor','Crosshair','A/B 游标','',p.cursor==='1'?'active':'')}${btn('snap','Camera','导出 PNG')}</div></div><div class="row trig-row"><small>MODE</small>${select('mode',['Roll','Auto','Normal','Single'])}${select('edge',['Rising','Falling'])}${pick('src')}${field('level','电平',0)}${field('hyst','迟滞',0)}${field('pre','前置%',30)}${field('holdoff','Holdoff ms',0)}${btn('arm','RefreshCw','重置触发并返回实时跟随','Rearm')}<small class="status"></small></div>`
@@ -101,7 +112,18 @@ export const scope:PluginManifest={
    const spanSel=tools.querySelector<HTMLSelectElement>('select[name="span"]')
    if(spanSel)spanSel.addEventListener('change',()=>maybeAutoMode(parseSpan(spanSel.value)))
    const modeSel=tools.querySelector<HTMLSelectElement>('select[name="mode"]')
-   if(modeSel)modeSel.addEventListener('change',()=>{p.modeLocked='1';reset()})
+   if(modeSel)modeSel.addEventListener('change',()=>{
+    p.mode=modeSel.value
+    p.modeLocked='1'
+    if(p.mode!=='Roll')ensureTrigSrc(true)
+    reset();setup()
+   })
+   const srcSel=tools.querySelector<HTMLSelectElement>('select[name="src"]')
+   if(srcSel)srcSel.addEventListener('change',()=>{
+    p.src=srcSel.value
+    p.srcLocked='1'
+    tr.rearm(trigBuf())
+   })
    tools.querySelectorAll<HTMLButtonElement>('[data-ch]').forEach(b=>b.onclick=()=>{
     const id=b.dataset.ch!,set=new Set((p.traces||'').split(',').filter(Boolean))
     if(set.has(id))set.delete(id);else set.add(id)
@@ -110,6 +132,12 @@ export const scope:PluginManifest={
    bind(tools,{
     auto:()=>{
      delete p.range;delete p.mid
+     if(p.mode!=='Roll'){
+      const prev=p.src
+      ensureTrigSrc(true)
+      const sEl=tools.querySelector<HTMLSelectElement>('select[name="src"]')
+      if(sEl&&p.src!==prev)sEl.value=p.src
+     }
      if(Number.isFinite(lastActMid))p.level=String(Number(lastActMid.toFixed(4)))
      const lvEl=tools.querySelector<HTMLInputElement>('input[name="level"]')
      if(lvEl)lvEl.value=p.level
@@ -179,20 +207,18 @@ export const scope:PluginManifest={
   }
   return life(()=>{reset();setup()},(c,w,h)=>{
    grid(c,w,h)
-   const b=refBuf(),status=statusEl
-   if(!b?.count||!traces.length){
+   const status=statusEl
+   const activeTraces=traces.filter(a=>a.buf.count>0)
+   if(!traces.length||!activeTraces.length){
     strip.style.left='0%';strip.style.width='0%'
+    if(status){status.textContent='';status.classList.remove('clickable','amber');status.title=''}
     text(c,'选择通道 · 等待采样',w/2,h/2,undefined,'center')
     return
    }
-   let first=b.time(b.first),last=b.time()
-   if(p.mode==='Roll'){
-    for(const a of traces){
-     if(a.buf.count){
-      first=Math.min(first,a.buf.time(a.buf.first))
-      last=Math.max(last,a.buf.time())
-     }
-    }
+   let first=activeTraces[0].buf.time(activeTraces[0].buf.first),last=activeTraces[0].buf.time()
+   for(const a of activeTraces){
+    first=Math.min(first,a.buf.time(a.buf.first))
+    last=Math.max(last,a.buf.time())
    }
    const duration=Math.max(1e-9,last-first)
    if(!hold&&!frozen){
@@ -225,12 +251,22 @@ export const scope:PluginManifest={
       windowStart=last-span
      }
     }else{
-     const tb=trigBuf()!
+     const tb=find(p.src)?.buf
      const pre=Math.max(0,Math.min(1,+p.pre/100))
      const ho=Math.max(0,(+p.holdoff||0)*0.001)
-     const hit=tr.scan(tb,p.mode,p.edge,+p.level,Math.abs(+p.hyst),span*(1-pre),ho)
+     const tbValid=!!tb&&tb.count>0&&tb.time()>=last-Math.max(span*4,1.5)
+     let hit:number|undefined
+     if(tbValid){
+      hit=tr.scan(tb!,p.mode,p.edge,+p.level,Math.abs(+p.hyst),span*(1-pre),ho)
+     }else{
+      tr.state=p.mode==='Auto'?'AUTO':'ARMED'
+     }
      if(hit===undefined&&p.mode!=='Auto'){
-      if(status)status.textContent=tr.state
+      if(status){
+       status.textContent=tbValid?tr.state:'等待触发源数据'
+       status.classList.remove('clickable','amber')
+       status.title=''
+      }
       return
      }
      windowStart=hit===undefined?last-span:hit-span*pre

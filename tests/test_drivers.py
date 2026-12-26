@@ -16,7 +16,7 @@ from backend.drivers import (
 )
 from backend.drivers.gdb_rsp import decode_rle
 from backend.drivers.openocd_tcl import _parse_rtt_channels, compute_auto_rtt_poll_ms
-from backend.drivers.rtt_stream import CUSTOM_SYNC, JUSTFLOAT_TAIL, FrameStreamDecoder
+from backend.drivers.rtt_stream import CUSTOM_SYNC, JUSTFLOAT_TAIL, FrameStreamDecoder, _ChunkTimestamper
 from backend.memory_packer import MemoryBlock, BlockVariable
 
 
@@ -370,6 +370,55 @@ class TestDrivers(unittest.TestCase):
         self.assertEqual(compute_auto_rtt_poll_ms(2.0, 2048), 45)
         self.assertEqual(compute_auto_rtt_poll_ms(2.0, 4096), 50)
         self.assertEqual(compute_auto_rtt_poll_ms(2.0, 512), 25)
+
+    def test_chunk_timestamper_pll_wraparound_uniformity(self):
+        ts = _ChunkTimestamper(0.0, 0.0)
+        frames_30 = [[float(i)] for i in range(30)]
+        gaps_30 = [0] * 30
+
+        # 1. Steady 1000 Hz stream delivered in 30 ms polls for 0.6 s
+        all_t = []
+        for k in range(20):
+            now_t = (k + 1) * 0.030
+            out = ts.stamp(frames_30, gaps_30, now_t=now_t)
+            all_t.extend(t for t, _ in out)
+
+        # Verify strictly monotonic & steady mean step within +-5% of 1.0 ms
+        for i in range(1, len(all_t)):
+            self.assertGreater(all_t[i], all_t[i - 1])
+        steady_steps = [all_t[i] - all_t[i - 1] for i in range(len(all_t) - 180, len(all_t))]
+        mean_steady = sum(steady_steps) / len(steady_steps)
+        self.assertAlmostEqual(mean_steady, 0.001, delta=0.00005)
+
+        # 2. Severe ring-buffer wrap-around split: 12 frames at +30.0 ms, 18 frames at +30.5 ms
+        split_t = []
+        out_a = ts.stamp([[0.0]] * 12, [0] * 12, now_t=0.6300)
+        out_b = ts.stamp([[0.0]] * 18, [0] * 18, now_t=0.6305)
+        split_t.extend(t for t, _ in out_a)
+        split_t.extend(t for t, _ in out_b)
+        split_steps = [split_t[i] - split_t[i - 1] for i in range(1, len(split_t))]
+        self.assertGreater(min(split_steps), 0.0)
+        self.assertLess(max(split_steps) / min(split_steps), 1.15)
+        self.assertGreater(split_t[0], all_t[-1])
+
+        # 3. Stream pause (1.0 s) and resume: clean monotonic jump near resumed wall time
+        prev_end = split_t[-1]
+        resumed = ts.stamp(frames_30, gaps_30, now_t=1.6605)
+        resumed_t = [t for t, _ in resumed]
+        self.assertGreater(resumed_t[0], prev_end)
+        self.assertAlmostEqual(resumed_t[-1], 1.6605, delta=0.08)
+
+        # 4. Dynamic rate doubling: 1 kHz -> 2 kHz (60 frames per 30 ms poll) over ~1.0 s
+        frames_60 = [[0.0]] * 60
+        gaps_60 = [0] * 60
+        dbl_last = []
+        for k in range(34):
+            now_t = 1.6605 + (k + 1) * 0.030
+            out = ts.stamp(frames_60, gaps_60, now_t=now_t)
+            dbl_last = [t for t, _ in out]
+        dbl_steps = [dbl_last[i] - dbl_last[i - 1] for i in range(1, len(dbl_last))]
+        mean_dbl = sum(dbl_steps) / len(dbl_steps)
+        self.assertAlmostEqual(mean_dbl, 0.0005, delta=0.000075)
 
 
 if __name__ == "__main__":
