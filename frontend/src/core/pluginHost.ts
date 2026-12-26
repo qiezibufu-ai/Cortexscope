@@ -1,7 +1,8 @@
-import {state as s,on,emit} from './store'
-import {btn,bind,q,icon} from '../components/ModalToast'
+import {state as s,on,emit,log} from './store'
+import {btn,bind,q,icon,pluginIcon,esc} from '../components/ModalToast'
 import {brandLogo} from '../components/BrandLogo'
-import type {Layout,PluginManifest,Instance,Config} from './types'
+import {createPluginApi} from './pluginSdk'
+import type {Layout,PluginManifest,Instance,Config,ExternalPluginError,UserPluginFile} from './types'
 import {
  SNAP_PRESETS,
  applySeamResize,
@@ -20,7 +21,22 @@ import {fft} from '../plugins/fftSpectrum'
 import {tuner} from '../plugins/liveTuner'
 import {gauge} from '../plugins/gaugeMeter'
 
-export const registry:PluginManifest[]=[scope,vector,xy,fft,tuner,gauge]
+export const registry:PluginManifest[]=[
+ {...scope,builtin:true},
+ {...vector,builtin:true},
+ {...xy,builtin:true},
+ {...fft,builtin:true},
+ {...tuner,builtin:true},
+ {...gauge,builtin:true,continuousRender:true},
+]
+export const builtinRegistry=registry
+export let externalRegistry:PluginManifest[]=[]
+export let externalErrors:ExternalPluginError[]=[]
+export const allPlugins=():PluginManifest[]=>[...builtinRegistry,...externalRegistry]
+export const getPlugin=(kind:string)=>allPlugins().find(m=>m.kind===kind)
+const KIND_RE=/^[a-zA-Z0-9_-]{2,48}$/
+let pluginApi=createPluginApi(()=>markDirty())
+let syncSeq=0
 const stage=q('#stage'),dock=q('#dock')
 const mounted=new Map<Layout,{instance:Instance;box:HTMLElement;tab:HTMLButtonElement;destroy:()=>void}>()
 const preMaxRect=new WeakMap<Layout,Rect>()
@@ -282,12 +298,12 @@ function startSnapAssist(presetId:string,filledSlotIndex:number,placedLayout:Lay
   }
 
   for(const cand of candidates){
-   const manifest=registry.find(m=>m.kind===cand.kind)!
+   const manifest=getPlugin(cand.kind)
    const card=document.createElement('button')
    card.type='button'
    card.className='sa-card'
    const sub=summarizeWindow(cand)
-   card.innerHTML=`<span class="sa-ico">${icon(cand.kind,18)}</span><span class="sa-meta"><strong>${manifest.title}</strong><small>${sub}</small></span>`
+   card.innerHTML=`<span class="sa-ico">${manifest?pluginIcon(manifest,18):icon('Boxes',18)}</span><span class="sa-meta"><strong>${esc(manifest?.title||cand.kind)}</strong><small>${esc(sub)}</small></span>`
    card.onclick=()=>{
     cand.fold=false
     cand.max=false
@@ -400,13 +416,75 @@ function tile(){
  dirty=true
 }
 
+function safeWrapInstance(kind:string,contentEl:HTMLElement,factory:()=>Partial<Instance>|Instance):Instance{
+ let inner:Partial<Instance>|null=null
+ let broken=false
+ let logged=false
+ const fail=(stageName:string,err:unknown)=>{
+  broken=true
+  const msg=err instanceof Error?(err.message||String(err)):String(err)
+  if(!logged){logged=true;log(`[Plugin ${kind}] ${stageName} error: ${msg}`,0)}
+  contentEl.innerHTML=`<div class="plugin-error"><strong>插件运行异常 · ${esc(kind)}</strong><small>${esc(stageName)}: ${esc(msg)}</small><button type="button" data-retry>重试</button></div>`
+  const retryBtn=contentEl.querySelector<HTMLButtonElement>('[data-retry]')
+  if(retryBtn){
+   retryBtn.onclick=()=>{
+    broken=false;logged=false;inner=null
+    contentEl.replaceChildren()
+    init()
+    const inst=inner as Partial<Instance>|null
+    try{inst?.onChannelsChanged?.()}catch(e){fail('onChannelsChanged',e)}
+    dirty=true
+   }
+  }
+ }
+ const init=()=>{
+  if(broken)return
+  try{
+   inner=factory()||{}
+   inner.onInit?.()
+  }catch(e){fail('onInit',e)}
+ }
+ return {
+  onInit:init,
+  onChannelsChanged(){
+   if(broken||!inner)return
+   try{inner.onChannelsChanged?.()}catch(e){fail('onChannelsChanged',e)}
+  },
+  onRender(){
+   if(broken||!inner)return
+   try{inner.onRender?.()}catch(e){fail('onRender',e)}
+  },
+  onResize(){
+   if(broken||!inner)return
+   try{inner.onResize?.()}catch(e){fail('onResize',e)}
+  },
+  onDestroy(){
+   try{inner?.onDestroy?.()}catch(e){log(`[Plugin ${kind}] onDestroy error: ${String(e)}`,0)}
+   inner=null
+  },
+ }
+}
+
+function missingInstance(kind:string,contentEl:HTMLElement):Instance{
+ const render=()=>{
+  contentEl.innerHTML=`<div class="plugin-missing">${icon('Boxes',24)}<strong>插件未安装：${esc(kind)}</strong><small>将对应 .js 文件放入 ~/.cortexscope/plugins/ 或在侧边栏「工作区插件」导入后点击重载。</small></div>`
+ }
+ return {onInit:render,onChannelsChanged(){},onRender(){},onResize(){},onDestroy(){contentEl.replaceChildren()}}
+}
+
 function mount(l:Layout){
- const m=registry.find(m=>m.kind===l.kind)!,box=document.createElement('section'),tab=document.createElement('button')
+ const m=getPlugin(l.kind)
+ const box=document.createElement('section'),tab=document.createElement('button')
  box.className='window'
+ const titleTxt=m?m.title:`缺失插件 · ${l.kind}`
+ const icoHtml=m?pluginIcon(m,15):icon('Boxes',15)
  const handles=DIRS.map(d=>`<div class="rh rh-${d}" data-dir="${d}"></div>`).join('')
- box.innerHTML=`<div class="frame"><div class="bar">${icon(l.kind)}<strong>${m.title}</strong><i></i>${btn('fold','PanelRightClose','折叠至右侧')}${btn('max','Expand','最大化 / 还原')}${btn('remove','X','关闭插件')}</div><div class="content"></div></div>${handles}`
- stage.append(box);tab.innerHTML=icon(l.kind);tab.title=m.title;dock.append(tab)
- const instance=m.create(q('.content',box),l.cfg)
+ box.innerHTML=`<div class="frame"><div class="bar">${icoHtml}<strong>${esc(titleTxt)}</strong><i></i>${btn('fold','PanelRightClose','折叠至右侧')}${btn('max','Expand','最大化 / 还原')}${btn('remove','X','关闭插件')}</div><div class="content"></div></div>${handles}`
+ stage.append(box);tab.innerHTML=icoHtml;tab.title=titleTxt;dock.append(tab)
+ const contentEl=q('.content',box)
+ const instance=m
+  ?(m.builtin?m.create(contentEl,l.cfg,pluginApi) as Instance:safeWrapInstance(l.kind,contentEl,()=>m.create(contentEl,l.cfg,pluginApi)))
+  :missingInstance(l.kind,contentEl)
  const observer=new ResizeObserver(()=>{instance.onResize();dirty=true})
  function destroy(){
   observer.disconnect()
@@ -625,9 +703,71 @@ export function openPlugin(kind:string,cfg:Config={}){
  empty()
 }
 
+export async function syncExternalPlugins(items:UserPluginFile[]){
+ const mySeq=++syncSeq
+ const builtinKinds=new Set(builtinRegistry.map(m=>m.kind))
+ const prevByKind=new Map(externalRegistry.map(m=>[m.kind,m]))
+ const nextList:PluginManifest[]=[]
+ const nextErrors:ExternalPluginError[]=[]
+ const seenKinds=new Set<string>()
+
+ for(const item of items){
+  try{
+   const mod=await import(/* @vite-ignore */ item.url)
+   const raw=mod?.default
+   if(!raw||typeof raw!=='object')throw new Error('缺少 export default 插件清单对象')
+   const kind=String(raw.kind||'').trim()
+   if(!KIND_RE.test(kind))throw new Error(`kind 无效 (${kind||'空'})，需匹配 /^[a-zA-Z0-9_-]{2,48}$/`)
+   if(builtinKinds.has(kind))throw new Error(`kind "${kind}" 与内置插件冲突`)
+   if(seenKinds.has(kind))throw new Error(`kind "${kind}" 与其他外部插件重复`)
+   const title=String(raw.title||'').trim()
+   if(!title)throw new Error('缺少插件标题 title')
+   if(typeof raw.create!=='function')throw new Error('缺少 create(root, cfg, api) 函数')
+   seenKinds.add(kind)
+   nextList.push({
+    kind,
+    title,
+    description:String(raw.description||'外部插件'),
+    version:raw.version?String(raw.version):undefined,
+    author:raw.author?String(raw.author):undefined,
+    iconSvg:typeof raw.iconSvg==='string'?raw.iconSvg:undefined,
+    continuousRender:!!raw.continuousRender,
+    builtin:false,
+    sourceFile:item.filename,
+    sourceUrl:item.url,
+    create:raw.create.bind(raw),
+   })
+  }catch(e){
+   const msg=e instanceof Error?(e.message||String(e)):String(e)
+   nextErrors.push({filename:item.filename,error:msg})
+   log(`[Plugin Load] ${item.filename}: ${msg}`,0)
+  }
+ }
+
+ if(mySeq!==syncSeq)return
+ externalRegistry=nextList
+ externalErrors=nextErrors
+ const nextByKind=new Map(externalRegistry.map(m=>[m.kind,m]))
+
+ // Hot-remount updated external plugins, upgrade placeholders, downgrade deleted plugins
+ for(const l of [...s.layout]){
+  if(builtinKinds.has(l.kind))continue
+  const prev=prevByKind.get(l.kind)
+  const next=nextByKind.get(l.kind)
+  if(prev?.sourceUrl!==next?.sourceUrl){
+   const old=mounted.get(l)
+   if(old)old.destroy()
+   mount(l)
+  }
+ }
+ dirty=true
+ emit('plugins-registry')
+}
+
 export function host(){
+ pluginApi=createPluginApi(markDirty)
  stage.innerHTML=`
-  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v2.7.1</small><h2>开始调试</h2><p>连接 STM32 (DAPLink / OpenOCD) 并导入 ELF / SVD 开始实时调试</p>${btn('connect','PlugZap','连接 OpenOCD (DAPLink)','连接 OpenOCD (DAPLink)','primary')}<div class="row">${btn('elf','FileCode2','导入 ELF 镜像','导入 ELF 镜像')}${btn('scope','Plus','添加示波器','添加示波器')}</div></div>
+  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v2.8.0</small><h2>开始调试</h2><p>连接 STM32 (DAPLink / OpenOCD) 并导入 ELF / SVD 开始实时调试</p>${btn('connect','PlugZap','连接 OpenOCD (DAPLink)','连接 OpenOCD (DAPLink)','primary')}<div class="row">${btn('elf','FileCode2','导入 ELF 镜像','导入 ELF 镜像')}${btn('scope','Plus','添加示波器','添加示波器')}</div></div>
   <div class="stage-seams"></div>
   <div class="snap-preview" hidden></div>
   <div class="snap-bar"></div>
@@ -649,6 +789,7 @@ export function host(){
  bind(stage,{connect:()=>emit('connect'),elf:()=>emit('open-elf'),scope:()=>openPlugin('scope')})
  on('tile',tile)
  on('channels',()=>{mounted.forEach(x=>x.instance.onChannelsChanged());dirty=true})
+ on('plugins-files',()=>{void syncExternalPlugins(s.userPlugins)})
  on('restore',()=>{
   dismissAssist()
   closeFlyout(true)
@@ -669,16 +810,16 @@ export function host(){
   const now=performance.now()
   const ver=s.dataVersion
   if(!dirty&&ver===lastRenderedVer){
-   let hasScope=false,hasGauge=false
+   let hasScope=false,hasCont=false
    mounted.forEach((_,l)=>{
     if(l.fold)return
     if(l.kind==='scope')hasScope=true
-    else if(l.kind==='gauge')hasGauge=true
+    else if(getPlugin(l.kind)?.continuousRender)hasCont=true
    })
    const liveScope=hasScope&&(s.sampling||!!s.stream)
    if(!liveScope){
-    // Gauge needle damping finishes gracefully at low rate while data is idle
-    if(!hasGauge||now-lastGaugeTick<60)return
+    // Plugins with continuousRender (e.g. damped gauge) animate smoothly at low rate while idle
+    if(!hasCont||now-lastGaugeTick<60)return
     lastGaugeTick=now
    }
   }

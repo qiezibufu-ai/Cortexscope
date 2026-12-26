@@ -1,4 +1,4 @@
-import type {Env,Config,Spec,WatchVar,StreamChannel,SymbolNode,SVDPeripheral,ServerEvent,WorkspaceState,WorkspaceSummary,Layout,RttControlBlock,RttScanInfo,StreamStats} from './types'
+import type {Env,Config,Spec,WatchVar,StreamChannel,SymbolNode,SVDPeripheral,ServerEvent,WorkspaceState,WorkspaceSummary,Layout,RttControlBlock,RttScanInfo,StreamStats,UserPluginFile} from './types'
 import {Client} from './wsClient'
 import {RingBuffer} from './ringBuffer'
 import {compile} from './mathExpr'
@@ -37,6 +37,8 @@ export const state={
  workspaceItems:[] as WorkspaceSummary[],
  currentWorkspace:'',
  lastExport:null as {name:string;payload:WorkspaceState}|null,
+ pluginDir:'',
+ userPlugins:[] as UserPluginFile[],
  symbols:[] as SymbolNode[],
  peripherals:[] as SVDPeripheral[],
  watch:[] as WatchVar[],
@@ -589,6 +591,12 @@ function receive(e:ServerEvent){
   toast(e.renamed?`已导入工作区 "${e.name}"（同名已自动编号）`:`已导入工作区 "${e.name}"`);break
  case 'workspace_export_data':
   s.lastExport={name:e.name,payload:e.payload};emit('workspace-export');return
+ case 'plugins_list':
+  s.pluginDir=e.dir;s.userPlugins=e.items||[];emit('plugins-files');return
+ case 'plugin_imported':
+  toast(`已导入外部插件：${e.filename}`);return
+ case 'plugin_deleted':
+  toast(`已删除外部插件：${e.filename}`);return
  case 'openocd_log':
   return log(e.level+' '+e.text,1)
  case 'rtt_text':
@@ -636,6 +644,7 @@ export function start(){
   s.online=true
   send({cmd:'get_env'})
   send({cmd:'list_workspaces'})
+  send({cmd:'list_plugins'})
   if(s.watch.length)watch(specs())
   if(!startupDone){
    startupDone=true

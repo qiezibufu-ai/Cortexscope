@@ -286,6 +286,7 @@ class TestProtocolAndServer(unittest.TestCase):
             *WindowAPI.ELF_FILE_TYPES,
             *WindowAPI.SVD_FILE_TYPES,
             *WindowAPI.WORKSPACE_FILE_TYPES,
+            *WindowAPI.PLUGIN_FILE_TYPES,
             "CSV Files (*.csv)",
             "CortexScope Workspace (*.json)",
             "All files (*.*)",
@@ -403,6 +404,100 @@ class TestProtocolAndServer(unittest.TestCase):
             self.assertEqual(cmd[0], str(bundled_exe))
             self.assertEqual(cmd[1:3], ["-s", str(scripts_dir)])
             self.assertEqual(cmd[3:5], ["-f", "interface/cmsis-dap.cfg"])
+
+    def test_user_plugins_rpc_and_http_serving(self):
+        import tempfile
+        import urllib.error
+        import urllib.request
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend.main import _start_http_server
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            plugins_dir = tmp / "plugins"
+            web_dir = tmp / "web_dist"
+            web_dir.mkdir(parents=True)
+            (web_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+
+            sample_js = "export default { kind: 'demo_ext', title: 'Demo', description: 'ok', create() { return {} } };\n"
+
+            async def run():
+                port = _free_port()
+                server = CortexScopeServer(flush_interval_s=0.05)
+
+                async def recv_until(ws, target_type, timeout=1.5):
+                    deadline = asyncio.get_running_loop().time() + timeout
+                    seen = []
+                    while asyncio.get_running_loop().time() < deadline:
+                        msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                        seen.append(msg)
+                        if msg.get("type") == target_type:
+                            return msg
+                    raise AssertionError(f"Did not receive {target_type}; seen={seen}")
+
+                with patch("backend.server.PLUGINS_DIR", plugins_dir):
+                    httpd, http_port = _start_http_server(web_dir, 0)
+                    try:
+                        async with websockets.serve(server.ws_handler, "127.0.0.1", port):
+                            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                                # 1. Initial list is empty
+                                await ws.send(json.dumps({"cmd": "list_plugins"}))
+                                lst0 = await recv_until(ws, "plugins_list")
+                                self.assertEqual(lst0["items"], [])
+
+                                # 2. Reject invalid extension
+                                await ws.send(json.dumps({
+                                    "cmd": "import_plugin",
+                                    "filename": "bad.py",
+                                    "content": "print(1)",
+                                }))
+                                err_ext = await recv_until(ws, "error")
+                                self.assertIn(".js", err_ext["message"])
+
+                                # 3. Import valid plugin (path traversal stripped safely to basename)
+                                await ws.send(json.dumps({
+                                    "cmd": "import_plugin",
+                                    "filename": "../demo_ext.js",
+                                    "content": sample_js,
+                                }))
+                                imp = await recv_until(ws, "plugin_imported")
+                                self.assertEqual(imp["filename"], "demo_ext.js")
+                                lst1 = await recv_until(ws, "plugins_list")
+                                self.assertEqual(len(lst1["items"]), 1)
+                                url_path = lst1["items"][0]["url"]
+                                self.assertTrue(url_path.startswith("/user-plugins/demo_ext.js?v="))
+
+                                # 4. HTTP serves ESM JS with no-store cache headers
+                                with urllib.request.urlopen(f"http://127.0.0.1:{http_port}{url_path}") as resp:
+                                    self.assertEqual(resp.status, 200)
+                                    self.assertIn("javascript", resp.headers.get("Content-Type", ""))
+                                    self.assertIn("no-store", resp.headers.get("Cache-Control", ""))
+                                    self.assertEqual(resp.read().decode("utf-8"), sample_js)
+
+                                # 5. HTTP rejects traversal and missing/non-js paths
+                                for bad_path in (
+                                    "/user-plugins/%2e%2e/secret.js",
+                                    "/user-plugins/.hidden.js",
+                                    "/user-plugins/missing.js",
+                                    "/user-plugins/demo_ext.txt",
+                                ):
+                                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                                        urllib.request.urlopen(f"http://127.0.0.1:{http_port}{bad_path}")
+                                    self.assertEqual(ctx.exception.code, 404)
+
+                                # 6. Delete plugin removes file and HTTP now returns 404
+                                await ws.send(json.dumps({"cmd": "delete_plugin", "filename": "demo_ext.js"}))
+                                del_msg = await recv_until(ws, "plugin_deleted")
+                                self.assertEqual(del_msg["filename"], "demo_ext.js")
+                                lst2 = await recv_until(ws, "plugins_list")
+                                self.assertEqual(lst2["items"], [])
+                    finally:
+                        httpd.shutdown()
+                        httpd.server_close()
+                server.shutdown()
+
+            asyncio.run(run())
 
     def test_workspace_crud_import_export(self):
         import tempfile

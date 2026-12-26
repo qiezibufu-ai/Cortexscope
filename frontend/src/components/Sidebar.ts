@@ -1,7 +1,8 @@
-import {q,input,bind,btn,icon,options,esc,toast} from './ModalToast'
+import {q,input,bind,btn,icon,pluginIcon,options,esc,toast} from './ModalToast'
 import {state as s,send,on,add,emit} from '../core/store'
 import type {Spec,SymbolNode,Driver,Protocol} from '../core/types'
-import {registry,openPlugin} from '../core/pluginHost'
+import {builtinRegistry,externalRegistry,externalErrors,openPlugin} from '../core/pluginHost'
+import {AGENT_PLUGIN_PROMPT} from '../core/pluginSdk'
 
 interface Branch{text:string;children?:Branch[];spec?:Spec;hint?:string}
 function symbol(c:SymbolNode):Branch{
@@ -383,7 +384,97 @@ export function sidebar(){
  on('connect',()=>show(2));on('open-elf',()=>show(0))
  tree(panels[0],false);tree(panels[1],true);connection(panels[2])
  const p=panels[3]
- p.innerHTML=registry.map(m=>`<button class="card">${icon(m.kind,20)}<div>${m.title}<small>${m.description}</small></div><i></i>${icon('Plus')}</button>`).join('')+btn('tile','LayoutGrid','自动平铺','自动平铺')
- registry.forEach((m,i)=>(p.children[i] as HTMLElement).onclick=()=>openPlugin(m.kind))
- bind(p,{tile:()=>emit('tile')})
+ let confirmDelFile=''
+ let confirmDelTimer=0
+ const openSdkPromptModal=()=>{
+  const d=document.createElement('dialog')
+  d.innerHTML=`<form><h3>外部插件 AI 开发规范 (SDK v2.8.0)</h3><p class="sdk-dir-hint">插件目录：${esc(s.pluginDir||'~/.cortexscope/plugins')}</p><textarea class="sdk-prompt-box" readonly>${esc(AGENT_PLUGIN_PROMPT)}</textarea><div class="row end"><button type="button" data-copy class="primary">复制规范</button><button type="button" data-close>关闭</button></div></form>`
+  document.body.append(d)
+  d.onclose=()=>d.remove()
+  q('[data-close]',d).onclick=()=>d.close()
+  const ta=q<HTMLTextAreaElement>('.sdk-prompt-box',d)
+  q('[data-copy]',d).onclick=async()=>{
+   try{
+    await navigator.clipboard.writeText(AGENT_PLUGIN_PROMPT)
+    toast('已复制 AI 插件开发规范')
+   }catch{
+    ta.select()
+    document.execCommand('copy')
+    toast('已复制 AI 插件开发规范')
+   }
+  }
+  d.showModal()
+ }
+ const importPluginFlow=async()=>{
+  if(window.pywebview?.api?.pick_plugin_file){
+   const picked=await window.pywebview.api.pick_plugin_file()
+   if(picked)send({cmd:'import_plugin',path:picked})
+   return
+  }
+  const fi=document.createElement('input')
+  fi.type='file'
+  fi.accept='.js,.mjs,application/javascript,text/javascript'
+  fi.onchange=async()=>{
+   const file=fi.files?.[0]
+   if(!file)return
+   const content=await file.text()
+   send({cmd:'import_plugin',filename:file.name,content})
+  }
+  fi.click()
+ }
+ const renderPlugins=()=>{
+  const builtinHtml=builtinRegistry.map((m,i)=>`<button class="card" data-builtin="${i}">${pluginIcon(m,20)}<div>${esc(m.title)}<small>${esc(m.description)}</small></div><i></i>${icon('Plus')}</button>`).join('')
+  const extCardsHtml=externalRegistry.length
+   ?externalRegistry.map((m,i)=>{
+     const fn=m.sourceFile||''
+     const armed=confirmDelFile===fn
+     return `<div class="ext-plugin-card"><button type="button" class="card" data-ext="${i}">${pluginIcon(m,20)}<div>${esc(m.title)}<span class="ext-badge">外</span><small>${esc(m.description)}</small></div><i></i>${icon('Plus')}</button><button type="button" class="ext-plugin-del ${armed?'confirm':''}" data-del="${esc(fn)}" title="${armed?'再次点击确认删除':'删除外部插件'}">${armed?'确认':icon('Trash2',13)}</button></div>`
+    }).join('')
+   :(externalErrors.length?'':`<div class="ext-plugin-empty">暂无外部插件<br>放入 <code>~/.cortexscope/plugins/*.js</code> 或点击「导入 .js」</div>`)
+  const errHtml=externalErrors.map(e=>`<div class="ext-plugin-err"><strong>${esc(e.filename)}</strong><small>${esc(e.error)}</small></div>`).join('')
+  p.innerHTML=
+   builtinHtml+
+   btn('tile','LayoutGrid','自动平铺','自动平铺')+
+   `<div class="ext-plugin-head"><span>外部插件 (${externalRegistry.length})</span></div>`+
+   `<div class="ext-plugin-actions">`+
+   `<button type="button" data-id="impPlug" title="导入本地 .js / .mjs 插件">${icon('Upload',12)}导入 .js</button>`+
+   `<button type="button" data-id="relPlug" title="重新扫描并热重载外部插件">${icon('RefreshCw',12)}重载</button>`+
+   `<button type="button" data-id="dirPlug" title="打开 ~/.cortexscope/plugins 插件目录">${icon('FolderOpen',12)}目录</button>`+
+   `<button type="button" data-id="sdkPlug" title="查看并复制 AI Agent 插件开发规范">${icon('FileCode2',12)}AI 规范</button>`+
+   `</div>`+
+   errHtml+
+   extCardsHtml
+  p.querySelectorAll<HTMLButtonElement>('[data-builtin]').forEach(el=>{
+   el.onclick=()=>openPlugin(builtinRegistry[Number(el.dataset.builtin)].kind)
+  })
+  p.querySelectorAll<HTMLButtonElement>('[data-ext]').forEach(el=>{
+   el.onclick=()=>openPlugin(externalRegistry[Number(el.dataset.ext)].kind)
+  })
+  p.querySelectorAll<HTMLButtonElement>('[data-del]').forEach(el=>{
+   el.onclick=e=>{
+    e.stopPropagation()
+    const fn=el.dataset.del||''
+    if(!fn)return
+    if(confirmDelFile===fn){
+     confirmDelFile=''
+     clearTimeout(confirmDelTimer)
+     send({cmd:'delete_plugin',filename:fn})
+    }else{
+     confirmDelFile=fn
+     clearTimeout(confirmDelTimer)
+     confirmDelTimer=window.setTimeout(()=>{confirmDelFile='';renderPlugins()},3500)
+     renderPlugins()
+    }
+   }
+  })
+  bind(p,{
+   tile:()=>emit('tile'),
+   impPlug:()=>{void importPluginFlow()},
+   relPlug:()=>send({cmd:'list_plugins'}),
+   dirPlug:()=>send({cmd:'open_plugins_dir'}),
+   sdkPlug:openSdkPromptModal,
+  })
+ }
+ renderPlugins()
+ on('plugins-registry',renderPlugins)
 }

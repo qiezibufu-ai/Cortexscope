@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v2.7.1
+# CortexScope Studio v2.8.0
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v2.7.1-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v2.7.1-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_2.7.1_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v2.7.1-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v2.8.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v2.8.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_2.8.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v2.8.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_2.7.1_amd64.deb
+  sudo dpkg -i cortexscope_2.8.0_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v2.7.1-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v2.8.0-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -77,12 +77,25 @@
 - **6 个内置可视化插件**：Oscilloscope（Min-Max 降采样、边沿触发、A/B 游标、时间轴拖拽、PNG 快照）、FOC Vector（SVPWM 六边形扇区 + α-β 轨迹圆）、XY Phase Plot、FFT 频谱（Hann 窗 + 峰值与谐波）、Live Tuner（在线写参滑块/开关）、Gauge 指针仪表盘。
 - **100% 离线**：前端经 Vite + TypeScript 编译（`58 KB` JS / `10 KB` CSS），零外部 CDN 依赖。
 
+## 免编译外部插件系统（AI Agent 友好）
+
+CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件**，让用户或任意 AI Agent 只需往 `~/.cortexscope/plugins/` 放入一个 `.js` / `.mjs` 文件即可立即加载使用：
+
+- 侧边栏 **工作区插件** 面板内置 **导入 .js / 重载 / 目录 / AI 规范** 按钮，可一键复制标准开发规范喂给任意 Agent。
+- 完整 TypeScript 声明与可直接运行的示例见 [cortexscope-plugin.d.ts](plugin_sdk/cortexscope-plugin.d.ts) 与 [bldc_duty_monitor.js](plugin_sdk/examples/bldc_duty_monitor.js)（已随 Windows / Linux 发行包一同分发至 `plugin_sdk/`）。
+- 宿主对外部插件实行完整的 `try/catch` 故障隔离与 `iconSvg` XSS 过滤，单个插件异常绝不影响示波器或主进程。
+
 ## 目录结构
 
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **41 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **42 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.8.0 更新（免编译外部插件系统与 Runtime Plugin SDK）**：
+  - **零编译热加载插件架构**：后端新增 `~/.cortexscope/plugins/` 扫描、`/user-plugins/<name>.js` 无缓存 ESM 服务（防路径穿越校验）及 `list_plugins` / `import_plugin` / `delete_plugin` / `open_plugins_dir` WebSocket RPC，支持 `pywebview` 原生 `.js/.mjs` 文件选择器与浏览器回退；
+  - **稳定 Runtime Plugin SDK**：新增 `pluginSdk.ts`（`window.CortexScope` + `create(root, cfg, api)` 注入）、[cortexscope-plugin.d.ts](plugin_sdk/cortexscope-plugin.d.ts) 与 [bldc_duty_monitor.js](plugin_sdk/examples/bldc_duty_monitor.js) 示例插件（随发行包分发至 `plugin_sdk/`）；
+  - **故障隔离与自定义图标安全**：支持外部插件自定义 `iconSvg`（自动剔除危险标签与事件属性）、缺图标回退默认图标、`try/catch` 隔离运行异常（单窗口错误卡片 + 重试按钮），工作区遇到缺失插件自动显示占位提示；插件热更新时自动重载对应窗口；
+  - **侧边栏外部插件管理与 AI 规范复制**：工作区插件面板新增外部插件列表（行内两步删除、加载错误展示）及「导入 .js / 重载 / 目录 / AI 规范」操作栏，一键复制开发 Prompt 供任意 Agent 使用；同步升级 `cortex-plugin-developer` Skill。
 - **v2.7.1 更新（全新 JetBrains 风格矢量 Logo 与透明多尺寸图标）**：
   - 全新设计方案 A（JetBrains 芯片核心 × 示波脉冲 + 琥珀触发点）矢量图标 [icon.svg](assets/icon.svg)，通过黑白双底差分抠图生成透明圆角 `assets/icon.png`（`256×256`）与 7 尺寸 `assets/icon.ico`（`16/24/32/48/64/128/256`）；
   - 同步替换标题栏、欢迎页 Hero、网页 `favicon.svg` 与 README 品牌标识。

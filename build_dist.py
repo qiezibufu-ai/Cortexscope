@@ -119,6 +119,12 @@ def build_frontend() -> None:
 def _copy_common_extras() -> None:
     if THIRD_PARTY_LICENSES.is_file():
         shutil.copy2(THIRD_PARTY_LICENSES, DIST_DIR / "THIRD_PARTY_LICENSES.md")
+    sdk_dir = ROOT / "plugin_sdk"
+    if sdk_dir.is_dir():
+        dst_sdk = DIST_DIR / "plugin_sdk"
+        if dst_sdk.exists():
+            shutil.rmtree(dst_sdk)
+        shutil.copytree(sdk_dir, dst_sdk)
     if os.name == "nt":
         return
     if ICON_PNG.is_file():

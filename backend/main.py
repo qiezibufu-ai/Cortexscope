@@ -26,6 +26,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from backend import server as _backend_server
 from backend.server import CortexScopeServer
 
 WINDOW_STATE_PATH = Path.home() / ".cortexscope" / "window_state.json"
@@ -106,6 +107,52 @@ def _save_window_state(window, is_max: bool, normal_bounds: Optional[dict] = Non
 class _QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         return
+
+    def _try_serve_user_plugin(self, send_body: bool) -> bool:
+        parsed_path = urllib.parse.urlsplit(self.path).path
+        prefix = "/user-plugins/"
+        if not parsed_path.startswith(prefix):
+            return False
+        raw_name = urllib.parse.unquote(parsed_path[len(prefix):])
+        if (
+            not raw_name
+            or "/" in raw_name
+            or "\\" in raw_name
+            or ".." in raw_name
+            or raw_name.startswith(".")
+            or not raw_name.lower().endswith((".js", ".mjs"))
+        ):
+            self.send_error(404, "Plugin not found")
+            return True
+        root = _backend_server.PLUGINS_DIR.resolve()
+        target = root / raw_name
+        if target.parent != root or not target.is_file():
+            self.send_error(404, "Plugin not found")
+            return True
+        try:
+            payload = target.read_bytes()
+        except OSError:
+            self.send_error(404, "Plugin unreadable")
+            return True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/javascript; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        if send_body:
+            self.wfile.write(payload)
+        return True
+
+    def do_GET(self) -> None:
+        if self._try_serve_user_plugin(True):
+            return
+        super().do_GET()
+
+    def do_HEAD(self) -> None:
+        if self._try_serve_user_plugin(False):
+            return
+        super().do_HEAD()
 
 
 def _start_http_server(web_dir: Path, port: int) -> tuple[ThreadingHTTPServer, int]:
@@ -242,6 +289,7 @@ class WindowAPI:
     ELF_FILE_TYPES = ("ELF AXF Firmware (*.elf;*.axf)", "All files (*.*)")
     SVD_FILE_TYPES = ("CMSIS SVD Files (*.svd)", "All files (*.*)")
     WORKSPACE_FILE_TYPES = ("CortexScope Workspace (*.json)", "All files (*.*)")
+    PLUGIN_FILE_TYPES = ("CortexScope Plugin (*.js;*.mjs)", "All files (*.*)")
 
     def pick_elf_file(self) -> str:
         if not self._window:
@@ -273,6 +321,17 @@ class WindowAPI:
         result = self._window.create_file_dialog(
             dialog_type,
             file_types=self.WORKSPACE_FILE_TYPES,
+        )
+        return result[0] if result else ""
+
+    def pick_plugin_file(self) -> str:
+        if not self._window:
+            return ""
+        import webview
+        dialog_type = getattr(getattr(webview, "FileDialog", None), "OPEN", webview.OPEN_DIALOG)
+        result = self._window.create_file_dialog(
+            dialog_type,
+            file_types=self.PLUGIN_FILE_TYPES,
         )
         return result[0] if result else ""
 
@@ -354,7 +413,7 @@ def _serve_until_interrupt(stop_event: threading.Event, httpd: ThreadingHTTPServ
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CortexScope Studio v2.7.1")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v2.8.0")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--browser", action="store_true", help="Serve UI locally and open it in the default web browser")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
@@ -384,7 +443,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2.7.1] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v2.8.0] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -398,14 +457,14 @@ def main() -> int:
     if use_win_chrome:
         params["chrome"] = "win"
     url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
-    print(f"[CortexScope v2.7.1] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    print(f"[CortexScope v2.8.0] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2.7.1] SELF-TEST OK", flush=True)
+        print("[CortexScope v2.8.0] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
@@ -420,7 +479,7 @@ def main() -> int:
     if not sys.platform.startswith("win") and sys.platform != "darwin":
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             print(
-                "[CortexScope v2.7.1] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
+                "[CortexScope v2.8.0] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
                 flush=True,
             )
             _serve_until_interrupt(stop_event, httpd, server)
@@ -431,7 +490,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v2.7.1] Desktop shell unavailable ({exc}); falling back to browser mode.",
+                f"[CortexScope v2.8.0] Desktop shell unavailable ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)
@@ -445,7 +504,7 @@ def main() -> int:
     win_state = _load_window_state()
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v2.7.1",
+        title="CortexScope Studio v2.8.0",
         url=url,
         width=win_state["width"],
         height=win_state["height"],
@@ -521,7 +580,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v2.7.1] pywebview failed to start ({exc}); falling back to browser mode.",
+                f"[CortexScope v2.8.0] pywebview failed to start ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)

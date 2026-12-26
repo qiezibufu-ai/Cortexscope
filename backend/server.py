@@ -8,13 +8,14 @@ import ctypes
 import json
 import math
 import os
+import subprocess
 import sys
 import threading
 import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import websockets
 from websockets.asyncio.server import ServerConnection
@@ -44,6 +45,8 @@ from backend.svd_parser import SVDParser, discover_svd_files
 
 WORKSPACE_DIR = Path.home() / ".cortexscope" / "workspaces"
 _WORKSPACE_MAX_BYTES = 5 * 1024 * 1024
+PLUGINS_DIR = Path.home() / ".cortexscope" / "plugins"
+_PLUGIN_MAX_BYTES = 2 * 1024 * 1024
 _WIN_RESERVED_NAMES = frozenset({
     "CON", "PRN", "AUX", "NUL",
     *(f"COM{i}" for i in range(1, 10)),
@@ -580,6 +583,69 @@ class CortexScopeServer:
             raise ValueError("无效的工作区文件：rate 必须是数字")
         return payload, env_name
 
+    @staticmethod
+    def _safe_plugin_filename(raw: str) -> str:
+        base = _path_basename(str(raw or ""))
+        if not base or base.startswith("."):
+            raise ValueError("插件文件名无效")
+        lower = base.lower()
+        if lower.endswith(".mjs"):
+            ext = ".mjs"
+            stem_raw = base[:-4]
+        elif lower.endswith(".js"):
+            ext = ".js"
+            stem_raw = base[:-3]
+        else:
+            raise ValueError("仅支持 .js 或 .mjs 插件文件")
+        stem = "".join(c for c in stem_raw.replace(" ", "_") if c.isalnum() or c in ("-", "_")).strip("._-")
+        if not stem:
+            raise ValueError("插件文件名无效")
+        if stem.upper() in _WIN_RESERVED_NAMES:
+            stem = f"plugin_{stem}"
+        return f"{stem}{ext}"
+
+    @staticmethod
+    def _plugin_path(filename: str) -> Path:
+        PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
+        if not filename or "/" in filename or "\\" in filename or filename.startswith("."):
+            raise ValueError(f"Invalid plugin filename: {filename}")
+        root = PLUGINS_DIR.resolve()
+        target = root / filename
+        if target.parent != root:
+            raise ValueError(f"Invalid plugin filename: {filename}")
+        return target
+
+    def _list_plugins_payload(self) -> Dict[str, Any]:
+        PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
+        items: List[Dict[str, Any]] = []
+        for p in sorted(PLUGINS_DIR.iterdir(), key=lambda x: x.name.lower()):
+            if not p.is_file() or p.name.startswith("."):
+                continue
+            if p.suffix.lower() not in (".js", ".mjs"):
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            items.append({
+                "filename": p.name,
+                "url": f"/user-plugins/{quote(p.name)}?v={st.st_mtime_ns}",
+                "mtime": int(st.st_mtime),
+                "size": int(st.st_size),
+            })
+        return {"type": "plugins_list", "dir": str(PLUGINS_DIR), "items": items}
+
+    @staticmethod
+    def _open_plugins_dir() -> str:
+        PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            os.startfile(str(PLUGINS_DIR))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(PLUGINS_DIR)])
+        else:
+            subprocess.Popen(["xdg-open", str(PLUGINS_DIR)])
+        return str(PLUGINS_DIR)
+
     def _list_workspaces_payload(self) -> Dict[str, Any]:
         WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
         items: List[Dict[str, Any]] = []
@@ -937,6 +1003,61 @@ class CortexScopeServer:
                     await self._send_json(ws, {"type": "workspace_data", "name": final_name, "payload": payload_obj})
             except Exception as exc:
                 await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"导入工作区失败：{exc}"})
+
+        elif cmd == "list_plugins":
+            await self._send_json(ws, self._list_plugins_payload())
+
+        elif cmd == "import_plugin":
+            try:
+                src_path_raw = str(data.get("path", "")).strip()
+                content_raw = data.get("content")
+                filename_raw = str(data.get("filename", "")).strip()
+                if src_path_raw:
+                    src_path = Path(src_path_raw)
+                    if not src_path.is_file():
+                        raise ValueError(f"找不到文件：{src_path_raw}")
+                    if src_path.stat().st_size > _PLUGIN_MAX_BYTES:
+                        raise ValueError("插件文件过大（超过 2 MB）")
+                    safe_name = self._safe_plugin_filename(filename_raw or src_path.name)
+                    raw_text = src_path.read_text(encoding="utf-8")
+                elif isinstance(content_raw, str):
+                    encoded = content_raw.encode("utf-8")
+                    if len(encoded) > _PLUGIN_MAX_BYTES:
+                        raise ValueError("插件文件过大（超过 2 MB）")
+                    safe_name = self._safe_plugin_filename(filename_raw)
+                    raw_text = content_raw
+                else:
+                    raise ValueError("未提供插件文件路径或内容")
+                if not raw_text.strip():
+                    raise ValueError("插件文件内容为空")
+                out_path = self._plugin_path(safe_name)
+                tmp_path = PLUGINS_DIR / f".{safe_name}.tmp"
+                tmp_path.write_text(raw_text, encoding="utf-8", newline="\n")
+                os.replace(tmp_path, out_path)
+                await self._send_json(ws, {"type": "plugin_imported", "filename": safe_name, "path": str(out_path)})
+                await self._send_json(ws, self._list_plugins_payload())
+            except Exception as exc:
+                await self._send_json(ws, {"type": "error", "scope": "plugin", "message": f"导入插件失败：{exc}"})
+
+        elif cmd == "delete_plugin":
+            try:
+                safe_name = self._safe_plugin_filename(str(data.get("filename", "")))
+                target_path = self._plugin_path(safe_name)
+                if not target_path.is_file():
+                    await self._send_json(ws, {"type": "error", "scope": "plugin", "message": f"插件 '{safe_name}' 不存在。"})
+                else:
+                    target_path.unlink()
+                    await self._send_json(ws, {"type": "plugin_deleted", "filename": safe_name})
+                    await self._send_json(ws, self._list_plugins_payload())
+            except Exception as exc:
+                await self._send_json(ws, {"type": "error", "scope": "plugin", "message": f"删除插件失败：{exc}"})
+
+        elif cmd == "open_plugins_dir":
+            try:
+                pdir = await loop.run_in_executor(None, self._open_plugins_dir)
+                await self._send_json(ws, {"type": "notice", "message": f"已打开插件目录：{pdir}"})
+            except Exception as exc:
+                await self._send_json(ws, {"type": "error", "scope": "plugin", "message": f"打开插件目录失败：{exc}"})
 
         else:
             await self._send_json(ws, {"type": "error", "scope": "rpc", "message": f"Unknown command: {cmd}"})

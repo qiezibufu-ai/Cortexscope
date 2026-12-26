@@ -80,12 +80,47 @@ export type Config=Record<string,string>
 export interface Layout{kind:string;x:number;y:number;w:number;h:number;fold:boolean;max:boolean;cfg:Config}
 export interface WorkspaceSummary{name:string;mtime:number;size:number;var_count:number;panel_count:number;rate:number;elf_name:string;target:string;valid:boolean}
 export interface WorkspaceState{schemaVersion?:number;elfPath?:string;svdPath?:string;vars:Spec[];layout:Layout[];rate:number;height:number;settings:Config}
+export interface UserPluginFile{filename:string;url:string;mtime:number;size:number}
+export interface ExternalPluginError{filename:string;error:string}
+export interface ChannelSnapshot{chId:string;name:string;color:string;unit:string;value:number;min:number;max:number;isStream:boolean;writable:boolean;address?:string;type?:string}
+export interface PluginAPI{
+ sdkVersion:string
+ channels():ChannelSnapshot[]
+ find(idOrName:string):ChannelSnapshot|undefined
+ latest(idOrName:string):number
+ history(idOrName:string,maxPoints?:number):{t:number;v:number}[]
+ range(idOrName:string,spanSec:number):{t:number;v:number}[]
+ write(idOrName:string,value:number,immediate?:boolean):'sent'|'queued'
+ dataVersion():number
+ status():{online:boolean;driver:string;targetState:string;sampling:boolean;stream:string;actualWatchHz:number;actualStreamHz:number}
+ chart(root:HTMLElement,cfg:Config):{tools:HTMLElement;canvas:HTMLCanvasElement;pick:(key:string,index?:number,label?:string,optional?:boolean)=>string;field:(key:string,label:string,value:number|string)=>string;select:(key:string,values:(number|string)[])=>string;life:(setup:()=>void,draw:(c:CanvasRenderingContext2D,w:number,h:number)=>void,change?:(key:string)=>void)=>Instance}
+ draw:{line:(c:CanvasRenderingContext2D,color:string,x:number,y:number,X:number,Y:number,width?:number)=>void;text:(c:CanvasRenderingContext2D,t:string,x:number,y:number,color?:string,align?:CanvasTextAlign,size?:number)=>void;grid:(c:CanvasRenderingContext2D,w:number,h:number)=>void;trail:(c:CanvasRenderingContext2D,points:number[][],color:string)=>void}
+ fmt(n:number,d?:number):string
+ esc(v:unknown):string
+ markDirty():void
+ toast(message:string,error?:boolean):void
+ log(message:string):void
+ theme:{bg:string;panel:string;elevated:string;border:string;borderStrong:string;text:string;textSecondary:string;textMuted:string;blue:string;blueSoft:string;green:string;orange:string;cyan:string;red:string;purple:string;palette:string[]}
+}
 export interface Instance{onInit():void;onChannelsChanged():void;onRender():void;onResize():void;onDestroy():void}
-export interface PluginManifest{kind:string;title:string;description:string;create:(root:HTMLElement,cfg:Config)=>Instance}
+export interface PluginManifest{
+ kind:string
+ title:string
+ description:string
+ version?:string
+ author?:string
+ iconSvg?:string
+ continuousRender?:boolean
+ builtin?:boolean
+ sourceFile?:string
+ sourceUrl?:string
+ create:(root:HTMLElement,cfg:Config,api?:PluginAPI)=>Partial<Instance>|Instance
+}
 export interface Env{stm32_targets:string[];svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;openocd_source?:'bundled'|'env'|'system'|'missing';jlink_dll:string|null}
 export type Driver='openocd_tcl'|'openocd_telnet'|'gdb_rsp'|'jlink'
 export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text'
-export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'openocd_stop'|'read_registers'|'list_workspaces'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'}|
+export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'openocd_stop'|'read_registers'|'list_workspaces'|'list_plugins'|'open_plugins_dir'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'}|
+{cmd:'import_plugin';path?:string;filename?:string;content?:string}|{cmd:'delete_plugin';filename:string}|
 {cmd:'reconnect_all';ocd?:{interface:string;target:string;speed_khz:number};conn?:{driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string};was_sampling?:boolean}|
 {cmd:'set_watch';vars:Spec[]}|{cmd:'start_sampling';rate:number}|({cmd:'write_var';value:number;reqId?:number}&Spec)|
 {cmd:'connect_debugger';driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string}|
@@ -108,10 +143,12 @@ export type ServerEvent=({error?:string})&(
 {type:'elf_symbols'|'elf_reloaded';symbols:SymbolNode[];count:number;path:string;rtt_cb?:RttControlBlock|null;sections:{name:string;address:string;size:number;writable:boolean}[]}|
 {type:'svd_peripherals';peripherals:SVDPeripheral[];device:string;path:string}|({type:'env_info'}&Env)|
 {type:'workspaces_list';names:string[];items?:WorkspaceSummary[]}|{type:'workspace_saved';name:string;path:string}|{type:'workspace_data';name:string;payload:WorkspaceState}|{type:'workspace_deleted';name:string}|{type:'workspace_renamed';old_name:string;new_name:string}|{type:'workspace_export_data';name:string;payload:WorkspaceState}|{type:'workspace_imported';name:string;original_name:string;renamed:boolean;path:string}|
+{type:'plugins_list';dir:string;items:UserPluginFile[]}|{type:'plugin_imported';filename:string;path:string}|{type:'plugin_deleted';filename:string}|
 {type:'error'|'elf_error';message:string;scope?:string}|{type:'notice';message:string})
 declare global{
  interface Window{
   __onWindowState?:(maximized:boolean)=>void
+  CortexScope?:{sdkVersion:string;api:PluginAPI}
   pywebview?:{
    api:{
     start_drag():Promise<boolean>
@@ -122,6 +159,7 @@ declare global{
     pick_elf_file():Promise<string>
     pick_svd_file():Promise<string>
     pick_workspace_file():Promise<string>
+    pick_plugin_file():Promise<string>
     save_text_file(name:string,data:string,label?:string):Promise<string>
     open_save_file(name:string,label?:string):Promise<{handle:string;path:string}>
     write_save_chunk(handle:string,text:string):Promise<boolean>

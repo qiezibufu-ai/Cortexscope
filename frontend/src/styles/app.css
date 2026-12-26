@@ -1191,6 +1191,141 @@ dialog input, dialog select { width: 210px; }
 .ocd-src-badge.live { background: #263829; color: var(--jb-green-text); }
 .ocd-src-badge.amber { background: #42311e; color: var(--jb-orange); }
 
+/* ===== External Runtime Plugins & SDK ===== */
+.ext-plugin-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 0 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--jb-border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--jb-text-secondary);
+}
+.ext-plugin-actions {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin: 4px 0 8px;
+}
+.ext-plugin-actions button {
+  height: 26px;
+  font-size: 11px;
+  padding: 0 4px;
+  gap: 3px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-editor);
+  color: var(--jb-text-secondary);
+}
+.ext-plugin-actions button:hover {
+  background: var(--jb-selection);
+  border-color: var(--jb-blue-soft);
+  color: var(--jb-text);
+}
+.ext-plugin-card {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  margin: 6px 0;
+}
+.ext-plugin-card .card {
+  margin: 0;
+  flex: 1;
+}
+.ext-plugin-del {
+  width: 28px;
+  flex: none;
+  border: 1px solid var(--jb-border);
+  background: var(--jb-bg-editor);
+  color: var(--jb-text-muted);
+  border-radius: 6px;
+}
+.ext-plugin-del:hover {
+  border-color: var(--jb-red);
+  color: var(--jb-red);
+  background: #3a2325;
+}
+.ext-plugin-del.confirm {
+  width: auto;
+  padding: 0 7px;
+  font-size: 11px;
+  border-color: var(--jb-red);
+  background: #5a2628;
+  color: #ffcccc;
+}
+.ext-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 4px;
+  font: 600 10px var(--jb-mono);
+  border-radius: 3px;
+  background: #263829;
+  color: var(--jb-green-text);
+  vertical-align: middle;
+}
+.ext-plugin-err {
+  margin: 6px 0;
+  padding: 7px 9px;
+  border: 1px solid #6b3336;
+  border-left: 3px solid var(--jb-red);
+  border-radius: 5px;
+  background: #2a1d1e;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.ext-plugin-err strong { color: #f28b82; display: block; margin-bottom: 2px; }
+.ext-plugin-err small { color: var(--jb-text-secondary); display: block; line-height: 1.35; }
+.ext-plugin-empty {
+  padding: 10px;
+  border: 1px dashed var(--jb-border-strong);
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--jb-text-muted);
+  text-align: center;
+}
+.plugin-error, .plugin-missing {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px;
+  text-align: center;
+  color: var(--jb-text-muted);
+}
+.plugin-error strong { color: var(--jb-red); font-size: 13px; }
+.plugin-error small, .plugin-missing small { max-width: 340px; line-height: 1.45; overflow-wrap: anywhere; }
+.plugin-error button {
+  margin-top: 4px;
+  border-color: var(--jb-border-strong);
+  background: var(--jb-bg-panel);
+  color: var(--jb-text);
+  padding: 0 12px;
+}
+.plugin-error button:hover { background: var(--jb-blue); border-color: var(--jb-blue); color: #fff; }
+.sdk-prompt-box {
+  width: min(640px, 82vw);
+  height: 300px;
+  resize: vertical;
+  padding: 10px;
+  font: 12px/1.45 var(--jb-mono);
+  color: var(--jb-text);
+  background: var(--jb-bg-editor);
+  border: 1px solid var(--jb-border-strong);
+  border-radius: 5px;
+  user-select: text;
+}
+.sdk-dir-hint {
+  font: 11px var(--jb-mono);
+  color: var(--jb-text-muted);
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 #alerts { position: fixed; bottom: 32px; right: 14px; pointer-events: none; z-index: 99999; }
 #alerts div {
   max-width: 420px;

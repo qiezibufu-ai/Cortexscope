@@ -1,6 +1,30 @@
 import {createElement,Activity,Boxes,Cpu,Cable,PanelsTopLeft,Play,Square,Save,FolderOpen,Download,Upload,Pencil,Check,LayoutGrid,Minus,Maximize2,X,Plus,Trash2,RefreshCw,RotateCcw,ChevronDown,ChevronRight,Terminal,Camera,Crosshair,SlidersHorizontal,ChartNoAxesColumn,Orbit,Gauge,AudioWaveform,PanelRightClose,Settings2,Search,Radio,PlugZap,Expand,FileCode2,Unplug,ArrowUpRight,PackageOpen} from 'lucide'
 const glyphs={Activity,Boxes,Cpu,Cable,PanelsTopLeft,Play,Square,Save,FolderOpen,Download,Upload,Pencil,Check,LayoutGrid,Minus,Maximize2,X,Plus,Trash2,RefreshCw,RotateCcw,ChevronDown,ChevronRight,Terminal,Camera,Crosshair,SlidersHorizontal,fft:ChartNoAxesColumn,vector:Orbit,gauge:Gauge,scope:AudioWaveform,tuner:SlidersHorizontal,xy:Crosshair,PanelRightClose,Settings2,Search,Radio,PlugZap,Expand,FileCode2,Unplug,ArrowUpRight,PackageOpen}
-export const icon=(name:string,size=15)=>{const el=createElement(glyphs[name as keyof typeof glyphs]);el.setAttribute('width',String(size));el.setAttribute('height',String(size));return el.outerHTML}
+export const icon=(name:string,size=15)=>{const g=glyphs[name as keyof typeof glyphs]||Boxes;const el=createElement(g);el.setAttribute('width',String(size));el.setAttribute('height',String(size));return el.outerHTML}
+export function sanitizeIconSvg(raw:string|undefined,size=15):string{
+ if(!raw||typeof raw!=='string')return ''
+ const trimmed=raw.trim()
+ if(!trimmed.startsWith('<svg')||!trimmed.includes('</svg>'))return ''
+ try{
+  const doc=new DOMParser().parseFromString(trimmed,'image/svg+xml')
+  const svg=doc.documentElement
+  if(!svg||svg.tagName.toLowerCase()!=='svg'||doc.querySelector('parsererror'))return ''
+  for(const bad of Array.from(svg.querySelectorAll('script,foreignObject,iframe,object,embed,style,link')))bad.remove()
+  for(const el of [svg,...Array.from(svg.querySelectorAll('*'))]){
+   for(const attr of Array.from(el.attributes)){
+    const n=attr.name.toLowerCase()
+    const v=attr.value.trim().toLowerCase()
+    if(n.startsWith('on')||((n==='href'||n==='xlink:href')&&v.startsWith('javascript:')))el.removeAttribute(attr.name)
+   }
+  }
+  svg.setAttribute('width',String(size))
+  svg.setAttribute('height',String(size))
+  return svg.outerHTML
+ }catch{
+  return ''
+ }
+}
+export const pluginIcon=(m:{kind:string;iconSvg?:string},size=15)=>sanitizeIconSvg(m.iconSvg,size)||icon(m.kind,size)
 export const q=<T extends HTMLElement=HTMLElement>(s:string,r:ParentNode=document)=>r.querySelector<T>(s)!
 export const input=(s:string,r?:ParentNode)=>q<HTMLInputElement>(s,r)
 export const esc=(v:unknown)=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
