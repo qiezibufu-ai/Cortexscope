@@ -284,7 +284,9 @@ class TestProtocolAndServer(unittest.TestCase):
         filters = [
             *WindowAPI.ELF_FILE_TYPES,
             *WindowAPI.SVD_FILE_TYPES,
+            *WindowAPI.WORKSPACE_FILE_TYPES,
             "CSV Files (*.csv)",
+            "CortexScope Workspace (*.json)",
             "All files (*.*)",
         ]
         for f in filters:
@@ -297,6 +299,143 @@ class TestProtocolAndServer(unittest.TestCase):
         wc = _load_winchrome()
         for name in ("Attach", "IsMaximized", "ToggleMaximize", "Minimize", "StartDrag"):
             self.assertTrue(hasattr(wc, name), f"Missing WinChrome.{name}")
+
+    def test_workspace_crud_import_export(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        self.assertEqual(CortexScopeServer._safe_workspace_name("../evil"), "evil")
+        self.assertEqual(CortexScopeServer._safe_workspace_name(".."), "default")
+        self.assertEqual(CortexScopeServer._safe_workspace_name("CON"), "ws_CON")
+        self.assertEqual(CortexScopeServer._safe_workspace_name("蓝桥杯 G4"), "蓝桥杯_G4")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws_dir = Path(tmpdir) / "workspaces"
+            ext_file = Path(tmpdir) / "ext_foc.json"
+            sample_payload = {
+                "schemaVersion": 2,
+                "elfPath": r"F:\fw\PMW3901.elf",
+                "vars": [{"name": "ia", "address": "0x2000000C", "size": 4, "type": "float"}],
+                "layout": [{"kind": "scope", "cfg": {}, "x": 0, "y": 0, "w": 100, "h": 100, "fold": False, "max": False}],
+                "rate": 200,
+                "settings": {"target": "stm32f1x"},
+            }
+            ext_file.write_text(json.dumps(sample_payload), encoding="utf-8")
+
+            async def run():
+                port = _free_port()
+                server = CortexScopeServer(flush_interval_s=0.05)
+
+                async def recv_until(ws, target_type, timeout=1.5):
+                    deadline = asyncio.get_running_loop().time() + timeout
+                    seen = []
+                    while asyncio.get_running_loop().time() < deadline:
+                        msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+                        seen.append(msg)
+                        if msg.get("type") == target_type:
+                            return msg, seen
+                    raise AssertionError(f"Did not receive {target_type}; seen={seen}")
+
+                with patch("backend.server.WORKSPACE_DIR", ws_dir):
+                    async with websockets.serve(server.ws_handler, "127.0.0.1", port):
+                        async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                            # 1. Save + list metadata
+                            await ws.send(json.dumps({"cmd": "save_workspace", "name": "foc_base", "payload": sample_payload}))
+                            await recv_until(ws, "workspace_saved")
+                            lst, _ = await recv_until(ws, "workspaces_list")
+                            self.assertIn("foc_base", lst["names"])
+                            it = lst["items"][0]
+                            self.assertEqual(it["var_count"], 1)
+                            self.assertEqual(it["panel_count"], 1)
+                            self.assertEqual(it["rate"], 200)
+                            self.assertEqual(it["elf_name"], "PMW3901.elf")
+                            self.assertEqual(it["target"], "stm32f1x")
+                            self.assertTrue(it["valid"])
+
+                            # 2. Export returns workspace_export_data (NOT workspace_data)
+                            await ws.send(json.dumps({"cmd": "export_workspace", "name": "foc_base"}))
+                            exp_msg, seen = await recv_until(ws, "workspace_export_data")
+                            self.assertEqual(exp_msg["name"], "foc_base")
+                            self.assertEqual(exp_msg["payload"]["rate"], 200)
+                            self.assertFalse(any(m.get("type") == "workspace_data" for m in seen))
+
+                            # 3. Rename normal + case-only + collision rejection
+                            await ws.send(json.dumps({"cmd": "rename_workspace", "old_name": "foc_base", "new_name": "foc_a"}))
+                            ren, _ = await recv_until(ws, "workspace_renamed")
+                            self.assertEqual(ren["new_name"], "foc_a")
+                            await recv_until(ws, "workspaces_list")
+
+                            await ws.send(json.dumps({"cmd": "rename_workspace", "old_name": "foc_a", "new_name": "FOC_A"}))
+                            ren_case, _ = await recv_until(ws, "workspace_renamed")
+                            self.assertEqual(ren_case["new_name"], "FOC_A")
+                            await recv_until(ws, "workspaces_list")
+
+                            await ws.send(json.dumps({"cmd": "save_workspace", "name": "other", "payload": sample_payload}))
+                            await recv_until(ws, "workspace_saved")
+                            await recv_until(ws, "workspaces_list")
+
+                            await ws.send(json.dumps({"cmd": "rename_workspace", "old_name": "other", "new_name": "FOC_A"}))
+                            err_col, _ = await recv_until(ws, "error")
+                            self.assertIn("已存在", err_col["message"])
+
+                            # 4. Import from content + auto-deduplicate + auto_load
+                            await ws.send(json.dumps({
+                                "cmd": "import_workspace",
+                                "filename": "FOC_A.json",
+                                "content": json.dumps(sample_payload),
+                                "auto_load": True,
+                            }))
+                            imp1, _ = await recv_until(ws, "workspace_imported")
+                            self.assertTrue(imp1["renamed"])
+                            self.assertEqual(imp1["name"], "FOC_A_2")
+                            await recv_until(ws, "workspaces_list")
+                            loaded, _ = await recv_until(ws, "workspace_data")
+                            self.assertEqual(loaded["name"], "FOC_A_2")
+
+                            # 5. Import from path + envelope {name, payload}
+                            await ws.send(json.dumps({"cmd": "import_workspace", "path": str(ext_file)}))
+                            imp2, _ = await recv_until(ws, "workspace_imported")
+                            self.assertEqual(imp2["name"], "ext_foc")
+                            await recv_until(ws, "workspaces_list")
+
+                            await ws.send(json.dumps({
+                                "cmd": "import_workspace",
+                                "filename": "ignored.json",
+                                "content": json.dumps({"name": "wrapped_ws", "payload": sample_payload}),
+                            }))
+                            imp3, _ = await recv_until(ws, "workspace_imported")
+                            self.assertEqual(imp3["name"], "wrapped_ws")
+                            await recv_until(ws, "workspaces_list")
+
+                            # 6. Invalid JSON import rejected
+                            await ws.send(json.dumps({
+                                "cmd": "import_workspace",
+                                "filename": "bad.json",
+                                "content": "{not json",
+                            }))
+                            bad_err, _ = await recv_until(ws, "error")
+                            self.assertIn("导入工作区失败", bad_err["message"])
+
+                            # 7. Corrupt file visible with valid=False and deletable
+                            (ws_dir / "broken.json").write_text("{corrupt", encoding="utf-8")
+                            await ws.send(json.dumps({"cmd": "list_workspaces"}))
+                            lst2, _ = await recv_until(ws, "workspaces_list")
+                            broken = next(x for x in lst2["items"] if x["name"] == "broken")
+                            self.assertFalse(broken["valid"])
+
+                            await ws.send(json.dumps({"cmd": "delete_workspace", "name": "broken"}))
+                            dmsg, _ = await recv_until(ws, "workspace_deleted")
+                            self.assertEqual(dmsg["name"], "broken")
+                            lst3, _ = await recv_until(ws, "workspaces_list")
+                            self.assertNotIn("broken", lst3["names"])
+
+                            await ws.send(json.dumps({"cmd": "delete_workspace", "name": "no_such_ws"}))
+                            derr, _ = await recv_until(ws, "error")
+                            self.assertIn("不存在", derr["message"])
+                server.shutdown()
+
+            asyncio.run(run())
 
 
 if __name__ == "__main__":

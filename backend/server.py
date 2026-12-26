@@ -43,6 +43,13 @@ from backend.protocol import encode_stream_batch, encode_watch_batch
 from backend.svd_parser import SVDParser, discover_svd_files
 
 WORKSPACE_DIR = Path.home() / ".cortexscope" / "workspaces"
+_WORKSPACE_MAX_BYTES = 5 * 1024 * 1024
+_WIN_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+_WORKSPACE_KEYS = frozenset({"vars", "layout", "settings", "schemaVersion", "elfPath", "svdPath", "rate"})
 DEFAULT_STREAM_CHANNELS = ["ia", "ib", "ic", "id", "iq", "theta_e", "ta", "tb"]
 WATCH_QUEUE_MAX = 20000
 STREAM_QUEUE_MAX = 200000
@@ -360,8 +367,95 @@ class CortexScopeServer:
 
     @staticmethod
     def _safe_workspace_name(raw: str) -> str:
-        name = str(raw or "default").strip() or "default"
-        return "".join(c for c in name if c.isalnum() or c in ("-", "_", ".")) or "default"
+        name = str(raw or "").strip().replace(" ", "_")
+        cleaned = "".join(c for c in name if c.isalnum() or c in ("-", "_", ".")).strip(".")
+        if not cleaned:
+            return "default"
+        stem_upper = cleaned.split(".", 1)[0].upper()
+        if stem_upper in _WIN_RESERVED_NAMES:
+            cleaned = f"ws_{cleaned}"
+        return cleaned
+
+    @staticmethod
+    def _workspace_path(safe_name: str) -> Path:
+        WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+        root = WORKSPACE_DIR.resolve()
+        target = (root / f"{safe_name}.json").resolve()
+        if target.parent != root:
+            raise ValueError(f"Invalid workspace name: {safe_name}")
+        return target
+
+    @staticmethod
+    def _validate_workspace_payload(raw_obj: Any) -> Tuple[Dict[str, Any], Optional[str]]:
+        if not isinstance(raw_obj, dict):
+            raise ValueError("无效的工作区文件：根节点必须是 JSON 对象")
+        env_name: Optional[str] = None
+        payload = raw_obj
+        if (
+            not any(k in raw_obj for k in ("vars", "layout", "settings"))
+            and isinstance(raw_obj.get("payload"), dict)
+        ):
+            payload = raw_obj["payload"]
+            if isinstance(raw_obj.get("name"), str) and raw_obj["name"].strip():
+                env_name = raw_obj["name"].strip()
+        if not any(k in payload for k in _WORKSPACE_KEYS):
+            raise ValueError("无效的工作区文件：缺少 vars / layout / settings 结构")
+        if "vars" in payload and not isinstance(payload["vars"], list):
+            raise ValueError("无效的工作区文件：vars 必须是数组")
+        if "layout" in payload and not isinstance(payload["layout"], list):
+            raise ValueError("无效的工作区文件：layout 必须是数组")
+        if "settings" in payload and not isinstance(payload["settings"], dict):
+            raise ValueError("无效的工作区文件：settings 必须是对象")
+        if "rate" in payload and not isinstance(payload["rate"], (int, float)):
+            raise ValueError("无效的工作区文件：rate 必须是数字")
+        return payload, env_name
+
+    def _list_workspaces_payload(self) -> Dict[str, Any]:
+        WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+        items: List[Dict[str, Any]] = []
+        for p in WORKSPACE_DIR.glob("*.json"):
+            if p.name.startswith("."):
+                continue
+            try:
+                st = p.stat()
+                mtime = int(st.st_mtime)
+                size = int(st.st_size)
+            except OSError:
+                continue
+            try:
+                obj = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(obj, dict):
+                    raise ValueError("not an object")
+                vars_list = obj.get("vars")
+                layout_list = obj.get("layout")
+                settings = obj.get("settings")
+                rate = obj.get("rate")
+                elf = obj.get("elfPath")
+                items.append({
+                    "name": p.stem,
+                    "mtime": mtime,
+                    "size": size,
+                    "var_count": len(vars_list) if isinstance(vars_list, list) else 0,
+                    "panel_count": len(layout_list) if isinstance(layout_list, list) else 0,
+                    "rate": int(rate) if isinstance(rate, (int, float)) else 50,
+                    "elf_name": Path(elf).name if isinstance(elf, str) and elf else "",
+                    "target": str(settings.get("target", "")) if isinstance(settings, dict) else "",
+                    "valid": True,
+                })
+            except Exception:
+                items.append({
+                    "name": p.stem,
+                    "mtime": mtime,
+                    "size": size,
+                    "var_count": 0,
+                    "panel_count": 0,
+                    "rate": 50,
+                    "elf_name": "",
+                    "target": "",
+                    "valid": False,
+                })
+        items.sort(key=lambda it: (-it["mtime"], it["name"].lower()))
+        return {"type": "workspaces_list", "names": [it["name"] for it in items], "items": items}
 
     async def _dispatch(self, ws: ServerConnection, data: Dict[str, Any]) -> None:
         cmd = data.get("cmd")
@@ -472,29 +566,127 @@ class CortexScopeServer:
                 await self._send_json(ws, {"type": "error", "scope": "svd", "message": f"SVD parse failed: {exc}"})
 
         elif cmd == "list_workspaces":
-            WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
-            names = sorted(p.stem for p in WORKSPACE_DIR.glob("*.json"))
-            await self._send_json(ws, {"type": "workspaces_list", "names": names})
+            await self._send_json(ws, self._list_workspaces_payload())
 
         elif cmd == "save_workspace":
             safe_name = self._safe_workspace_name(data.get("name", "default"))
-            WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
-            out_path = WORKSPACE_DIR / f"{safe_name}.json"
+            out_path = self._workspace_path(safe_name)
             tmp_path = WORKSPACE_DIR / f".{safe_name}.json.tmp"
             tmp_path.write_text(json.dumps(data.get("payload", {}), indent=2, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp_path, out_path)
-            names = sorted(p.stem for p in WORKSPACE_DIR.glob("*.json"))
             await self._send_json(ws, {"type": "workspace_saved", "name": safe_name, "path": str(out_path)})
-            await self._send_json(ws, {"type": "workspaces_list", "names": names})
+            await self._send_json(ws, self._list_workspaces_payload())
 
         elif cmd == "load_workspace":
             safe_name = self._safe_workspace_name(data.get("name", "default"))
-            target_path = WORKSPACE_DIR / f"{safe_name}.json"
+            target_path = self._workspace_path(safe_name)
             if target_path.is_file():
-                payload_obj = json.loads(target_path.read_text(encoding="utf-8"))
-                await self._send_json(ws, {"type": "workspace_data", "name": safe_name, "payload": payload_obj})
+                try:
+                    payload_obj = json.loads(target_path.read_text(encoding="utf-8"))
+                    await self._send_json(ws, {"type": "workspace_data", "name": safe_name, "payload": payload_obj})
+                except Exception as exc:
+                    await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"工作区 '{safe_name}' 解析失败: {exc}"})
             else:
-                await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"Workspace '{safe_name}' not found."})
+                await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"工作区 '{safe_name}' 不存在。"})
+
+        elif cmd == "delete_workspace":
+            safe_name = self._safe_workspace_name(data.get("name", ""))
+            target_path = self._workspace_path(safe_name)
+            if not target_path.is_file():
+                await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"工作区 '{safe_name}' 不存在。"})
+            else:
+                target_path.unlink()
+                await self._send_json(ws, {"type": "workspace_deleted", "name": safe_name})
+                await self._send_json(ws, self._list_workspaces_payload())
+
+        elif cmd == "rename_workspace":
+            raw_old = str(data.get("old_name", "")).strip()
+            raw_new = str(data.get("new_name", "")).strip()
+            if not raw_new:
+                await self._send_json(ws, {"type": "error", "scope": "workspace", "message": "新工作区名称不能为空。"})
+            else:
+                old_safe = self._safe_workspace_name(raw_old)
+                new_safe = self._safe_workspace_name(raw_new)
+                old_path = self._workspace_path(old_safe)
+                new_path = self._workspace_path(new_safe)
+                if not old_path.is_file():
+                    await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"工作区 '{old_safe}' 不存在。"})
+                elif old_safe == new_safe:
+                    await self._send_json(ws, {"type": "workspace_renamed", "old_name": old_safe, "new_name": new_safe})
+                    await self._send_json(ws, self._list_workspaces_payload())
+                elif old_safe.lower() == new_safe.lower():
+                    tmp_path = WORKSPACE_DIR / f".rename_{int(time.time() * 1000)}.json.tmp"
+                    os.replace(old_path, tmp_path)
+                    os.replace(tmp_path, new_path)
+                    await self._send_json(ws, {"type": "workspace_renamed", "old_name": old_safe, "new_name": new_safe})
+                    await self._send_json(ws, self._list_workspaces_payload())
+                elif new_path.exists():
+                    await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"工作区 '{new_safe}' 已存在。"})
+                else:
+                    os.replace(old_path, new_path)
+                    await self._send_json(ws, {"type": "workspace_renamed", "old_name": old_safe, "new_name": new_safe})
+                    await self._send_json(ws, self._list_workspaces_payload())
+
+        elif cmd == "export_workspace":
+            safe_name = self._safe_workspace_name(data.get("name", "default"))
+            target_path = self._workspace_path(safe_name)
+            if not target_path.is_file():
+                await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"工作区 '{safe_name}' 不存在。"})
+            else:
+                try:
+                    payload_obj = json.loads(target_path.read_text(encoding="utf-8"))
+                    await self._send_json(ws, {"type": "workspace_export_data", "name": safe_name, "payload": payload_obj})
+                except Exception as exc:
+                    await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"导出失败：{exc}"})
+
+        elif cmd == "import_workspace":
+            try:
+                src_path_raw = str(data.get("path", "")).strip()
+                content_raw = data.get("content")
+                filename_raw = str(data.get("filename", "")).strip()
+                if src_path_raw:
+                    src_path = Path(src_path_raw)
+                    if not src_path.is_file():
+                        raise ValueError(f"找不到文件：{src_path_raw}")
+                    if src_path.stat().st_size > _WORKSPACE_MAX_BYTES:
+                        raise ValueError("工作区文件过大（超过 5 MB）")
+                    raw_text = src_path.read_text(encoding="utf-8")
+                    fallback_name = src_path.stem
+                elif isinstance(content_raw, str):
+                    if len(content_raw.encode("utf-8")) > _WORKSPACE_MAX_BYTES:
+                        raise ValueError("工作区文件过大（超过 5 MB）")
+                    raw_text = content_raw
+                    fallback_name = Path(filename_raw).stem if filename_raw else "imported"
+                else:
+                    raise ValueError("未提供工作区文件路径或内容")
+
+                raw_obj = json.loads(raw_text)
+                payload_obj, env_name = self._validate_workspace_payload(raw_obj)
+                name_hint = str(data.get("name") or "").strip() or env_name or fallback_name
+                base_name = self._safe_workspace_name(name_hint)
+                overwrite = bool(data.get("overwrite", False))
+                final_name = base_name
+                if not overwrite:
+                    idx = 2
+                    while self._workspace_path(final_name).exists():
+                        final_name = f"{base_name}_{idx}"
+                        idx += 1
+                out_path = self._workspace_path(final_name)
+                tmp_path = WORKSPACE_DIR / f".{final_name}.json.tmp"
+                tmp_path.write_text(json.dumps(payload_obj, indent=2, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp_path, out_path)
+                await self._send_json(ws, {
+                    "type": "workspace_imported",
+                    "name": final_name,
+                    "original_name": base_name,
+                    "renamed": final_name != base_name,
+                    "path": str(out_path),
+                })
+                await self._send_json(ws, self._list_workspaces_payload())
+                if bool(data.get("auto_load", False)):
+                    await self._send_json(ws, {"type": "workspace_data", "name": final_name, "payload": payload_obj})
+            except Exception as exc:
+                await self._send_json(ws, {"type": "error", "scope": "workspace", "message": f"导入工作区失败：{exc}"})
 
         else:
             await self._send_json(ws, {"type": "error", "scope": "rpc", "message": f"Unknown command: {cmd}"})

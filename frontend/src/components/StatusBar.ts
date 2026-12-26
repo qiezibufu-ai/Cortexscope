@@ -15,7 +15,7 @@ export function statusBar(){
    <span class="sb-item sb-warn" id="sbDiag" hidden></span>
    <span class="sb-item sb-stream" id="sbStream" hidden>${icon('Radio',12)}<span></span></span>
    <span class="sb-item sb-mono" id="sbPerf">0 FPS | 0 点/s</span>
-   <span class="sb-item sb-brand">CortexScope Studio v2.4</span>
+   <span class="sb-item sb-brand">CortexScope Studio v2.4.1</span>
   </div>`
 
  let frames=0

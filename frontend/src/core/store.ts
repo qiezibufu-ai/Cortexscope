@@ -1,4 +1,4 @@
-import type {Env,Config,Spec,WatchVar,StreamChannel,SymbolNode,SVDPeripheral,ServerEvent,WorkspaceState,Layout,RttControlBlock,RttScanInfo,StreamStats} from './types'
+import type {Env,Config,Spec,WatchVar,StreamChannel,SymbolNode,SVDPeripheral,ServerEvent,WorkspaceState,WorkspaceSummary,Layout,RttControlBlock,RttScanInfo,StreamStats} from './types'
 import {Client} from './wsClient'
 import {RingBuffer} from './ringBuffer'
 import {compile} from './mathExpr'
@@ -34,6 +34,9 @@ export const state={
  dataVersion:0,
  env:null as Env|null,
  workspaces:[] as string[],
+ workspaceItems:[] as WorkspaceSummary[],
+ currentWorkspace:'',
+ lastExport:null as {name:string;payload:WorkspaceState}|null,
  symbols:[] as SymbolNode[],
  peripherals:[] as SVDPeripheral[],
  watch:[] as WatchVar[],
@@ -395,7 +398,9 @@ function receive(e:ServerEvent){
  case 'env_info':
   s.env=e;emit('env');break
  case 'workspaces_list':
-  s.workspaces=e.names;emit('workspaces');break
+  s.workspaces=e.names
+  s.workspaceItems=e.items||e.names.map(name=>({name,mtime:0,size:0,var_count:0,panel_count:0,rate:50,elf_name:'',target:'',valid:true}))
+  emit('workspaces');break
  case 'stream_status':
   s.stream=e.running?e.source:''
   s.streamReqFs=e.running?(e.sample_rate_hz||0):0
@@ -506,9 +511,19 @@ function receive(e:ServerEvent){
   break
  }
  case 'workspace_saved':
-  toast('已保存 '+e.path);break
+  s.currentWorkspace=e.name;toast('已保存工作区 '+e.name);emit('workspaces');break
  case 'workspace_data':
-  restore(e.payload);break
+  s.currentWorkspace=e.name;restore(e.payload,e.name);emit('workspaces');break
+ case 'workspace_deleted':
+  if(s.currentWorkspace===e.name)s.currentWorkspace=''
+  toast('已删除工作区 '+e.name);break
+ case 'workspace_renamed':
+  if(s.currentWorkspace===e.old_name)s.currentWorkspace=e.new_name
+  toast(`已重命名：${e.old_name} → ${e.new_name}`);break
+ case 'workspace_imported':
+  toast(e.renamed?`已导入工作区 "${e.name}"（同名已自动编号）`:`已导入工作区 "${e.name}"`);break
+ case 'workspace_export_data':
+  s.lastExport={name:e.name,payload:e.payload};emit('workspace-export');return
  case 'openocd_log':
   return log(e.level+' '+e.text,1)
  case 'rtt_text':
@@ -520,8 +535,8 @@ function receive(e:ServerEvent){
  emit('status')
 }
 
-function restore(p:WorkspaceState){
- if(p.vars)watch(p.vars)
+function restore(p:WorkspaceState,name?:string){
+ if(Array.isArray(p.vars))watch(p.vars)
  s.layout=p.layout||[]
  if(p.rate)s.rate=p.rate
  s.settings=p.settings||{}
@@ -529,7 +544,7 @@ function restore(p:WorkspaceState){
  if(p.elfPath)send({cmd:'parse_elf',path:p.elfPath})
  if(p.svdPath)send({cmd:'parse_svd',path:p.svdPath})
  emit('restore')
- toast('已加载工作区')
+ toast(name?`已加载工作区：${name}`:'已加载工作区')
 }
 
 export function start(){

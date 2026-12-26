@@ -78,6 +78,7 @@ export interface RttScanInfo{found:boolean;cb_address?:string;ram_start?:string;
 export interface StreamStats{dropped_queue:number;dropped_seq:number;mismatch_count:number;detected_channels:number;ws_gaps:number}
 export type Config=Record<string,string>
 export interface Layout{kind:string;x:number;y:number;w:number;h:number;fold:boolean;max:boolean;cfg:Config}
+export interface WorkspaceSummary{name:string;mtime:number;size:number;var_count:number;panel_count:number;rate:number;elf_name:string;target:string;valid:boolean}
 export interface WorkspaceState{schemaVersion?:number;elfPath?:string;svdPath?:string;vars:Spec[];layout:Layout[];rate:number;height:number;settings:Config}
 export interface Instance{onInit():void;onChannelsChanged():void;onRender():void;onResize():void;onDestroy():void}
 export interface PluginManifest{kind:string;title:string;description:string;create:(root:HTMLElement,cfg:Config)=>Instance}
@@ -91,7 +92,7 @@ export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_s
 {cmd:'scan_rtt';ram_start:string;ram_size:string;polling_interval_ms:number}|
 {cmd:'start_rtt_console';host?:string;port:number;channel:number;ram_start?:string;ram_size?:string;polling_interval_ms?:number}|
 {cmd:'start_stream';source:'rtt_tcp'|'serial';channels:string[];protocol:Protocol;host?:string;port?:number;serial_port?:string;baudrate?:number;sample_rate_hz?:number;rtt_channel?:number;rtt_scan_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number};rtt_auto_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number}}|
-{cmd:'parse_elf';path?:string;b64data?:string;filename?:string}|{cmd:'parse_svd';path:string}|{cmd:'save_workspace';name:string;payload:WorkspaceState}|{cmd:'load_workspace';name:string}
+{cmd:'parse_elf';path?:string;b64data?:string;filename?:string}|{cmd:'parse_svd';path:string}|{cmd:'save_workspace';name:string;payload:WorkspaceState}|{cmd:'load_workspace';name:string}|{cmd:'delete_workspace';name:string}|{cmd:'rename_workspace';old_name:string;new_name:string}|{cmd:'export_workspace';name:string}|{cmd:'import_workspace';path?:string;filename?:string;content?:string;name?:string;overwrite?:boolean;auto_load?:boolean}
 export type ServerEvent=({error?:string})&(
 {type:'connection_status';driver:string;connected:boolean;mode:string;target_state?:string;capabilities:{live_write:boolean;rtt:boolean;registers:boolean}}|
 {type:'stream_status';source:string;protocol:Protocol;running:boolean;sample_rate_hz?:number;channels:ChannelInfo[]}|
@@ -105,7 +106,7 @@ export type ServerEvent=({error?:string})&(
 {type:'cpu_registers';registers:Config;warning?:string}|{type:'openocd_log';level:string;text:string}|{type:'rtt_text';text:string}|
 {type:'elf_symbols'|'elf_reloaded';symbols:SymbolNode[];count:number;path:string;rtt_cb?:RttControlBlock|null;sections:{name:string;address:string;size:number;writable:boolean}[]}|
 {type:'svd_peripherals';peripherals:SVDPeripheral[];device:string;path:string}|({type:'env_info'}&Env)|
-{type:'workspaces_list';names:string[]}|{type:'workspace_saved';name:string;path:string}|{type:'workspace_data';name:string;payload:WorkspaceState}|
+{type:'workspaces_list';names:string[];items?:WorkspaceSummary[]}|{type:'workspace_saved';name:string;path:string}|{type:'workspace_data';name:string;payload:WorkspaceState}|{type:'workspace_deleted';name:string}|{type:'workspace_renamed';old_name:string;new_name:string}|{type:'workspace_export_data';name:string;payload:WorkspaceState}|{type:'workspace_imported';name:string;original_name:string;renamed:boolean;path:string}|
 {type:'error'|'elf_error';message:string;scope?:string})
 declare global{
  interface Window{
@@ -119,6 +120,7 @@ declare global{
     close():Promise<void>
     pick_elf_file():Promise<string>
     pick_svd_file():Promise<string>
+    pick_workspace_file():Promise<string>
     save_text_file(name:string,data:string,label?:string):Promise<string>
     open_save_file(name:string,label?:string):Promise<{handle:string;path:string}>
     write_save_chunk(handle:string,text:string):Promise<boolean>

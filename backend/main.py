@@ -223,6 +223,7 @@ class WindowAPI:
 
     ELF_FILE_TYPES = ("ELF AXF Firmware (*.elf;*.axf)", "All files (*.*)")
     SVD_FILE_TYPES = ("CMSIS SVD Files (*.svd)", "All files (*.*)")
+    WORKSPACE_FILE_TYPES = ("CortexScope Workspace (*.json)", "All files (*.*)")
 
     def pick_elf_file(self) -> str:
         if not self._window:
@@ -243,6 +244,17 @@ class WindowAPI:
         result = self._window.create_file_dialog(
             dialog_type,
             file_types=self.SVD_FILE_TYPES,
+        )
+        return result[0] if result else ""
+
+    def pick_workspace_file(self) -> str:
+        if not self._window:
+            return ""
+        import webview
+        dialog_type = getattr(getattr(webview, "FileDialog", None), "OPEN", webview.OPEN_DIALOG)
+        result = self._window.create_file_dialog(
+            dialog_type,
+            file_types=self.WORKSPACE_FILE_TYPES,
         )
         return result[0] if result else ""
 
@@ -299,7 +311,7 @@ class WindowAPI:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CortexScope Studio v2.4")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v2.4.1")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
     parser.add_argument("--ws-port", type=int, default=0, help="WebSocket port (0 = auto)")
@@ -328,7 +340,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2.4] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v2.4.1] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -339,14 +351,14 @@ def main() -> int:
     if args.workspace:
         params["workspace"] = args.workspace
     url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
-    print(f"[CortexScope v2.4] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    print(f"[CortexScope v2.4.1] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2.4] SELF-TEST OK", flush=True)
+        print("[CortexScope v2.4.1] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
@@ -365,7 +377,7 @@ def main() -> int:
     win_state = _load_window_state()
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v2.4",
+        title="CortexScope Studio v2.4.1",
         url=url,
         width=win_state["width"],
         height=win_state["height"],

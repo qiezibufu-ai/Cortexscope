@@ -1,4 +1,4 @@
-# CortexScope Studio v2.4
+# CortexScope Studio v2.4.1
 
 面向 **STM32 + DAPLink + OpenOCD** 重构的离线嵌入式变量调试与高速 FOC 波形分析桌面应用。
 
@@ -41,7 +41,10 @@
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **28 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **29 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.4.1 更新**：
+  - **工作区管理增强**：新增独立「工作区管理」与「保存工作区」弹窗，支持 JSON 文件**导入**（自动校验/包络解包、重名自动编号、可选导入后自动加载）、**导出**（已存或当前工作区独立导出为 `.json`）、**内联重命名**（兼容 Windows 仅改大小写）与**行内两步确认删除**；
+  - **元数据与原生对话框**：列表展示变量数、面板数、采样率、目标芯片、ELF 名、修改时间与损坏标记（双击快速加载），桌面端接入 `pywebview` 原生 JSON 文件选择与保存对话框。
 - **v2.4 更新**：
   - **Windows 11 风格工作区窗口管理**：新增 6 种贴靠预设、标题栏顶部贴靠栏与最大化按钮悬停弹层、Snap Assist 补槽器、共享接缝联动缩放与 8 方向边缘缩放，OS 主窗口最小尺寸放宽至 `760×480`；
   - **OpenOCD 与 RTT 解耦及运行时通道自动发现**：独立开关 Ch0 RTT 文本终端（`9091`）与 Ch1+ 高速波形流（`9090`），支持协议通道数自动识别与顶部/状态栏实时 RTT 采样率显示；
