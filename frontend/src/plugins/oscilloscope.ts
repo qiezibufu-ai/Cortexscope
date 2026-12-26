@@ -23,6 +23,7 @@ export const scope:PluginManifest={
  description:'多通道波形、实时跟随、分栏 Y 轴、边沿触发与双游标',
  create(root,p){
   const {tools,canvas,life,pick,field,select}=chart(root,p),tr=new Trigger()
+  canvas.classList.add('scope-canvas')
   p.edge??='Rising';p.level??='0';p.hyst??='0';p.pre??='30';p.holdoff??='0';p.ymode??='Shared'
   let traces:StreamChannel[]=[],frozen:StreamChannel[]|undefined,windowStart=0,span=.05,range=1,mid=0,lastActMid=0,hold=false,statusEl:HTMLElement|null=null
   let playheadT:number|undefined=undefined,lastRawLast=-Infinity,lastAdvanceWall=0,lastFrameWall=0,burstPeriodS=.02
@@ -30,7 +31,16 @@ export const scope:PluginManifest={
   timeline.className='timeline';timeline.title='拖拽查看历史 · 拖回最右端或双击恢复实时跟随';timeline.innerHTML='<div><b></b><b></b><b></b></div>';root.append(timeline)
   const strip=q('div',timeline)
   const trigBuf=()=>find(p.src)?.buf||traces[0]?.buf
-  const refBuf=()=>p.mode==='Roll'?(traces[0]?.buf||find(p.src)?.buf):trigBuf()
+  function activeTimeBounds():{first:number;last:number}|null{
+   let first=Infinity,last=-Infinity
+   for(const a of traces){
+    if(a.buf.count){
+     first=Math.min(first,a.buf.time(a.buf.first))
+     last=Math.max(last,a.buf.time())
+    }
+   }
+   return first===Infinity?null:{first,last}
+  }
 
   function freezeWindow(ws:number,en:number){
    frozen=traces.map(a=>({...a,buf:a.buf.snapshot(ws,en)}))
@@ -158,29 +168,69 @@ export const scope:PluginManifest={
    if(e.ctrlKey||e.shiftKey){
     const cur=parseSpan(p.span)
     const next=Math.max(1e-4,Math.min(60,cur*(e.deltaY>0?1.25:.8)))
+    if(hold||frozen){
+     const frac=Math.max(0,Math.min(1,e.offsetX/Math.max(1,canvas.clientWidth)))
+     const anchorT=windowStart+frac*cur
+     windowStart=anchorT-frac*next
+     const bounds=activeTimeBounds()
+     if(bounds){
+      const minStart=Math.min(bounds.first,bounds.last-next)
+      const maxStart=bounds.last-next
+      windowStart=Math.max(minStart,Math.min(maxStart,windowStart))
+     }
+    }
     span=next
     p.span=formatSpan(next)
     syncSpanSelect()
     maybeAutoMode(next)
-    if(hold)freezeWindow(windowStart,windowStart+span)
+    if(hold||frozen)freezeWindow(windowStart,windowStart+span)
    }else{
     p.range=String(Math.max(1e-12,range*(e.deltaY>0?1.18:.85)))
     p.mid=String(mid)
    }
   }
+  canvas.ondblclick=()=>{if(hold||frozen)reset()}
   canvas.onpointerdown=e=>{
-   const w=canvas.clientWidth,h=canvas.clientHeight,m=mid
+   const w=canvas.clientWidth,h=canvas.clientHeight
    const idx=cursors.findIndex((a,i)=>Math.abs(a*(i<2?w:h)-(i<2?e.offsetX:e.offsetY))<9)
-   const old=cursors[idx]
+   if(p.cursor==='1'&&idx>=0){
+    const old=cursors[idx]
+    drag(e,(x,y)=>{cursors[idx]=Math.max(0,Math.min(1,old+(idx<2?x/w:y/h)))})
+    return
+   }
+   const startWin=windowStart,startSpan=span,startMid=mid,startRange=range,wasHold=hold||!!frozen
+   let panX=false,panY=false
+   canvas.classList.add('grabbing')
    drag(e,(x,y)=>{
-    if(p.cursor==='1'&&idx>=0)cursors[idx]=Math.max(0,Math.min(1,old+(idx<2?x/w:y/h)))
-    else if(p.ymode!=='Stacked'){p.range=String(range);p.mid=String(m+y*2*range/h)}
+    if(!panX&&Math.abs(x)>=3)panX=true
+    if(!panY&&Math.abs(y)>=3)panY=true
+    if(panX){
+     const bounds=activeTimeBounds()
+     if(bounds){
+      const minStart=Math.min(bounds.first,bounds.last-startSpan)
+      const maxStart=bounds.last-startSpan
+      windowStart=Math.max(minStart,Math.min(maxStart,startWin-(x/Math.max(1,w))*startSpan))
+      if(windowStart>=maxStart-Math.max(startSpan*.02,.005)&&!wasHold){
+       hold=false;frozen=undefined;playheadT=undefined
+      }else{
+       hold=true;frozen=undefined
+      }
+      syncFollowBtn()
+     }
+    }
+    if(panY&&p.ymode!=='Stacked'){
+     p.range=String(startRange)
+     p.mid=String(startMid+y*2*startRange/Math.max(1,h))
+    }
+   },()=>{
+    canvas.classList.remove('grabbing')
+    if(panX&&hold)freezeWindow(windowStart,windowStart+span)
    })
   }
   timeline.ondblclick=()=>reset()
   timeline.onpointerdown=e=>{
-   const b=refBuf();if(!b?.count)return
-   const first=b.time(b.first),last=b.time(),duration=Math.max(1e-9,last-first),a=windowStart,end=a+span
+   const bounds=activeTimeBounds();if(!bounds)return
+   const {first,last}=bounds,duration=Math.max(1e-9,last-first),a=windowStart,end=a+span
    const part=Array.from(strip.children).indexOf(e.target as Element)
    drag(e,dx=>{
     const delta=dx*duration/Math.max(1,timeline.clientWidth)

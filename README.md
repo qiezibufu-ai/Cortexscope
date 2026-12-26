@@ -1,4 +1,4 @@
-# CortexScope Studio v2.4.3
+# CortexScope Studio v2.4.4
 
 面向 **STM32 + DAPLink + OpenOCD** 重构的离线嵌入式变量调试与高速 FOC 波形分析桌面应用。
 
@@ -42,6 +42,8 @@
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **33 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.4.4 更新**：
+  - **示波器画布左右拖动时间轴**：支持在波形区直接左右拖拽平滑平移历史时间轴（`Shared`/`Stacked` 均支持，自动区分水平/垂直手势阈值避免误触发）；拖拽结束自动冻结窗口，拖回最右端或双击画布立即恢复实时跟随；暂停状态下 `Ctrl/Shift + 滚轮` 改为以鼠标位置为锚点缩放时间轴；底部时间条同步改为基于活动通道范围计算。
 - **v2.4.3 更新**：
   - **硬件复位自动恢复**：按下板载 `RESET` 或出现 `halted due to undefined` 时自动降速至 `1000 kHz` 重新 `arp_examine` / `resume` 并恢复原 SWD 速率与 RTT 数据流；`reset run` 后自动检测并解除 `VC_CORERESET` 卡在复位向量的问题；
   - **USB 调试器断开自动清理僵尸进程**：检测 `LIBUSB_ERROR_NO_DEVICE` / `CMSIS-DAP` / `ST-Link` 断连错误后立即终止失效的 OpenOCD 并等待端口释放，启动前检测端口占用防止假连接；

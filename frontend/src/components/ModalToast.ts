@@ -14,6 +14,6 @@ export function modal(title:string,html:string,submit:(data:Record<string,string
  q<HTMLFormElement>('form',d).onsubmit=e=>{e.preventDefault();submit(Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement)) as Record<string,string>);d.close()};d.showModal()
 }
 export const fmt=(n:number,d=3)=>Number.isFinite(n)?String(+n.toFixed(d)):'—'
-export function drag(e:PointerEvent,move:(dx:number,dy:number)=>void){
- const el=e.currentTarget as HTMLElement;el.setPointerCapture(e.pointerId);el.onpointermove=a=>move(a.clientX-e.clientX,a.clientY-e.clientY);el.onlostpointercapture=()=>el.onpointermove=null
+export function drag(e:PointerEvent,move:(dx:number,dy:number)=>void,end?:()=>void){
+ const el=e.currentTarget as HTMLElement;el.setPointerCapture(e.pointerId);el.onpointermove=a=>move(a.clientX-e.clientX,a.clientY-e.clientY);el.onlostpointercapture=()=>{el.onpointermove=null;end?.()}
 }
