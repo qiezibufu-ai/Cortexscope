@@ -105,6 +105,17 @@ class CortexScopeServer:
         self._rtt_running: bool = False
         self._stream_rtt_port: Optional[int] = None
 
+        # Session memory & auto-recovery state
+        self._ocd_session_gen: int = 0
+        self._last_ocd_cfg: Optional[Dict[str, Any]] = None
+        self._last_conn_cfg: Optional[Dict[str, Any]] = None
+        self._last_stream_cfg: Optional[Dict[str, Any]] = None
+        self._last_console_cfg: Optional[Dict[str, Any]] = None
+        self._was_sampling_before_drop: bool = False
+        self._recovery_lock = threading.Lock()
+        self._recovering: bool = False
+        self._last_recovery_ts: float = 0.0
+
         # ELF hot-reload watch state + generation counter to prevent stale parse races
         self._elf_path: Optional[str] = None
         self._elf_mtime_ns: int = 0
@@ -121,10 +132,113 @@ class CortexScopeServer:
     def _on_openocd_log(self, level: str, text: str) -> None:
         with self._queue_lock:
             self._event_queue.append({"type": "openocd_log", "level": level, "text": text})
+        low = text.lower()
+        if (
+            isinstance(self.active_client, OpenOCDTCLClient)
+            and not getattr(self.openocd, "_probe_lost", False)
+            and any(sig in low for sig in (
+                "polling failed",
+                "target not examined",
+                "halted due to undefined",
+                "rtt: failed",
+                "rtt: polling stopped",
+                "rtt: control block not available",
+            ))
+        ):
+            self._schedule_target_recovery("openocd_log")
 
-    def _on_openocd_exit(self, rc: int) -> None:
+    def _on_openocd_exit(self, rc: int, reason: str = "exited") -> None:
+        gen = self._ocd_session_gen
+        t = threading.Thread(
+            target=self._cleanup_after_openocd_exit,
+            args=(gen, rc, reason),
+            daemon=True,
+            name="CortexScope-OCD-Cleanup",
+        )
+        t.start()
+
+    def _cleanup_after_openocd_exit(self, gen: int, rc: int, reason: str) -> None:
+        if gen != self._ocd_session_gen:
+            return
+        self._was_sampling_before_drop = bool(self.is_sampling)
+        self._disconnect_sync(stop_rtt_stream=True)
+        if reason == "probe_disconnected":
+            msg = "调试器 USB 已断开，已自动清理 OpenOCD；重新插好后点击「一键重连」即可恢复。"
+        else:
+            msg = f"OpenOCD 异常退出 (code {rc})，已清理连接；点击「一键重连」可恢复。"
         with self._queue_lock:
             self._event_queue.append({"type": "openocd_status", "running": False, "exit_code": rc})
+            self._event_queue.append(self._connection_status_payload())
+            self._event_queue.append({"type": "sampling_status", "running": False})
+            self._event_queue.append(self._stream_status_payload())
+            self._event_queue.append(self._rtt_console_status_payload())
+            self._event_queue.append({"type": "error", "scope": "openocd", "message": msg})
+
+    def _schedule_target_recovery(self, trigger: str) -> None:
+        now = time.perf_counter()
+        with self._recovery_lock:
+            if self._recovering or (now - self._last_recovery_ts) < 1.5:
+                return
+            self._recovering = True
+            self._last_recovery_ts = now
+        t = threading.Thread(
+            target=self._recover_target_and_rtt_worker,
+            args=(trigger,),
+            daemon=True,
+            name="CortexScope-Target-Recovery",
+        )
+        t.start()
+
+    def _recover_target_and_rtt_worker(self, trigger: str) -> None:
+        gen = self._ocd_session_gen
+        try:
+            time.sleep(0.35)
+            for _attempt in range(12):
+                if gen != self._ocd_session_gen or getattr(self.openocd, "_probe_lost", False):
+                    return
+                with self._io_lock:
+                    client = self.active_client
+                    if not isinstance(client, OpenOCDTCLClient):
+                        return
+                    if not client.connected:
+                        if not client.connect():
+                            ok = False
+                            state = ""
+                        else:
+                            ok, state, _logs = client.recover_target(resume_if_undefined=True)
+                    else:
+                        ok, state, _logs = client.recover_target(resume_if_undefined=True)
+                if ok:
+                    self.target_state = state
+                    with self._queue_lock:
+                        self._event_queue.append(self._connection_status_payload())
+                    rtt_restored = False
+                    if self._last_stream_cfg and self._last_stream_cfg.get("source", "rtt_tcp") == "rtt_tcp":
+                        # Force fresh RTT scan/start after reset so OpenOCD re-finds _SEGGER_RTT
+                        self.rtt_scan_result = None
+                        self._rtt_running = False
+                        st = self._start_stream_sync(dict(self._last_stream_cfg))
+                        with self._queue_lock:
+                            self._event_queue.append(st)
+                        rtt_restored = bool(st.get("running"))
+                    if self._last_console_cfg and self.active_console is not None:
+                        cs = self._start_rtt_console_sync(dict(self._last_console_cfg))
+                        with self._queue_lock:
+                            self._event_queue.append(cs)
+                    msg = "检测到目标复位，已自动恢复调试连接" + ("与 RTT 数据流" if rtt_restored else "")
+                    with self._queue_lock:
+                        self._event_queue.append({"type": "notice", "message": msg})
+                    return
+                time.sleep(0.4)
+            with self._queue_lock:
+                self._event_queue.append({
+                    "type": "error",
+                    "scope": "recovery",
+                    "message": f"目标复位后自动恢复失败 ({trigger})，请点击「一键重连」。",
+                })
+        finally:
+            with self._recovery_lock:
+                self._recovering = False
 
     async def broadcast_json(self, payload: Dict[str, Any]) -> None:
         if not self._clients:
@@ -474,25 +588,45 @@ class CortexScopeServer:
             await self._send_json(ws, payload)
 
         elif cmd == "openocd_launch":
-            res = await loop.run_in_executor(None, lambda: self.openocd.start(
-                interface=str(data.get("interface", "cmsis-dap")),
-                target=str(data.get("target", "stm32f4x")),
-                speed_khz=int(data.get("speed_khz", 4000)),
-                tcl_port=int(data.get("tcl_port", 6666)),
-                telnet_port=int(data.get("telnet_port", 4444)),
-                gdb_port=int(data.get("gdb_port", 3333)),
-                enable_rtt=bool(data.get("enable_rtt", False)),
-                rtt_port=int(data.get("rtt_port", 9090)),
-                rtt_ram_start=str(data.get("rtt_ram_start", "0x20000000")),
-                rtt_ram_size=str(data.get("rtt_ram_size", "0x20000")),
-                rtt_channel=int(data.get("rtt_channel", 0)),
-                rtt_polling_interval_ms=int(data.get("rtt_polling_interval_ms", 2)),
-            ))
+            self._ocd_session_gen += 1
+            ocd_cfg = {
+                "interface": str(data.get("interface", "cmsis-dap")),
+                "target": str(data.get("target", "stm32f4x")),
+                "speed_khz": int(data.get("speed_khz", 4000)),
+                "tcl_port": int(data.get("tcl_port", 6666)),
+                "telnet_port": int(data.get("telnet_port", 4444)),
+                "gdb_port": int(data.get("gdb_port", 3333)),
+                "enable_rtt": bool(data.get("enable_rtt", False)),
+                "rtt_port": int(data.get("rtt_port", 9090)),
+                "rtt_ram_start": str(data.get("rtt_ram_start", "0x20000000")),
+                "rtt_ram_size": str(data.get("rtt_ram_size", "0x20000")),
+                "rtt_channel": int(data.get("rtt_channel", 0)),
+                "rtt_polling_interval_ms": int(data.get("rtt_polling_interval_ms", 2)),
+            }
+            self._last_ocd_cfg = dict(ocd_cfg)
+            had_conn = bool(self.active_client is not None)
+            if had_conn:
+                await loop.run_in_executor(None, lambda: self._disconnect_sync(stop_rtt_stream=True))
+            res = await loop.run_in_executor(None, lambda: self.openocd.start(**ocd_cfg))
             await self.broadcast_json({"type": "openocd_status", **res})
+            if had_conn:
+                await self.broadcast_json(self._connection_status_payload())
+                await self.broadcast_json({"type": "sampling_status", "running": False})
+                await self.broadcast_json(self._stream_status_payload())
+                await self.broadcast_json(self._rtt_console_status_payload())
 
         elif cmd == "openocd_stop":
+            self._ocd_session_gen += 1
+            self._was_sampling_before_drop = False
+            self._last_stream_cfg = None
+            self._last_console_cfg = None
+            await loop.run_in_executor(None, lambda: self._disconnect_sync(stop_rtt_stream=True))
             await loop.run_in_executor(None, self.openocd.stop)
             await self.broadcast_json({"type": "openocd_status", "running": False})
+            await self.broadcast_json(self._connection_status_payload())
+            await self.broadcast_json({"type": "sampling_status", "running": False})
+            await self.broadcast_json(self._stream_status_payload())
+            await self.broadcast_json(self._rtt_console_status_payload())
 
         elif cmd == "connect_debugger":
             driver = str(data.get("driver", "openocd_tcl"))
@@ -505,9 +639,46 @@ class CortexScopeServer:
             await self.broadcast_json(status)
 
         elif cmd == "disconnect_debugger":
-            await loop.run_in_executor(None, self._disconnect_sync)
+            self._was_sampling_before_drop = False
+            self._last_stream_cfg = None
+            self._last_console_cfg = None
+            await loop.run_in_executor(None, lambda: self._disconnect_sync(stop_rtt_stream=True))
             await self.broadcast_json(self._connection_status_payload())
             await self.broadcast_json({"type": "sampling_status", "running": False})
+            await self.broadcast_json(self._stream_status_payload())
+            await self.broadcast_json(self._rtt_console_status_payload())
+
+        elif cmd == "reset_target":
+            res = await loop.run_in_executor(None, self._reset_target_sync)
+            await self.broadcast_json(self._connection_status_payload())
+            if res.get("stream_status") is not None:
+                await self.broadcast_json(res["stream_status"])
+            if res.get("console_status") is not None:
+                await self.broadcast_json(res["console_status"])
+            if res.get("ok"):
+                await self.broadcast_json({"type": "notice", "message": res.get("message", "目标已复位运行")})
+            else:
+                await self.broadcast_json({"type": "error", "scope": "target", "message": res.get("error", "复位失败")})
+
+        elif cmd == "resume_target":
+            res = await loop.run_in_executor(None, self._resume_target_sync)
+            await self.broadcast_json(self._connection_status_payload())
+            if res.get("ok"):
+                await self.broadcast_json({"type": "notice", "message": res.get("message", "目标已恢复运行")})
+            else:
+                await self.broadcast_json({"type": "error", "scope": "target", "message": res.get("error", "恢复运行失败")})
+
+        elif cmd == "reconnect_all":
+            res = await loop.run_in_executor(None, self._reconnect_all_sync, data)
+            await self.broadcast_json(res["openocd_status"])
+            await self.broadcast_json(res["connection_status"])
+            await self.broadcast_json(res["sampling_status"])
+            await self.broadcast_json(res["stream_status"])
+            await self.broadcast_json(res["console_status"])
+            if res.get("ok"):
+                await self.broadcast_json({"type": "notice", "message": res.get("message", "已完成一键重连")})
+            else:
+                await self.broadcast_json({"type": "error", "scope": "reconnect", "message": res.get("error", "一键重连失败")})
 
         elif cmd == "set_watch":
             vars_list = list(data.get("vars", []))
@@ -539,6 +710,7 @@ class CortexScopeServer:
             await self.broadcast_json(status)
 
         elif cmd == "stop_stream":
+            self._last_stream_cfg = None
             await loop.run_in_executor(None, self._stop_stream_sync)
             await self.broadcast_json(self._stream_status_payload())
 
@@ -551,6 +723,7 @@ class CortexScopeServer:
             await self.broadcast_json(res)
 
         elif cmd == "stop_rtt_console":
+            self._last_console_cfg = None
             await loop.run_in_executor(None, self._stop_rtt_console_sync)
             await self.broadcast_json(self._rtt_console_status_payload())
 
@@ -762,7 +935,25 @@ class CortexScopeServer:
                 self.active_client = client
                 self.active_driver_id = driver
                 self.active_mode_label = label
-                self.target_state = client.get_target_state()
+                self._last_conn_cfg = {
+                    "driver": driver,
+                    "host": host,
+                    "port": port,
+                    "device": device,
+                    "speed_khz": speed_khz,
+                }
+                state = client.get_target_state()
+                if isinstance(client, OpenOCDTCLClient):
+                    need_rec = not state or state in ("unknown", "reset")
+                    if not need_rec and state == "halted":
+                        ok_p, poll_out = client._exec_checked("capture { poll }")
+                        if ok_p and "halted due to undefined" in poll_out.lower():
+                            need_rec = True
+                    if need_rec:
+                        _ok_rec, rec_state, _logs = client.recover_target(resume_if_undefined=True)
+                        if rec_state:
+                            state = rec_state
+                self.target_state = state
                 return self._connection_status_payload()
 
             self.active_driver_id = ""
@@ -777,9 +968,11 @@ class CortexScopeServer:
                 "capabilities": {"live_write": False, "rtt": False, "registers": False},
             }
 
-    def _disconnect_sync(self) -> None:
+    def _disconnect_sync(self, stop_rtt_stream: bool = True) -> None:
         self._stop_sampling()
         self._stop_rtt_console_sync()
+        if stop_rtt_stream and isinstance(self.active_stream, RTTStreamSource):
+            self._stop_stream_sync()
         self.rtt_scan_result = None
         self._rtt_running = False
         self._stream_rtt_port = None
@@ -790,6 +983,130 @@ class CortexScopeServer:
             self.active_driver_id = ""
             self.active_mode_label = "Disconnected"
             self.target_state = ""
+
+    def _reset_target_sync(self) -> Dict[str, Any]:
+        with self._io_lock:
+            client = self.active_client
+            if not isinstance(client, OpenOCDTCLClient) or not client.connected:
+                return {"ok": False, "error": "请先连接 OpenOCD TCL 调试器。"}
+            ok, state, logs = client.reset_run()
+            for line in logs:
+                self._on_openocd_log("info" if ok else "warn", f"[Reset] {line}")
+            if state:
+                self.target_state = state
+        if not ok:
+            return {"ok": False, "error": "目标复位失败，请检查调试器连接。"}
+        out: Dict[str, Any] = {"ok": True, "message": "目标已复位运行"}
+        if self._last_stream_cfg and self._last_stream_cfg.get("source", "rtt_tcp") == "rtt_tcp":
+            self.rtt_scan_result = None
+            self._rtt_running = False
+            out["stream_status"] = self._start_stream_sync(dict(self._last_stream_cfg))
+        if self._last_console_cfg and self.active_console is not None:
+            out["console_status"] = self._start_rtt_console_sync(dict(self._last_console_cfg))
+        return out
+
+    def _resume_target_sync(self) -> Dict[str, Any]:
+        with self._io_lock:
+            client = self.active_client
+            if not isinstance(client, OpenOCDTCLClient) or not client.connected:
+                return {"ok": False, "error": "请先连接 OpenOCD TCL 调试器。"}
+            ok, state, logs = client.resume_target()
+            for line in logs:
+                self._on_openocd_log("info" if ok else "warn", f"[Resume] {line}")
+            if state:
+                self.target_state = state
+        if not ok:
+            return {"ok": False, "error": "恢复运行失败，请检查调试器连接。"}
+        return {"ok": True, "message": f"目标已恢复运行 ({state or 'running'})"}
+
+    def _reconnect_all_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        want_sampling = bool(self.is_sampling or self._was_sampling_before_drop or data.get("was_sampling"))
+        saved_stream = dict(self._last_stream_cfg) if self._last_stream_cfg else None
+        saved_console = dict(self._last_console_cfg) if self._last_console_cfg else None
+        ocd_in = data.get("ocd") if isinstance(data.get("ocd"), dict) else None
+        conn_in = data.get("conn") if isinstance(data.get("conn"), dict) else None
+        ocd_cfg = dict(self._last_ocd_cfg) if self._last_ocd_cfg else (dict(ocd_in) if ocd_in else None)
+        if ocd_in and ocd_cfg is not None:
+            for k in ("interface", "target", "speed_khz"):
+                if k in ocd_in and ocd_in[k] not in (None, ""):
+                    ocd_cfg[k] = ocd_in[k]
+        conn_cfg = dict(self._last_conn_cfg) if self._last_conn_cfg else (dict(conn_in) if conn_in else {"driver": "openocd_tcl", "host": "127.0.0.1", "port": 6666, "device": "STM32F407VG", "speed_khz": 4000})
+        if conn_in:
+            for k in ("driver", "host", "port", "device", "speed_khz"):
+                if k in conn_in and conn_in[k] not in (None, ""):
+                    conn_cfg[k] = conn_in[k]
+
+        self._ocd_session_gen += 1
+        self._disconnect_sync(stop_rtt_stream=True)
+
+        ocd_status: Dict[str, Any] = {"type": "openocd_status", "running": self.openocd.running}
+        need_launch_ocd = (
+            ocd_cfg is not None
+            and conn_cfg.get("driver", "openocd_tcl") in ("openocd_tcl", "openocd_telnet", "gdb_rsp")
+        )
+        if need_launch_ocd and ocd_cfg is not None:
+            self._last_ocd_cfg = dict(ocd_cfg)
+            res = self.openocd.start(
+                interface=str(ocd_cfg.get("interface", "cmsis-dap")),
+                target=str(ocd_cfg.get("target", "stm32f4x")),
+                speed_khz=int(ocd_cfg.get("speed_khz", 4000)),
+                tcl_port=int(ocd_cfg.get("tcl_port", 6666)),
+                telnet_port=int(ocd_cfg.get("telnet_port", 4444)),
+                gdb_port=int(ocd_cfg.get("gdb_port", 3333)),
+            )
+            ocd_status = {"type": "openocd_status", **res}
+            if not res.get("running"):
+                return {
+                    "ok": False,
+                    "error": res.get("error", "OpenOCD 重启失败"),
+                    "openocd_status": ocd_status,
+                    "connection_status": self._connection_status_payload(),
+                    "sampling_status": {"type": "sampling_status", "running": False},
+                    "stream_status": self._stream_status_payload(),
+                    "console_status": self._rtt_console_status_payload(),
+                }
+
+        conn_status = self._connect_sync(
+            str(conn_cfg.get("driver", "openocd_tcl")),
+            str(conn_cfg.get("host", "127.0.0.1")),
+            int(conn_cfg.get("port", 6666)),
+            str(conn_cfg.get("device", "STM32F407VG")),
+            int(conn_cfg.get("speed_khz", 4000)),
+        )
+        if not conn_status.get("connected"):
+            return {
+                "ok": False,
+                "error": conn_status.get("error", "调试器重连失败"),
+                "openocd_status": ocd_status,
+                "connection_status": conn_status,
+                "sampling_status": {"type": "sampling_status", "running": False},
+                "stream_status": self._stream_status_payload(),
+                "console_status": self._rtt_console_status_payload(),
+            }
+
+        sampling_status: Dict[str, Any] = {"type": "sampling_status", "running": False}
+        if want_sampling:
+            self._start_sampling(self.sample_rate_hz)
+            self._was_sampling_before_drop = False
+            sampling_status = {"type": "sampling_status", "running": True, "rate": self.sample_rate_hz}
+
+        stream_status = self._stream_status_payload()
+        if saved_stream:
+            stream_status = self._start_stream_sync(saved_stream)
+
+        console_status = self._rtt_console_status_payload()
+        if saved_console:
+            console_status = self._start_rtt_console_sync(saved_console)
+
+        return {
+            "ok": True,
+            "message": "已完成一键重连",
+            "openocd_status": ocd_status,
+            "connection_status": self._connection_status_payload(),
+            "sampling_status": sampling_status,
+            "stream_status": stream_status,
+            "console_status": console_status,
+        }
 
     def _start_sampling(self, rate_hz: int) -> None:
         self._stop_sampling()
@@ -826,8 +1143,10 @@ class CortexScopeServer:
         period = 1.0 / max(1, rate_hz)
         next_tick = time.perf_counter()
         last_state_poll = 0.0
+        consecutive_fails = 0
         try:
             while not stop_ev.is_set():
+                need_backoff = False
                 with self._io_lock:
                     client = self.active_client
                     blocks = list(self.packed_blocks)
@@ -838,8 +1157,18 @@ class CortexScopeServer:
                     if blocks and count > 0:
                         row = client.read_memory_blocks(blocks, count)
                         ts = time.perf_counter() - self._session_t0
-                        with self._queue_lock:
-                            self._watch_queue.append((gen, count, ts, row))
+                        all_nan = all(math.isnan(v) for v, _ in row)
+                        if all_nan:
+                            consecutive_fails += 1
+                            if consecutive_fails == 1 or (consecutive_fails % 10) == 0:
+                                with self._queue_lock:
+                                    self._watch_queue.append((gen, count, ts, row))
+                            if consecutive_fails >= 3:
+                                need_backoff = True
+                        else:
+                            consecutive_fails = 0
+                            with self._queue_lock:
+                                self._watch_queue.append((gen, count, ts, row))
                     now = time.perf_counter()
                     if (now - last_state_poll) >= 1.0:
                         last_state_poll = now
@@ -853,6 +1182,12 @@ class CortexScopeServer:
                             self._event_queue.append(self._connection_status_payload())
                             self._event_queue.append({"type": "sampling_status", "running": False})
                         break
+
+                if need_backoff:
+                    stop_ev.wait(0.08)
+                    self._schedule_target_recovery("swd_read_failed")
+                    next_tick = time.perf_counter()
+                    continue
 
                 next_tick += period
                 delay = next_tick - time.perf_counter()
@@ -1075,6 +1410,8 @@ class CortexScopeServer:
                 if not scan.get("found"):
                     return {**self._rtt_console_status_payload(), "error": scan.get("error", "未检测到 RTT 控制块。")}
             ram_start, ram_size = self._resolve_rtt_range(data)
+            fb_start = int(str(data.get("ram_start", "0x20000000")), 0)
+            fb_size = int(str(data.get("ram_size", "0x20000")), 0)
             buf_size = self._lookup_rtt_buf_size(channel, 512)
             ok_run, chosen_ms, run_logs = client.ensure_rtt_running(
                 ram_start=ram_start,
@@ -1082,6 +1419,7 @@ class CortexScopeServer:
                 polling_interval_ms=poll_req,
                 buffer_size=buf_size,
                 already_running=self._rtt_running,
+                fallback_ram=(fb_start, fb_size),
             )
             for line in run_logs:
                 self._on_openocd_log("info" if ok_run else "error", f"[RTT] {line}")
@@ -1129,6 +1467,7 @@ class CortexScopeServer:
                         self._rtt_running = False
             return {**self._rtt_console_status_payload(), "error": src.last_error or "RTT Console TCP 连接失败"}
         self.active_console = src
+        self._last_console_cfg = dict(data)
         return self._rtt_console_status_payload()
 
     def _stop_rtt_console_sync(self) -> None:
@@ -1197,6 +1536,8 @@ class CortexScopeServer:
                                 "error": scan.get("error", "未检测到 RTT 控制块。"),
                             }
                     ram_start, ram_size = self._resolve_rtt_range(cfg)
+                    fb_start = int(str(cfg.get("ram_start", "0x20000000")), 0)
+                    fb_size = int(str(cfg.get("ram_size", "0x20000")), 0)
                     buf_size = self._lookup_rtt_buf_size(ch_num, 2048)
                     ok_run, chosen_ms, run_logs = self.active_client.ensure_rtt_running(
                         ram_start=ram_start,
@@ -1204,6 +1545,7 @@ class CortexScopeServer:
                         polling_interval_ms=poll_req,
                         buffer_size=buf_size,
                         already_running=self._rtt_running,
+                        fallback_ram=(fb_start, fb_size),
                     )
                     for line in run_logs:
                         self._on_openocd_log("info" if ok_run else "error", f"[RTT] {line}")
@@ -1338,6 +1680,7 @@ class CortexScopeServer:
                 "error": src.last_error or "Failed to start stream.",
             }
         self.active_stream = src
+        self._last_stream_cfg = dict(data)
         return self._stream_status_payload()
 
     def _stop_stream_sync(self) -> None:

@@ -420,6 +420,108 @@ class TestDrivers(unittest.TestCase):
         mean_dbl = sum(dbl_steps) / len(dbl_steps)
         self.assertAlmostEqual(mean_dbl, 0.0005, delta=0.000075)
 
+    def test_openocd_tcl_recover_reset_resume_and_rtt_reverify(self):
+        state = {"speed": 4000, "halted_undef": True, "rtt_ok": False, "cmds": []}
+
+        def server_fn(conn: socket.socket):
+            buf = b""
+            while True:
+                chunk = conn.recv(2048)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\x1a" in buf:
+                    raw, buf = buf.split(b"\x1a", 1)
+                    cmd = raw.decode("utf-8").strip()
+                    m = re.match(r'^set __rc \[catch \{(.*)\} __res\]; format "%d\|%s" \$__rc \$__res$', cmd, re.S)
+                    inner = m.group(1) if m else cmd
+                    state["cmds"].append(inner)
+                    if inner == "version":
+                        conn.sendall(b"OpenOCD 0.12.0\x1a")
+                    elif inner == "adapter speed":
+                        conn.sendall(f"0|adapter speed: {state['speed']} kHz\x1a".encode())
+                    elif inner.startswith("adapter speed "):
+                        state["speed"] = int(inner.split()[-1])
+                        conn.sendall(b"0|\x1a")
+                    elif inner == "poll on":
+                        conn.sendall(b"0|\x1a")
+                    elif "arp_examine" in inner:
+                        conn.sendall(b"0|\x1a")
+                    elif inner == "capture { poll }":
+                        if state["halted_undef"]:
+                            conn.sendall(b"0|[stm32f1x.cpu] halted due to undefined, current mode: Thread\x1a")
+                        else:
+                            conn.sendall(b"0|target halted: none running\x1a")
+                    elif inner == "[target current] curstate":
+                        conn.sendall((b"0|halted\x1a" if state["halted_undef"] else b"0|running\x1a"))
+                    elif inner == "capture { resume }":
+                        state["halted_undef"] = False
+                        conn.sendall(b"0|\x1a")
+                    elif inner == "capture { reset run }":
+                        state["halted_undef"] = False
+                        conn.sendall(b"0|\x1a")
+                    elif inner.startswith("read_memory"):
+                        conn.sendall(b"0|0x12345678\x1a")
+                    elif inner == "capture {rtt channels}":
+                        if state["rtt_ok"]:
+                            conn.sendall(b"0|Up-channels:\n0: Terminal 512 0\n1: ia,ib 4096 0\x1a")
+                        else:
+                            conn.sendall(b"0|rtt: Control block not available\x1a")
+                    elif inner == "rtt stop":
+                        state["rtt_ok"] = False
+                        conn.sendall(b"0|\x1a")
+                    elif inner.startswith("rtt setup"):
+                        conn.sendall(b"0|\x1a")
+                    elif inner.startswith("rtt polling_interval"):
+                        conn.sendall(b"0|\x1a")
+                    elif inner == "capture {rtt start}":
+                        if "0x20000000 0x5000" in " ".join(state["cmds"][-4:]):
+                            state["rtt_ok"] = True
+                            conn.sendall(b"0|rtt: Control block found at 0x20001318\x1a")
+                        else:
+                            conn.sendall(b"1|rtt: No control block found\x1a")
+                    else:
+                        conn.sendall(b"0|\x1a")
+
+        port, t = _start_tcp_server(server_fn)
+        client = OpenOCDTCLClient("127.0.0.1", port)
+        self.assertTrue(client.connect())
+
+        ok, st, _logs = client.recover_target(resume_if_undefined=True)
+        self.assertTrue(ok)
+        self.assertEqual(st, "running")
+        self.assertEqual(state["speed"], 4000)
+        self.assertIn("adapter speed 1000", state["cmds"])
+        self.assertIn("capture { [target current] arp_examine }", state["cmds"])
+        self.assertIn("capture { resume }", state["cmds"])
+
+        # ensure_rtt_running with stale already_running=True must re-verify & fallback to full RAM
+        ok_rtt, poll_ms, _ = client.ensure_rtt_running(
+            ram_start=0x20001000,
+            ram_size=96,
+            polling_interval_ms=30,
+            already_running=True,
+            fallback_ram=(0x20000000, 0x5000),
+        )
+        self.assertTrue(ok_rtt)
+        self.assertEqual(poll_ms, 30)
+        self.assertTrue(state["rtt_ok"])
+
+        # reset_run drops speed safely and restores it
+        ok_rst, st_rst, _ = client.reset_run()
+        self.assertTrue(ok_rst)
+        self.assertEqual(st_rst, "running")
+        self.assertEqual(state["speed"], 4000)
+
+        # resume_target works cleanly
+        state["halted_undef"] = True
+        ok_res, st_res, _ = client.resume_target()
+        self.assertTrue(ok_res)
+        self.assertEqual(st_res, "running")
+
+        client.close()
+        t.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

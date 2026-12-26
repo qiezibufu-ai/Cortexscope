@@ -138,7 +138,7 @@ def _block_width_count(address: int, length: int) -> Tuple[int, int]:
 class OpenOCDTCLClient(BaseDebuggerClient):
     """High-speed OpenOCD TCL RPC client."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 6666, timeout: float = 1.5):
+    def __init__(self, host: str = "127.0.0.1", port: int = 6666, timeout: float = 3.0):
         super().__init__(
             "OpenOCD TCL RPC",
             DebuggerCapabilities(live_write=True, rtt=True, registers=True),
@@ -383,6 +383,133 @@ class OpenOCDTCLClient(BaseDebuggerClient):
         state = resp.strip().lower()
         return state if state in ("running", "halted", "reset", "debug-running", "unknown") else ""
 
+    def get_adapter_speed_khz(self) -> int:
+        if not self.connected:
+            return 0
+        ok, out = self._exec_checked("adapter speed")
+        if not ok:
+            return 0
+        m = re.search(r"(\d+)", out)
+        return int(m.group(1)) if m else 0
+
+    def set_adapter_speed_khz(self, khz: int) -> bool:
+        if not self.connected or khz <= 0:
+            return False
+        ok, _ = self._exec_checked(f"adapter speed {int(khz)}")
+        return ok and self.connected
+
+    def recover_target(
+        self,
+        resume_if_undefined: bool = True,
+        resume_if_halted: bool = False,
+    ) -> Tuple[bool, str, List[str]]:
+        """Re-examine target after hardware reset, lower SWD clock safely if needed, and resume if stuck."""
+        logs: List[str] = []
+        if not self.connected:
+            return False, "", ["TCL not connected"]
+        self._cached_probe_ms = 0.0
+        orig_speed = self.get_adapter_speed_khz()
+        lowered = False
+        if orig_speed > 1000:
+            lowered = self.set_adapter_speed_khz(1000)
+            if lowered:
+                logs.append(f"Temporarily lowered adapter speed {orig_speed} -> 1000 kHz")
+
+        try:
+            self._exec_checked("poll on")
+            ok_ex, out_ex = self._exec_checked("capture { [target current] arp_examine }")
+            if out_ex:
+                logs.append(out_ex)
+            ok_poll, poll_out = self._exec_checked("capture { poll }")
+            if poll_out:
+                logs.append(poll_out)
+            state = self.get_target_state()
+            poll_low = poll_out.lower()
+            should_resume = (
+                (resume_if_halted and state == "halted")
+                or (
+                    resume_if_undefined
+                    and ("halted due to undefined" in poll_low or state == "reset")
+                )
+            )
+            if should_resume:
+                ok_res, out_res = self._exec_checked("capture { resume }")
+                if out_res:
+                    logs.append(out_res)
+                if ok_res:
+                    logs.append("Resumed target after reset/undefined halt")
+                time.sleep(0.08)
+                _, poll_after = self._exec_checked("capture { poll }")
+                if poll_after:
+                    logs.append(poll_after)
+                state = self.get_target_state()
+        finally:
+            if lowered and self.connected:
+                self.set_adapter_speed_khz(orig_speed)
+
+        if not self.connected:
+            return False, "", logs
+        verify = self.read_memory(0x20000000, 4)
+        ok = len(verify) == 4
+        if not ok:
+            logs.append(f"SWD verify read failed: {self.last_error}")
+        return ok, state, logs
+
+    def reset_run(self) -> Tuple[bool, str, List[str]]:
+        """Perform a clean `reset run` with safe post-reset SWD speed and re-examine."""
+        logs: List[str] = []
+        if not self.connected:
+            return False, "", ["TCL not connected"]
+        self._cached_probe_ms = 0.0
+        orig_speed = self.get_adapter_speed_khz()
+        lowered = False
+        if orig_speed > 1000:
+            lowered = self.set_adapter_speed_khz(1000)
+        try:
+            ok_rst, out_rst = self._exec_checked("capture { reset run }")
+            if out_rst:
+                logs.append(out_rst)
+            time.sleep(0.12)
+            _, out_ex = self._exec_checked("capture { [target current] arp_examine }")
+            if out_ex:
+                logs.append(out_ex)
+            _, out_poll = self._exec_checked("capture { poll }")
+            if out_poll:
+                logs.append(out_poll)
+            state = self.get_target_state()
+            if state == "halted":
+                # Some probes/targets leave VC_CORERESET asserted and halt at Reset_Handler after `reset run`
+                _, out_res = self._exec_checked("capture { resume }")
+                if out_res:
+                    logs.append(out_res)
+                logs.append("Target stayed halted after reset run; issued resume")
+                time.sleep(0.15)
+                _, out_poll2 = self._exec_checked("capture { poll }")
+                if out_poll2:
+                    logs.append(out_poll2)
+                state = self.get_target_state()
+        finally:
+            if lowered and self.connected:
+                self.set_adapter_speed_khz(orig_speed)
+        if not self.connected:
+            return False, "", logs
+        return ok_rst and self.connected, state, logs
+
+    def resume_target(self) -> Tuple[bool, str, List[str]]:
+        """Resume a halted target and refresh its state."""
+        logs: List[str] = []
+        if not self.connected:
+            return False, "", ["TCL not connected"]
+        ok_res, out_res = self._exec_checked("capture { resume }")
+        if out_res:
+            logs.append(out_res)
+        time.sleep(0.05)
+        _, out_poll = self._exec_checked("capture { poll }")
+        if out_poll:
+            logs.append(out_poll)
+        state = self.get_target_state()
+        return ok_res and self.connected, state, logs
+
     def stop_rtt(self) -> Tuple[bool, str]:
         """Stop OpenOCD background RTT polling so it never contends with SWD watch reads."""
         return self._exec_checked("rtt stop")
@@ -408,8 +535,9 @@ class OpenOCDTCLClient(BaseDebuggerClient):
         polling_interval_ms: int = 0,
         buffer_size: int = 2048,
         already_running: bool = False,
+        fallback_ram: Optional[Tuple[int, int]] = None,
     ) -> Tuple[bool, int, List[str]]:
-        """Start RTT (or update polling interval if active) with probe-aware auto-backoff."""
+        """Start RTT (or update polling interval if genuinely active) with probe-aware auto-backoff."""
         logs: List[str] = []
         if polling_interval_ms > 0:
             poll_ms = int(polling_interval_ms)
@@ -418,25 +546,38 @@ class OpenOCDTCLClient(BaseDebuggerClient):
             poll_ms = compute_auto_rtt_poll_ms(probe_ms, buffer_size)
 
         if already_running:
-            ok, out = self._exec_checked(f"rtt polling_interval {poll_ms}")
-            if out:
-                logs.append(out)
-            if ok:
-                return True, poll_ms, logs
+            ok_ch, out_ch = self._exec_checked("capture {rtt channels}")
+            if ok_ch and "not available" not in out_ch.lower():
+                up_chs, _ = _parse_rtt_channels(out_ch)
+                if up_chs:
+                    ok, out = self._exec_checked(f"rtt polling_interval {poll_ms}")
+                    if out:
+                        logs.append(out)
+                    if ok:
+                        return True, poll_ms, logs
 
-        self._exec_checked("rtt stop")
-        for cmd in (
-            f'rtt setup 0x{ram_start:08X} 0x{ram_size:X} "SEGGER RTT"',
-            f"rtt polling_interval {poll_ms}",
-            "capture {rtt start}",
-        ):
-            ok, out = self._exec_checked(cmd)
-            if out:
-                logs.append(out)
-            if not ok:
-                logs.append(f"FAILED: {cmd}")
-                return False, poll_ms, logs
-        return True, poll_ms, logs
+        attempts: List[Tuple[int, int]] = [(ram_start, ram_size)]
+        if fallback_ram and fallback_ram != (ram_start, ram_size):
+            attempts.append(fallback_ram)
+
+        for start_addr, size_len in attempts:
+            self._exec_checked("rtt stop")
+            failed = False
+            for cmd in (
+                f'rtt setup 0x{start_addr:08X} 0x{size_len:X} "SEGGER RTT"',
+                f"rtt polling_interval {poll_ms}",
+                "capture {rtt start}",
+            ):
+                ok, out = self._exec_checked(cmd)
+                if out:
+                    logs.append(out)
+                if not ok:
+                    logs.append(f"FAILED: {cmd}")
+                    failed = True
+                    break
+            if not failed:
+                return True, poll_ms, logs
+        return False, poll_ms, logs
 
     def scan_rtt(
         self,

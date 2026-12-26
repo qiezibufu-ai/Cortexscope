@@ -179,6 +179,11 @@ function connection(r:HTMLElement){
    ${field('端口','port',6666)}
    ${field('J-Link 设备','device','STM32F407VG')}
    <button data-id="debug"></button>
+   <div class="dbg-recovery-row">
+    <button type="button" data-id="resetTgt" title="复位并运行目标 MCU (reset run)">${icon('RotateCcw',12)}复位运行</button>
+    <button type="button" data-id="resumeTgt" title="从暂停状态恢复目标运行 (resume)">${icon('Play',12)}恢复运行</button>
+    <button type="button" data-id="reconnect" title="清理并重启 OpenOCD，重新连接调试器与原数据流">${icon('RefreshCw',12)}一键重连</button>
+   </div>
    <h4>高速数据流 &amp; RTT</h4>
    ${field('数据源','source','rtt_tcp',['rtt_tcp','serial'],{rtt_tcp:'RTT (SWD 运行时)',serial:'串口 (COM)'})}
    <div data-sec="rtt">
@@ -279,6 +284,14 @@ function connection(r:HTMLElement){
     device:v('device'),
     speed_khz:num('speed',4000),
    }),
+   resetTgt:()=>send({cmd:'reset_target'}),
+   resumeTgt:()=>send({cmd:'resume_target'}),
+   reconnect:()=>send({
+    cmd:'reconnect_all',
+    ocd:{interface:v('iface'),target:v('target'),speed_khz:num('speed',4000)},
+    conn:{driver:v('driver') as Driver,host:v('host'),port:num('port',6666),device:v('device'),speed_khz:num('speed',4000)},
+    was_sampling:s.sampling,
+   }),
    scanRtt:()=>send({
     cmd:'scan_rtt',
     ram_start:v('ram')||'0x20000000',
@@ -314,6 +327,11 @@ function connection(r:HTMLElement){
  function status(){
   for(const [key,label] of Object.entries({ocd:s.ocd?'停止 OpenOCD':'启动 OpenOCD',debug:s.driver?'断开 '+s.driver:'连接调试器',stream:s.stream?'停止高速流':'启动高速流'}))
    q('[data-id='+key+']',r).textContent=label
+  const rstBtn=q<HTMLButtonElement>('[data-id=resetTgt]',r)
+  const resBtn=q<HTMLButtonElement>('[data-id=resumeTgt]',r)
+  rstBtn.disabled=!s.driver
+  resBtn.disabled=!s.driver
+  resBtn.classList.toggle('amber',!!s.driver&&s.targetState==='halted')
  }
  on('rtt',()=>{
   const first=s.rttScan?.up_channels.find(c=>c.role==='stream')

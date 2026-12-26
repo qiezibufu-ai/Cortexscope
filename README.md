@@ -1,4 +1,4 @@
-# CortexScope Studio v2.4.2
+# CortexScope Studio v2.4.3
 
 面向 **STM32 + DAPLink + OpenOCD** 重构的离线嵌入式变量调试与高速 FOC 波形分析桌面应用。
 
@@ -41,7 +41,12 @@
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **30 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **33 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.4.3 更新**：
+  - **硬件复位自动恢复**：按下板载 `RESET` 或出现 `halted due to undefined` 时自动降速至 `1000 kHz` 重新 `arp_examine` / `resume` 并恢复原 SWD 速率与 RTT 数据流；`reset run` 后自动检测并解除 `VC_CORERESET` 卡在复位向量的问题；
+  - **USB 调试器断开自动清理僵尸进程**：检测 `LIBUSB_ERROR_NO_DEVICE` / `CMSIS-DAP` / `ST-Link` 断连错误后立即终止失效的 OpenOCD 并等待端口释放，启动前检测端口占用防止假连接；
+  - **生命周期联动与手动恢复按钮**：侧边栏新增 **复位运行 / 恢复运行 / 一键重连** 三个控制按钮（保留原采样率与 RTT 流配置，一键重启 OpenOCD 并恢复连接）；
+  - 已在真实 **STM32F103 + WCH CMSIS-DAP v2** 上完成复位自愈、RTT 重连与一键重连全链路验证。
 - **v2.4.2 更新**：
   - **修复示波器 `Auto` 模式无波形与残留提示**：当默认触发源（如未启动 SWD 采样时的 `CH1`）无数据时自动对齐到有数据的显示通道，`Auto` 自由运行下始终按最新活动通道窗口渲染并清除陈旧 `Roll 过快 · 切 Auto` 角标；
   - **升级高速流时间戳为滑动窗口 PLL（消除波形错位/拉扁挤压）**：替代按单次 `recv()` 包线性摊平算法，消除 RTT 环形缓冲回绕拆分及 USB 轮询抖动导致的水平畸变，支持暂停恢复与动态变速平滑收敛。

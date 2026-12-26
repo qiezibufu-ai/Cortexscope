@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import glob
+import inspect
 import os
 import shutil
 import socket
@@ -13,6 +14,29 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Callable, Deque, List, Optional
+
+_PROBE_LOST_SUBSTRINGS = (
+    "libusb_error_no_device",
+    "unable to open cmsis-dap",
+    "unable to find a matching cmsis-dap",
+    "cmsis-dap command",
+    "cmsis-dap: read error",
+    "hid_write",
+    "hid_read",
+    "stlink_usb_xfer_rw",
+    "stlink_usb_open",
+    "failed to connect to adapter",
+    "error: open failed",
+    "jtag status contains invalid mode value",
+)
+
+
+def _is_port_open(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        with socket.create_connection((host, int(port)), timeout=0.05):
+            return True
+    except OSError:
+        return False
 
 
 def discover_openocd() -> Optional[str]:
@@ -62,15 +86,19 @@ class OpenOCDLauncher:
     def __init__(
         self,
         on_log: Optional[Callable[[str, str], None]] = None,
-        on_exit: Optional[Callable[[int], None]] = None,
+        on_exit: Optional[Callable[..., None]] = None,
     ):
         self.on_log = on_log
         self.on_exit = on_exit
         self._proc: Optional[subprocess.Popen[str]] = None
         self._log_thread: Optional[threading.Thread] = None
         self._last_cmd: str = ""
+        self._last_tcl_port: int = 6666
         self._stopping = False
+        self._probe_lost = False
+        self.last_exit_reason: str = ""
         self._recent_errors: Deque[str] = deque(maxlen=8)
+        self._probe_error_times: Deque[float] = deque(maxlen=8)
         atexit.register(self.stop)
 
     @property
@@ -89,6 +117,23 @@ class OpenOCDLauncher:
         if self.on_log is not None:
             self.on_log(level, text)
 
+    def _invoke_on_exit(self, rc: int, reason: str) -> None:
+        if self.on_exit is None:
+            return
+        try:
+            sig = inspect.signature(self.on_exit)
+            positional = [
+                p for p in sig.parameters.values()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+            if has_varargs or len(positional) >= 2:
+                self.on_exit(rc, reason)
+            else:
+                self.on_exit(rc)
+        except (ValueError, TypeError):
+            self.on_exit(rc)
+
     def start(
         self,
         interface: str = "cmsis-dap",
@@ -105,6 +150,15 @@ class OpenOCDLauncher:
         rtt_polling_interval_ms: int = 2,
     ) -> dict:
         self.stop()
+        self._last_tcl_port = int(tcl_port)
+        self._probe_lost = False
+        self._probe_error_times.clear()
+        self.last_exit_reason = ""
+        if _is_port_open(int(tcl_port)):
+            return {
+                "running": False,
+                "error": f"TCL 端口 {tcl_port} 已被其他进程占用，请先关闭冲突的 OpenOCD。",
+            }
         exe = discover_openocd()
         if not exe:
             return {"running": False, "error": "openocd.exe not found in PATH or standard WinGet folders."}
@@ -177,11 +231,16 @@ class OpenOCDLauncher:
                     self._proc = None
                 err_msg = self._recent_errors[-1] if self._recent_errors else f"OpenOCD exited immediately (code {rc})."
                 return {"running": False, "exit_code": rc, "error": err_msg}
-            try:
-                with socket.create_connection(("127.0.0.1", int(tcl_port)), timeout=0.05):
-                    return {"running": True, "pid": proc.pid, "command": self._last_cmd}
-            except OSError:
-                time.sleep(0.05)
+            if _is_port_open(int(tcl_port)):
+                time.sleep(0.12)
+                rc_after = proc.poll()
+                if rc_after is not None:
+                    if self._proc is proc:
+                        self._proc = None
+                    err_msg = self._recent_errors[-1] if self._recent_errors else f"OpenOCD exited immediately (code {rc_after})."
+                    return {"running": False, "exit_code": rc_after, "error": err_msg}
+                return {"running": True, "pid": proc.pid, "command": self._last_cmd}
+            time.sleep(0.05)
 
         rc = proc.poll()
         if rc is not None:
@@ -202,27 +261,54 @@ class OpenOCDLauncher:
                 if level == "error":
                     self._recent_errors.append(text)
                 self._emit(level, text)
+
+                if not self._stopping and self._proc is proc and not self._probe_lost:
+                    is_fatal_match = any(sig in low for sig in _PROBE_LOST_SUBSTRINGS)
+                    is_burst_match = False
+                    if level == "error" and any(k in low for k in ("libusb", "cmsis-dap", "stlink")):
+                        now = time.perf_counter()
+                        self._probe_error_times.append(now)
+                        while self._probe_error_times and (now - self._probe_error_times[0]) > 2.0:
+                            self._probe_error_times.popleft()
+                        if len(self._probe_error_times) >= 3:
+                            is_burst_match = True
+                    if is_fatal_match or is_burst_match:
+                        self._probe_lost = True
+                        self._emit("error", "[Recovery] 检测到调试器 USB 连接断开，正在自动清理失效的 OpenOCD 进程…")
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
         rc = proc.wait()
         unexpected = False
+        reason = "probe_disconnected" if self._probe_lost else "exited"
         if self._proc is proc:
             self._proc = None
             unexpected = not self._stopping
         if unexpected:
-            self._emit("error" if rc != 0 else "info", f"OpenOCD exited (code {rc}).")
-            if self.on_exit is not None:
-                self.on_exit(rc)
+            self.last_exit_reason = reason
+            self._emit("error" if rc != 0 else "info", f"OpenOCD exited (code {rc}, reason={reason}).")
+            self._invoke_on_exit(rc, reason)
 
     def stop(self) -> None:
         self._stopping = True
         proc = self._proc
         self._proc = None
-        if proc is None:
-            return
-        if proc.poll() is None:
+        had_proc = proc is not None
+        if proc is not None and proc.poll() is None:
             proc.terminate()
             try:
-                proc.wait(timeout=2.0)
+                proc.wait(timeout=0.6)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait(timeout=1.0)
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
             self._emit("info", "OpenOCD process stopped.")
+        if had_proc and self._last_tcl_port > 0:
+            deadline = time.perf_counter() + 1.2
+            while time.perf_counter() < deadline:
+                if not _is_port_open(self._last_tcl_port):
+                    break
+                time.sleep(0.05)

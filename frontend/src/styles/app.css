@@ -316,6 +316,34 @@ aside section > button {
   color: var(--jb-text);
   margin: 8px 0;
 }
+.dbg-recovery-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin: -2px 0 8px;
+}
+.dbg-recovery-row button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 4px;
+  font-size: 11px;
+  background: var(--jb-bg-editor);
+  border-color: var(--jb-border-strong);
+  color: var(--jb-text-secondary);
+  white-space: nowrap;
+}
+.dbg-recovery-row button:hover:not(:disabled) {
+  background: #35373c;
+  color: var(--jb-text);
+}
+.dbg-recovery-row button.amber {
+  border-color: #b57c3a;
+  color: #f0b76d;
+  background: #3a2f1e;
+}
 aside section > button:hover { background: var(--jb-blue); border-color: var(--jb-blue); color: #fff; }
 .rtt-scan-btn { width: 100%; border-color: var(--jb-border-strong); background: #26282e; color: var(--jb-text); margin: 6px 0 4px; gap: 6px; }
 .rtt-scan-btn:hover { background: var(--jb-selection); border-color: var(--jb-blue-soft); color: var(--jb-blue-soft); }

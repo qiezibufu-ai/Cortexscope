@@ -437,6 +437,116 @@ class TestProtocolAndServer(unittest.TestCase):
 
             asyncio.run(run())
 
+    def test_openocd_launcher_probe_lost_kills_zombie_and_cleans_server(self):
+        import io
+        from backend.openocd_launcher import OpenOCDLauncher
+
+        # 1. Pre-occupied port check in OpenOCDLauncher.start()
+        busy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        busy_port = busy.getsockname()[1]
+        try:
+            launcher_busy = OpenOCDLauncher()
+            res = launcher_busy.start(tcl_port=busy_port)
+            self.assertFalse(res["running"])
+            self.assertIn("占用", res["error"])
+        finally:
+            busy.close()
+
+        # 2. Simulate USB probe disconnect line in _pump_output killing zombie & invoking callback
+        exits = []
+        srv = CortexScopeServer()
+
+        class FakeProc:
+            def __init__(self):
+                self.pid = 99999
+                self.killed = False
+                self.stdout = io.StringIO("Error: LIBUSB_ERROR_NO_DEVICE\n")
+            def poll(self):
+                return -9 if self.killed else None
+            def kill(self):
+                self.killed = True
+            def terminate(self):
+                self.killed = True
+            def wait(self, timeout=None):
+                return -9 if self.killed else 0
+
+        fake_proc = FakeProc()
+        srv.openocd._proc = fake_proc  # type: ignore[assignment]
+        srv.openocd._stopping = False
+        srv.openocd._probe_lost = False
+        srv.openocd.on_exit = lambda rc, reason="exited": (exits.append((rc, reason)), srv._on_openocd_exit(rc, reason))
+
+        class StubClient:
+            connected = True
+            name = "OpenOCD TCL RPC"
+            class capabilities:
+                live_write = True
+                rtt = True
+                registers = True
+            def close(self):
+                self.connected = False
+
+        srv.active_client = StubClient()  # type: ignore[assignment]
+        srv.active_driver_id = "openocd_tcl"
+        srv.is_sampling = False
+        srv._last_stream_cfg = {"source": "rtt_tcp", "protocol": "justfloat"}
+
+        srv.openocd._pump_output(fake_proc)  # type: ignore[arg-type]
+        self.assertTrue(fake_proc.killed)
+        self.assertEqual(exits, [(-9, "probe_disconnected")])
+
+        # Wait for async cleanup thread to finish clearing active_client
+        deadline = time.perf_counter() + 2.0
+        while srv.active_client is not None and time.perf_counter() < deadline:
+            time.sleep(0.02)
+        self.assertIsNone(srv.active_client)
+        self.assertEqual(srv.active_driver_id, "")
+        self.assertIsNotNone(srv._last_stream_cfg)  # preserved for one-click reconnect
+        self.assertTrue(any(ev.get("type") == "error" and "USB 已断开" in ev.get("message", "") for ev in srv._event_queue))
+
+    def test_disconnect_and_reset_resume_commands(self):
+        from backend.drivers.serial_stream import SerialStreamSource
+        from backend.drivers.openocd_tcl import OpenOCDTCLClient
+
+        srv = CortexScopeServer()
+
+        class FakeTCL(OpenOCDTCLClient):
+            def __init__(self):
+                super().__init__()
+                self.connected = True
+            def close(self):
+                self.connected = False
+            def reset_run(self):
+                return True, "running", ["reset ok"]
+            def resume_target(self):
+                return True, "running", ["resume ok"]
+
+        fake_ser = SerialStreamSource("COM99", 921600)
+        fake_ser.running = True
+        fake_ser.stop = lambda: setattr(fake_ser, "running", False)  # type: ignore[method-assign]
+
+        srv.active_client = FakeTCL()
+        srv.active_driver_id = "openocd_tcl"
+        srv.active_stream = fake_ser
+        srv.stream_channels = ["ia", "ib"]
+
+        # disconnect_debugger must NOT kill an unrelated Serial COM stream
+        srv._disconnect_sync(stop_rtt_stream=True)
+        self.assertIsNone(srv.active_client)
+        self.assertTrue(fake_ser.running)
+
+        # reset_target and resume_target RPCs work cleanly
+        srv.active_client = FakeTCL()
+        srv.active_driver_id = "openocd_tcl"
+        r_rst = srv._reset_target_sync()
+        self.assertTrue(r_rst["ok"])
+        self.assertEqual(srv.target_state, "running")
+        r_res = srv._resume_target_sync()
+        self.assertTrue(r_res["ok"])
+        self.assertEqual(srv.target_state, "running")
+
 
 if __name__ == "__main__":
     unittest.main()

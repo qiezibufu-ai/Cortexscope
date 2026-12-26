@@ -85,7 +85,8 @@ export interface PluginManifest{kind:string;title:string;description:string;crea
 export interface Env{stm32_targets:string[];svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;jlink_dll:string|null}
 export type Driver='openocd_tcl'|'openocd_telnet'|'gdb_rsp'|'jlink'
 export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text'
-export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'openocd_stop'|'read_registers'|'list_workspaces'|'stop_rtt_console'}|
+export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'openocd_stop'|'read_registers'|'list_workspaces'|'stop_rtt_console'|'reset_target'|'resume_target'}|
+{cmd:'reconnect_all';ocd?:{interface:string;target:string;speed_khz:number};conn?:{driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string};was_sampling?:boolean}|
 {cmd:'set_watch';vars:Spec[]}|{cmd:'start_sampling';rate:number}|({cmd:'write_var';value:number;reqId?:number}&Spec)|
 {cmd:'connect_debugger';driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string}|
 {cmd:'openocd_launch';interface:string;target:string;speed_khz:number;enable_rtt?:boolean;rtt_ram_start?:string;rtt_ram_size?:string;rtt_port?:number;tcl_port?:number;telnet_port?:number;gdb_port?:number;rtt_channel?:number;rtt_polling_interval_ms?:number}|
@@ -107,7 +108,7 @@ export type ServerEvent=({error?:string})&(
 {type:'elf_symbols'|'elf_reloaded';symbols:SymbolNode[];count:number;path:string;rtt_cb?:RttControlBlock|null;sections:{name:string;address:string;size:number;writable:boolean}[]}|
 {type:'svd_peripherals';peripherals:SVDPeripheral[];device:string;path:string}|({type:'env_info'}&Env)|
 {type:'workspaces_list';names:string[];items?:WorkspaceSummary[]}|{type:'workspace_saved';name:string;path:string}|{type:'workspace_data';name:string;payload:WorkspaceState}|{type:'workspace_deleted';name:string}|{type:'workspace_renamed';old_name:string;new_name:string}|{type:'workspace_export_data';name:string;payload:WorkspaceState}|{type:'workspace_imported';name:string;original_name:string;renamed:boolean;path:string}|
-{type:'error'|'elf_error';message:string;scope?:string})
+{type:'error'|'elf_error';message:string;scope?:string}|{type:'notice';message:string})
 declare global{
  interface Window{
   __onWindowState?:(maximized:boolean)=>void

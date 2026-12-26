@@ -528,6 +528,8 @@ function receive(e:ServerEvent){
   return log(e.level+' '+e.text,1)
  case 'rtt_text':
   return log(e.text,2)
+ case 'notice':
+  toast(e.message);log(e.message);return
  case 'error':
  case 'elf_error':
   return fail(e.message)
