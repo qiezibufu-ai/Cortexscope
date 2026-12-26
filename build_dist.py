@@ -140,9 +140,11 @@ def build_exe() -> None:
     else:
         cmd += ["--hidden-import", "webview.platforms.gtk"]
         if importlib.util.find_spec("gi") is not None:
-            cmd += ["--collect-submodules", "gi"]
-        if ICON_PNG.is_file():
-            cmd += ["--icon", str(ICON_PNG)]
+            cmd += [
+                "--collect-submodules", "gi",
+                "--hidden-import", "gi.repository.WebKit2",
+                "--hidden-import", "gi.repository.Soup",
+            ]
 
     cmd.append(str(ROOT / "backend" / "main.py"))
     run(cmd, ROOT)
@@ -236,13 +238,16 @@ def create_deb() -> Path:
             "Priority: optional\n"
             f"Architecture: {arch}\n"
             "Maintainer: CortexScope <noreply@github.com>\n"
-            "Depends: libc6, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, python3-gi | libgtk-3-0\n"
+            "Depends: libc6, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, gir1.2-gtk-3.0\n"
             "Recommends: openocd\n"
             "Description: Embedded SWD/RTT Debugger and High-Speed FOC Oscilloscope\n"
             " CortexScope Studio connects to STM32 targets via OpenOCD/DAPLink/ST-Link/J-Link\n"
             " for live watch sampling, RTT streaming, ELF/SVD inspection, and FFT/FOC plots.\n"
         )
-        (debian_dir / "control").write_text(control, encoding="utf-8")
+        debian_dir.chmod(0o755)
+        control_path = debian_dir / "control"
+        control_path.write_text(control, encoding="utf-8")
+        control_path.chmod(0o644)
 
         postinst = (
             "#!/bin/sh\n"

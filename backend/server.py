@@ -51,6 +51,13 @@ _WIN_RESERVED_NAMES = frozenset({
 })
 _WORKSPACE_KEYS = frozenset({"vars", "layout", "settings", "schemaVersion", "elfPath", "svdPath", "rate"})
 DEFAULT_STREAM_CHANNELS = ["ia", "ib", "ic", "id", "iq", "theta_e", "ta", "tb"]
+
+
+def _path_basename(raw_path: str) -> str:
+    s = raw_path.strip().rstrip("/\\")
+    if not s:
+        return ""
+    return s.replace("\\", "/").rsplit("/", 1)[-1]
 WATCH_QUEUE_MAX = 20000
 STREAM_QUEUE_MAX = 200000
 
@@ -601,7 +608,7 @@ class CortexScopeServer:
                     "var_count": len(vars_list) if isinstance(vars_list, list) else 0,
                     "panel_count": len(layout_list) if isinstance(layout_list, list) else 0,
                     "rate": int(rate) if isinstance(rate, (int, float)) else 50,
-                    "elf_name": Path(elf).name if isinstance(elf, str) and elf else "",
+                    "elf_name": _path_basename(elf) if isinstance(elf, str) and elf else "",
                     "target": str(settings.get("target", "")) if isinstance(settings, dict) else "",
                     "valid": True,
                 })
@@ -898,7 +905,7 @@ class CortexScopeServer:
                     if len(content_raw.encode("utf-8")) > _WORKSPACE_MAX_BYTES:
                         raise ValueError("工作区文件过大（超过 5 MB）")
                     raw_text = content_raw
-                    fallback_name = Path(filename_raw).stem if filename_raw else "imported"
+                    fallback_name = Path(_path_basename(filename_raw)).stem if filename_raw else "imported"
                 else:
                     raise ValueError("未提供工作区文件路径或内容")
 

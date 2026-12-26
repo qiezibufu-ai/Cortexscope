@@ -325,6 +325,12 @@ class TestProtocolAndServer(unittest.TestCase):
         api.set_window(SimpleNamespace(native=SimpleNamespace(isMaximized=lambda: False)))
         self.assertFalse(api.is_maximized())
 
+        # Cross-platform basename extraction for Windows paths loaded on Linux/POSIX
+        from backend.server import _path_basename
+        self.assertEqual(_path_basename(r"F:\fw\PMW3901.elf"), "PMW3901.elf")
+        self.assertEqual(_path_basename("/home/dev/fw/PMW3901.elf"), "PMW3901.elf")
+        self.assertEqual(_path_basename(""), "")
+
     def test_workspace_crud_import_export(self):
         import tempfile
         from pathlib import Path
