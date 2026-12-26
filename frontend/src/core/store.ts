@@ -320,12 +320,15 @@ function receive(e:ServerEvent){
   s.workspaces=e.names;emit('workspaces');break
  case 'stream_status':
   s.stream=e.running?e.source:''
+  s.streamStats={dropped_queue:0,dropped_seq:0,mismatch_count:0,detected_channels:0,ws_gaps:client.wsGaps}
   if(e.running){
-   s.streamStats={dropped_queue:0,dropped_seq:0,mismatch_count:0,detected_channels:0,ws_gaps:client.wsGaps}
    s.streams=e.channels.map((c,i)=>({...c,color:palette[i%8],buf:new RingBuffer(200000,false)}))
-   s.dataVersion++
-   emit('channels')
+  }else{
+   s.streams=[]
   }
+  s.dataVersion++
+  emit('channels')
+  emit('stream-stats')
   break
  case 'stream_stats':
   s.streamStats={
@@ -442,6 +445,7 @@ export function start(){
   if(s.online)fail('本地服务已断开，正在重连')
   s.online=s.live=s.ocd=s.sampling=false
   s.driver=s.stream=s.targetState=''
+  if(s.streams.length){s.streams=[];s.dataVersion++;emit('channels')}
   acks=0
   pendingByReq.clear();inFlightByUid.clear();queuedByUid.clear()
   flushTimerByUid.forEach(t=>clearTimeout(t));flushTimerByUid.clear()

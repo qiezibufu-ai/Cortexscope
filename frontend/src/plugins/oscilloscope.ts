@@ -61,6 +61,7 @@ export const scope:PluginManifest={
   }
   function setup(){
    const all=channels()
+   if(p.src?.startsWith('ST')&&!find(p.src))delete p.src
    if(p.span===undefined){
     p.span=all.some(c=>c.chId.startsWith('ST'))?'50ms':'5s'
    }
@@ -141,7 +142,11 @@ export const scope:PluginManifest={
   return life(()=>{reset();setup()},(c,w,h)=>{
    grid(c,w,h)
    const b=refBuf(),status=statusEl
-   if(!b?.count||!traces.length){text(c,'选择通道 · 等待采样',w/2,h/2,undefined,'center');return}
+   if(!b?.count||!traces.length){
+    strip.style.left='0%';strip.style.width='0%'
+    text(c,'选择通道 · 等待采样',w/2,h/2,undefined,'center')
+    return
+   }
    let first=b.time(b.first),last=b.time()
    if(p.mode==='Roll'){
     for(const a of traces){
