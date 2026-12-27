@@ -4,22 +4,27 @@ All multi-byte integers and floats are little-endian.
 
 Header (12 bytes):
   offset 0 : uint8  magic = 0xC5
-  offset 1 : uint8  frame_type (0x01 = Watch SWD batch, 0x02 = High-speed stream batch)
+  offset 1 : uint8  frame_type (0x01 = Watch SWD batch, 0x02 = High-speed RTT stream batch,
+                                0x03 = Serial COM stream batch)
   offset 2 : uint16 channel_count (K)
   offset 4 : uint32 sample_count (S)
-  offset 8 : uint32 seq_id
+  offset 8 : uint32 seq_id  (per-channel-group WebSocket batch sequence number, wrapping uint32;
+                             distinct from firmware `cortex_seq` frame sequence numbers)
 
 Payload:
   - frame_type 0x01 (Watch SWD batch):
       Repeated S times:
         float64 ts
         Repeated K times:
-          float64 value   (NaN on read failure)
-          uint64  raw_bits (exact little-endian integer bits, zero-extended to 64-bit)
-  - frame_type 0x02 (High-speed stream batch):
+          float64 value   (NaN on read failure or genuine IEEE-754 NaN)
+          uint64  raw_bits (exact little-endian integer bits, zero-extended to 64-bit;
+                            read failure carries (NaN, 0), genuine NaN carries non-zero raw_bits)
+  - frame_type 0x02 (High-speed RTT stream batch):
       Repeated S times:
         float64 ts
-        float32[K] values
+        float32[K] values (non-finite > float32 max clamped to +/-inf)
+  - frame_type 0x03 (Serial COM stream batch):
+      Identical binary layout to 0x02, carrying independent serial COM waveform channels.
 """
 
 from __future__ import annotations

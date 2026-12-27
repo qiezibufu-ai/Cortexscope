@@ -6,6 +6,7 @@ import asyncio
 import base64
 import ctypes
 import json
+import logging
 import math
 import os
 import subprocess
@@ -32,7 +33,9 @@ from backend.drivers import (
     discover_jlink_dll,
     list_serial_ports,
 )
+from backend.drivers.openocd_tcl import estimate_stream_frame_bytes
 from backend.elf_parser import ELFDwarfParser
+from backend.logging_setup import get_log_dir
 from backend.memory_packer import (
     NON_RMW_WRITE_MODES,
     MemoryBlock,
@@ -63,6 +66,7 @@ def _path_basename(raw_path: str) -> str:
     return s.replace("\\", "/").rsplit("/", 1)[-1]
 WATCH_QUEUE_MAX = 20000
 STREAM_QUEUE_MAX = 200000
+_LOG = logging.getLogger("cortexscope.server")
 
 
 class CortexScopeServer:
@@ -125,6 +129,8 @@ class CortexScopeServer:
         self.serial_sample_rate_req: float = 0.0
         self._serial_gen: int = 0
         self._serial_queue: Deque[Tuple[float, List[float]]] = deque(maxlen=STREAM_QUEUE_MAX)
+        self._serial_dropped_queue: int = 0
+        self._last_serial_stats_emit: float = 0.0
         self._serial_seq: int = 0
         self._serial_text_queue: Deque[str] = deque(maxlen=2000)
 
@@ -174,6 +180,10 @@ class CortexScopeServer:
         self._flusher_task: Optional[asyncio.Task[None]] = None
 
     def _on_openocd_log(self, level: str, text: str) -> None:
+        if level == "error":
+            _LOG.error("[OpenOCD] %s", text)
+        elif level == "warn":
+            _LOG.warning("[OpenOCD] %s", text)
         with self._queue_lock:
             self._event_queue.append({"type": "openocd_log", "level": level, "text": text})
         low = text.lower()
@@ -206,6 +216,7 @@ class CortexScopeServer:
     def _cleanup_after_openocd_exit(self, gen: int, rc: int, reason: str) -> None:
         if gen != self._ocd_session_gen:
             return
+        _LOG.warning("OpenOCD exited unexpectedly: rc=%s reason=%s", rc, reason)
         self._was_sampling_before_drop = bool(self.is_sampling or self._sampling_desired)
         self._disconnect_sync(stop_rtt_stream=True)
         if reason == "probe_disconnected":
@@ -239,6 +250,7 @@ class CortexScopeServer:
         gen = self._ocd_session_gen
         snap_sgen = self._stream_gen
         snap_cgen = self._console_gen
+        _LOG.info("Starting target recovery (trigger=%s, gen=%d)", trigger, gen)
         try:
             time.sleep(0.35)
             for _attempt in range(12):
@@ -289,10 +301,12 @@ class CortexScopeServer:
                         with self._queue_lock:
                             self._event_queue.append(cs)
                     msg = "检测到目标复位，已自动恢复调试连接" + ("与 RTT 数据流" if rtt_restored else "")
+                    _LOG.info("Target recovery succeeded (trigger=%s, rtt_restored=%s)", trigger, rtt_restored)
                     with self._queue_lock:
                         self._event_queue.append({"type": "notice", "message": msg})
                     return
                 time.sleep(0.4)
+            _LOG.warning("Target recovery exhausted attempts (trigger=%s)", trigger)
             with self._queue_lock:
                 self._event_queue.append({
                     "type": "error",
@@ -380,6 +394,7 @@ class CortexScopeServer:
                 try:
                     await self._dispatch(websocket, data)
                 except Exception as exc:
+                    _LOG.exception("RPC dispatch error for cmd=%s", data.get("cmd"))
                     await self._send_json(websocket, {"type": "error", "scope": "rpc", "message": f"RPC 错误: {exc}"})
         except websockets.exceptions.ConnectionClosed:
             pass
@@ -568,16 +583,35 @@ class CortexScopeServer:
                     dec = getattr(self.active_stream, "decoder", None)
                     await self.broadcast_json({
                         "type": "stream_stats",
+                        "source": "rtt",
                         "dropped_queue": self._stream_dropped_queue,
                         "dropped_seq": getattr(dec, "dropped_frames", 0) if dec else 0,
                         "mismatch_count": getattr(dec, "mismatch_count", 0) if dec else 0,
                         "detected_channels": getattr(dec, "last_detected_channels", 0) if dec else 0,
                     })
 
+                if (
+                    self.active_serial
+                    and self.active_serial.running
+                    and self.serial_protocol != "raw_text"
+                    and (now - self._last_serial_stats_emit) >= 0.5
+                ):
+                    self._last_serial_stats_emit = now
+                    sdec = getattr(self.active_serial, "decoder", None)
+                    await self.broadcast_json({
+                        "type": "serial_stats",
+                        "source": "serial",
+                        "dropped_queue": self._serial_dropped_queue,
+                        "dropped_seq": getattr(sdec, "dropped_frames", 0) if sdec else 0,
+                        "mismatch_count": getattr(sdec, "mismatch_count", 0) if sdec else 0,
+                        "detected_channels": getattr(sdec, "last_detected_channels", 0) if sdec else 0,
+                    })
+
                 if self._elf_path and not self._elf_reloading and (now - self._last_elf_check) >= 0.5:
                     self._last_elf_check = now
                     self._check_elf_changed(loop)
             except Exception as exc:
+                _LOG.exception("Flusher loop error")
                 self._on_openocd_log("error", f"[Flusher] {exc}")
 
             await asyncio.sleep(self.flush_interval_s)
@@ -849,6 +883,7 @@ class CortexScopeServer:
                 "type": "env_info",
                 "openocd_path": ocd,
                 "openocd_source": ocd_source,
+                "log_dir": str(get_log_dir()),
                 "stm32_targets": list_stm32_targets(ocd),
                 "targets": list_targets(ocd),
                 "targets_dir": str(USER_TARGETS_DIR),
@@ -1333,10 +1368,12 @@ class CortexScopeServer:
                         if rec_state:
                             state = rec_state
                 self.target_state = state
+                _LOG.info("Debugger connected: driver=%s mode=%s state=%s", driver, label, state)
                 return self._connection_status_payload()
 
             self.active_driver_id = ""
             self.active_mode_label = "Disconnected"
+            _LOG.warning("Debugger connect failed: driver=%s err=%s", driver, client.last_error)
             return {
                 "type": "connection_status",
                 "connected": False,
@@ -1827,6 +1864,7 @@ class CortexScopeServer:
                 buffer_size=buf_size,
                 already_running=self._rtt_running,
                 fallback_ram=(fb_start, fb_size),
+                watch_active=self.is_sampling,
             )
             for line in run_logs:
                 self._on_openocd_log("info" if ok_run else "error", f"[RTT] {line}")
@@ -1910,6 +1948,19 @@ class CortexScopeServer:
                     self.active_client.stop_rtt()
                     self._rtt_running = False
 
+    def _release_rtt_port_async(self, port: int, stream_gen: int) -> None:
+        def _cleanup() -> None:
+            with self._io_lock:
+                if stream_gen != self._stream_gen:
+                    return
+                if isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
+                    self.active_client.stop_rtt_server(port)
+                    if not self._has_active_rtt_consumer():
+                        self.active_client.stop_rtt()
+                        self._rtt_running = False
+
+        threading.Thread(target=_cleanup, daemon=True, name="CortexScope-RTT-Cleanup").start()
+
     def _start_stream_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
         self._stop_stream_sync()
         source_type = str(data.get("source", "rtt_tcp"))
@@ -1966,6 +2017,8 @@ class CortexScopeServer:
                     fb_start = int(str(cfg.get("ram_start", "0x20000000")), 0)
                     fb_size = int(str(cfg.get("ram_size", "0x20000")), 0)
                     buf_size = self._lookup_rtt_buf_size(ch_num, 2048)
+                    est_ch = len(channels) if channels else 4
+                    frame_bytes = estimate_stream_frame_bytes(protocol, est_ch)
                     ok_run, chosen_ms, run_logs = self.active_client.ensure_rtt_running(
                         ram_start=ram_start,
                         ram_size=ram_size,
@@ -1973,9 +2026,26 @@ class CortexScopeServer:
                         buffer_size=buf_size,
                         already_running=self._rtt_running,
                         fallback_ram=(fb_start, fb_size),
+                        target_fs_hz=sample_rate_hz,
+                        frame_bytes=frame_bytes,
+                        watch_active=self.is_sampling,
                     )
                     for line in run_logs:
                         self._on_openocd_log("info" if ok_run else "error", f"[RTT] {line}")
+                    rtt_warn = getattr(self.active_client, "last_rtt_warning", "")
+                    if ok_run and rtt_warn:
+                        _LOG.warning(rtt_warn)
+                        with self._queue_lock:
+                            self._event_queue.append({
+                                "type": "stream_diag",
+                                "source": "rtt",
+                                "protocol": protocol,
+                                "expected_channels": len(channels),
+                                "detected_channels": 0,
+                                "mismatch_count": 0,
+                                "dropped_seq": 0,
+                                "message": rtt_warn,
+                            })
                     if not ok_run:
                         return {
                             "type": "stream_status",
@@ -2073,6 +2143,11 @@ class CortexScopeServer:
 
         def on_stop(reason: str) -> None:
             if self.active_stream is src:
+                self.active_stream = None
+                self.stream_sample_rate_req = 0.0
+                rb_port = self._stream_rtt_port
+                self._stream_rtt_port = None
+                _LOG.warning("Stream stopped unexpectedly: %s", reason)
                 with self._queue_lock:
                     self._event_queue.append({
                         "type": "stream_status",
@@ -2083,12 +2158,15 @@ class CortexScopeServer:
                         "channels": [],
                         "error": reason,
                     })
+                if rb_port is not None:
+                    self._release_rtt_port_async(rb_port, my_stream_gen)
 
         def on_diag(diag: Dict[str, Any]) -> None:
             with self._queue_lock:
-                self._event_queue.append({"type": "stream_diag", **diag})
+                self._event_queue.append({"type": "stream_diag", "source": "rtt" if source_type == "rtt_tcp" else "serial", **diag})
 
         self._stream_gen += 1
+        my_stream_gen = self._stream_gen
         self.active_stream = src
         raw_tap_key = "serial" if source_type == "serial" else "rtt_stream"
         ok = src.start(
@@ -2112,6 +2190,7 @@ class CortexScopeServer:
                         if not self._has_active_rtt_consumer():
                             self.active_client.stop_rtt()
                             self._rtt_running = False
+            _LOG.warning("Stream start failed: source=%s protocol=%s err=%s", source_type, protocol, src.last_error)
             return {
                 "type": "stream_status",
                 "running": False,
@@ -2121,7 +2200,22 @@ class CortexScopeServer:
                 "channels": [],
                 "error": src.last_error or "Failed to start stream.",
             }
+        if my_stream_gen != self._stream_gen:
+            src.stop()
+            if self.active_stream is src:
+                self.active_stream = None
+            rb_port = self._stream_rtt_port
+            self._stream_rtt_port = None
+            if rb_port is not None:
+                with self._io_lock:
+                    if isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
+                        self.active_client.stop_rtt_server(rb_port)
+                        if not self._has_active_rtt_consumer():
+                            self.active_client.stop_rtt()
+                            self._rtt_running = False
+            return self._stream_status_payload()
         self._last_stream_cfg = dict(data)
+        _LOG.info("Stream started: source=%s protocol=%s fs=%.1f ch=%d", src.name, protocol, sample_rate_hz, len(channels))
         return self._stream_status_payload()
 
     def _stop_stream_sync(self) -> None:
@@ -2157,6 +2251,8 @@ class CortexScopeServer:
         self.serial_protocol = protocol
         self.serial_sample_rate_req = sample_rate_hz if protocol != "raw_text" else 0.0
         self.serial_channels = [] if protocol == "raw_text" else list(channels)
+        self._serial_dropped_queue = 0
+        self._last_serial_stats_emit = 0.0
 
         with self._queue_lock:
             self._serial_queue.clear()
@@ -2174,17 +2270,26 @@ class CortexScopeServer:
             if protocol == "raw_text":
                 return
             with self._queue_lock:
+                if len(self._serial_queue) >= STREAM_QUEUE_MAX:
+                    self._serial_dropped_queue += 1
                 self._serial_queue.append((ts, vals))
 
         def on_batch(batch: List[Tuple[float, List[float]]]) -> None:
             if protocol == "raw_text":
                 return
             with self._queue_lock:
+                overflow = len(self._serial_queue) + len(batch) - STREAM_QUEUE_MAX
+                if overflow > 0:
+                    self._serial_dropped_queue += overflow
                 self._serial_queue.extend(batch)
 
         def on_text(txt: str) -> None:
             with self._queue_lock:
                 self._serial_text_queue.append(txt)
+
+        def on_diag(diag: Dict[str, Any]) -> None:
+            with self._queue_lock:
+                self._event_queue.append({"type": "stream_diag", "source": "serial", **diag, "_serial_gen": my_serial_gen})
 
         def on_channels_detected(n: int) -> None:
             if self.active_serial is src and protocol != "raw_text":
@@ -2197,6 +2302,7 @@ class CortexScopeServer:
                 self.active_serial = None
                 self.serial_channels = []
                 self.serial_sample_rate_req = 0.0
+                _LOG.warning("Serial stopped unexpectedly: port=%s reason=%s", port, reason)
                 with self._queue_lock:
                     self._event_queue.append({**self._serial_status_payload(), "error": reason, "_serial_gen": my_serial_gen})
 
@@ -2208,6 +2314,7 @@ class CortexScopeServer:
             on_text=on_text,
             on_batch=on_batch,
             on_stop=on_stop,
+            on_diag=on_diag,
             on_channels_detected=on_channels_detected if auto_channels else None,
             on_raw=lambda b: self._tap_raw_rx("serial", b),
         )
@@ -2216,7 +2323,9 @@ class CortexScopeServer:
                 self.active_serial = None
             self.serial_channels = []
             self.serial_sample_rate_req = 0.0
+            _LOG.warning("Serial start failed: port=%s baud=%d err=%s", port, baudrate, src.last_error)
             return {**self._serial_status_payload(), "error": src.last_error or f"打开串口 {port} 失败"}
+        _LOG.info("Serial started: port=%s baud=%d protocol=%s", port, baudrate, protocol)
         return self._serial_status_payload()
 
     def _stop_serial_sync(self) -> None:

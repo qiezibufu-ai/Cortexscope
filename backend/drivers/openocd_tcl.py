@@ -33,17 +33,93 @@ _HEX_ADDR_RE = re.compile(r"0[xX][0-9a-fA-F]+")
 _ERROR_WORDS = ("error", "failed", "invalid", "timed out", "not halted", "cannot")
 
 
-def compute_auto_rtt_poll_ms(probe_ms: float, buffer_size: int) -> int:
-    """Choose RTT polling interval by probe latency tier to preserve SWD watch concurrency."""
+def estimate_stream_frame_bytes(protocol: str, channel_count: int) -> int:
+    """Estimate wire frame size in bytes for a given telemetry protocol and channel count."""
+    ch = max(1, int(channel_count))
+    p = (protocol or "").strip().lower()
+    if p == "justfloat":
+        return 4 * ch + 4
+    if p == "cortex_seq":
+        return 7 + 4 * ch
+    if p == "custom_bin":
+        return 3 + 4 * ch
+    if p == "firewater":
+        return 10 * ch + 2
+    return 0
+
+
+def compute_rtt_poll_plan(
+    probe_ms: float,
+    buffer_size: int,
+    *,
+    target_fs_hz: float = 0.0,
+    frame_bytes: int = 0,
+    watch_active: bool = True,
+) -> Tuple[int, Optional[str]]:
+    """Compute bandwidth- and mode-aware RTT polling interval (ms) plus optional warning."""
     buf = buffer_size or 2048
     if probe_ms >= 1.2:
         # CMSIS-DAP v1 HID probes (~2ms/read)
-        return min(50, max(25, buf // 45))
-    if probe_ms >= 0.25:
+        base_ms = min(50, max(25, buf // 45))
+    elif probe_ms >= 0.25:
         # USB Full-Speed Bulk probes (WCH DAP v2, ST-Link V2: ~0.5-1.0ms/read)
-        return min(30, max(20, buf // 80))
-    # USB High-Speed probes (J-Link / DAP-Link-HS: <0.25ms/read)
-    return 2
+        base_ms = min(30, max(20, buf // 80))
+    else:
+        # USB High-Speed probes (J-Link / DAP-Link-HS: <0.25ms/read)
+        base_ms = 2
+
+    if target_fs_hz > 0 and frame_bytes > 0:
+        bytes_per_sec = float(target_fs_hz) * int(frame_bytes)
+        fill_ms = (max(64, buf) / bytes_per_sec) * 1000.0
+        safe_poll_ms = max(1, int(math.floor(fill_ms * 0.4)))
+        if not watch_active:
+            chosen_ms = max(1, min(base_ms, safe_poll_ms))
+            warn: Optional[str] = None
+            if probe_ms > 0 and fill_ms < probe_ms * 2.5:
+                warn = (
+                    f"RTT 带宽预警：{target_fs_hz:.0f} Hz × {frame_bytes} B"
+                    f"（{bytes_per_sec / 1024:.1f} KB/s）填满 {buf} B 缓冲仅需 {fill_ms:.1f} ms，"
+                    f"接近当前探针读延迟（{probe_ms:.2f} ms），可能发生 MCU 端丢帧；"
+                    f"建议扩大 RTT 缓冲、改用 cortex_seq 监测丢帧或降低采样率。"
+                )
+            return chosen_ms, warn
+
+        min_coexist_ms = max(1, int(math.ceil(probe_ms * 2.0))) if probe_ms >= 0.25 else 1
+        chosen_ms = max(min_coexist_ms, min(base_ms, safe_poll_ms))
+        warn = None
+        if chosen_ms > safe_poll_ms or (probe_ms > 0 and fill_ms < chosen_ms * 1.6):
+            warn = (
+                f"RTT/Watch 带宽冲突预警：同时开启 SWD 监视与 {target_fs_hz:.0f} Hz RTT"
+                f"（40% 缓冲阈值 {safe_poll_ms} ms），已采用 {chosen_ms} ms 轮询；"
+                f"若出现丢帧请暂停 SWD 监视或扩大 RTT 缓冲。"
+            )
+        return chosen_ms, warn
+
+    if not watch_active:
+        if probe_ms >= 1.2:
+            return min(base_ms, 15), None
+        if probe_ms >= 0.25:
+            return min(base_ms, 5), None
+        return 2, None
+    return base_ms, None
+
+
+def compute_auto_rtt_poll_ms(
+    probe_ms: float,
+    buffer_size: int,
+    *,
+    target_fs_hz: float = 0.0,
+    frame_bytes: int = 0,
+    watch_active: bool = True,
+) -> int:
+    """Choose RTT polling interval by probe latency tier, bandwidth budget, and watch mode."""
+    return compute_rtt_poll_plan(
+        probe_ms,
+        buffer_size,
+        target_fs_hz=target_fs_hz,
+        frame_bytes=frame_bytes,
+        watch_active=watch_active,
+    )[0]
 
 
 def _parse_rtt_channels(text: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -150,6 +226,7 @@ class OpenOCDTCLClient(BaseDebuggerClient):
         self._recv_buf = bytearray()
         self._use_legacy_md = False
         self._cached_probe_ms = 0.0
+        self.last_rtt_warning: str = ""
 
     def connect(self) -> bool:
         self.close()
@@ -537,14 +614,27 @@ class OpenOCDTCLClient(BaseDebuggerClient):
         buffer_size: int = 2048,
         already_running: bool = False,
         fallback_ram: Optional[Tuple[int, int]] = None,
+        target_fs_hz: float = 0.0,
+        frame_bytes: int = 0,
+        watch_active: bool = True,
     ) -> Tuple[bool, int, List[str]]:
         """Start RTT (or update polling interval if genuinely active) with probe-aware auto-backoff."""
         logs: List[str] = []
+        self.last_rtt_warning = ""
         if polling_interval_ms > 0:
             poll_ms = int(polling_interval_ms)
         else:
             probe_ms = self._cached_probe_ms if already_running and self._cached_probe_ms > 0.0 else self.probe_swd_latency_ms(ram_start)
-            poll_ms = compute_auto_rtt_poll_ms(probe_ms, buffer_size)
+            poll_ms, warn = compute_rtt_poll_plan(
+                probe_ms,
+                buffer_size,
+                target_fs_hz=target_fs_hz,
+                frame_bytes=frame_bytes,
+                watch_active=watch_active,
+            )
+            if warn:
+                self.last_rtt_warning = warn
+                logs.append(warn)
 
         if already_running:
             ok_ch, out_ch = self._exec_checked("capture {rtt channels}")

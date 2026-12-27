@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v2.10.0
+# CortexScope Studio v2.11.0
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v2.10.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v2.10.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_2.10.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v2.10.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v2.11.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v2.11.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_2.11.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v2.11.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_2.10.0_amd64.deb
+  sudo dpkg -i cortexscope_2.11.0_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v2.10.0-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v2.11.0-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -91,6 +91,11 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.11.0 更新（v3 Phase 0：契约冻结、带宽感知 RTT 轮询、黑匣子日志与基准基线）**：
+  - **跨语言契约冻结测试**：完善 `backend/protocol.py` 三种帧格式（`0x01`/`0x02`/`0x03`）规范说明，新增 `tests/test_contract.py` 使用 Node v24 直接导入前端真实 `wsClient.ts` 解码 Python 黄金帧，并校验 WS 鉴权（`4401`）、`Origin`（`4403`）与初始事件序列；
+  - **带宽与模式感知 RTT 自动轮询**：`openocd_tcl.py` 新增 `compute_rtt_poll_plan()` 与帧宽估算，区分「RTT 独享」与「SWD Watch 共生」模式并在带宽不足时主动推送 `stream_diag` 预警；
+  - **串口诊断闭环与 RTT 异常清理**：为独立串口补齐 `on_diag`、队列溢出统计与 `serial_stats` 周期广播；修复 RTT 意外断流未释放 OpenOCD RTT 服务端口及 TCP 连接期间停止的竞态；
+  - **本地滚动黑匣子日志与基准脚本**：新增 `backend/logging_setup.py`（`~/.cortexscope/logs/cortexscope.log`，5 MB × 3 轮转 + 未捕获异常堆栈，支持 `CORTEXSCOPE_LOG_DIR`），新增 `benchmarks/bench_stream.py` 离线/环回 TCP 吞吐基准工具。
 - **v2.10.0 更新（多厂商 Cortex-M 芯片支持与 4 套原生联动主题）**：
   - **多厂商 ARM Cortex-M 支持**：新增 `backend/targets/`（`cortex_m_generic`、`gd32f1x`、`gd32f3x`、`gd32f4x`、`gd32e5x`、`at32f4xx`、`apm32_mm32` 7 个内置 OpenOCD 目标脚本并随发行包分发），扩展 `openocd_launcher.py` 自动扫描并按 11+ 厂商分组展示 OpenOCD 内置的 Cortex-M 目标（GD32 / AT32 / RP2040 / RP2350 / nRF / NXP / SAM / TI / Infineon 等）与 `~/.cortexscope/targets/` 自定义 `.cfg`（排除非 Cortex-M 脚本）；同步扩展 `svd_parser.py` 自动扫描 Keil MDK / ARM CMSIS Packs 及扩展各芯片默认 SRAM 范围。
   - **4 套主题切换与原生标题栏/Canvas 全量联动**：新增 `frontend/src/core/theme.ts` 与标题栏主题选择器（**JetBrains Dark / JetBrains Light / Classic Darcula / Arctic Nord**，自动记忆并持久化），完整 Token 化 `app.css` 语义色板；所有内置 Canvas 插件、曲线调色板及外部插件 SDK `api.theme` 实时响应主题切换；`WinChrome.cs` 新增 `SetTheme(...)` 同步 Windows 原生 DWM 深浅色与右上角自绘控制按钮。
