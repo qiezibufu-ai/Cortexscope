@@ -574,6 +574,37 @@ class CMSISDAPv2Tests(unittest.TestCase):
                     self.assertEqual(os.environ.get(k), os.path.join(tmpdir, "sub"))
                 self.assertIn(share_dir, os.environ.get("XDG_DATA_DIRS", ""))
 
+    def test_should_disable_webkit_dmabuf_only_on_nvidia_wayland(self):
+        import os
+        import sys
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend.main import _should_disable_webkit_dmabuf
+
+        real_exists = Path.exists
+
+        def fake_exists_no_nv(self_path):
+            if self_path.as_posix() == "/proc/driver/nvidia/version":
+                return False
+            return real_exists(self_path)
+
+        def fake_exists_with_nv(self_path):
+            if self_path.as_posix() == "/proc/driver/nvidia/version":
+                return True
+            return real_exists(self_path)
+
+        with patch.object(sys, "platform", "linux"), \
+             patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=False):
+            with patch.object(Path, "exists", fake_exists_no_nv):
+                self.assertFalse(_should_disable_webkit_dmabuf())
+            with patch.object(Path, "exists", fake_exists_with_nv):
+                self.assertTrue(_should_disable_webkit_dmabuf())
+
+        with patch.object(sys, "platform", "linux"), \
+             patch.dict(os.environ, {"WAYLAND_DISPLAY": ""}, clear=False):
+            with patch.object(Path, "exists", fake_exists_with_nv):
+                self.assertFalse(_should_disable_webkit_dmabuf())
+
 
 if __name__ == "__main__":
     unittest.main()

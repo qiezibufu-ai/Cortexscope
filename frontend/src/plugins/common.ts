@@ -11,14 +11,17 @@ export function text(c:Ctx,t:string,x:number,y:number,color=themeColors.textMute
  c.fillStyle=color;c.textAlign=align;c.font=size+'px "JetBrains Mono", Consolas, monospace';c.fillText(t,x,y)
 }
 export function grid(c:Ctx,w:number,h:number){
- for(let i=1;i<10;i++)line(c,themeColors.grid,Math.round(w*i/10)+.5,0,Math.round(w*i/10)+.5,h)
- for(let i=1;i<8;i++)line(c,i===4?themeColors.gridMid:themeColors.grid,0,Math.round(h*i/8)+.5,w,Math.round(h*i/8)+.5)
+ c.beginPath();c.strokeStyle=themeColors.grid;c.lineWidth=1
+ for(let i=1;i<10;i++){const x=Math.round(w*i/10)+.5;c.moveTo(x,0);c.lineTo(x,h)}
+ for(let i=1;i<8;i++){if(i===4)continue;const y=Math.round(h*i/8)+.5;c.moveTo(0,y);c.lineTo(w,y)}
+ c.stroke()
+ line(c,themeColors.gridMid,0,Math.round(h/2)+.5,w,Math.round(h/2)+.5)
 }
 export function chart(root:HTMLElement,cfg:Config){
  root.innerHTML='<div class="tools"></div><canvas></canvas>'
  const tools=q('.tools',root),canvas=q<HTMLCanvasElement>('canvas',root),c=canvas.getContext('2d')!
  let w=0,h=0,ratio=0
- function resize(){w=canvas.clientWidth;h=canvas.clientHeight;ratio=devicePixelRatio;canvas.width=w*ratio;canvas.height=h*ratio;c.setTransform(ratio,0,0,ratio,0,0)}
+ function resize(){w=canvas.clientWidth;h=canvas.clientHeight;ratio=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);c.setTransform(ratio,0,0,ratio,0,0)}
  function pick(key:string,index=0,label='',optional=false){
  const all=channels()
  if(!cfg[key]&&(!optional||cfg[key]===undefined)&&all[index])cfg[key]=all[index].chId
@@ -28,7 +31,7 @@ export function chart(root:HTMLElement,cfg:Config){
  const field=(key:string,label:string,value:number|string)=>`<label>${label}<input title="${label}" name="${key}" type="${typeof value==='number'?'number':'text'}" step="any" value="${esc(cfg[key]??value)}"></label>`
  function life(setup:()=>void,draw:(c:Ctx,w:number,h:number)=>void,change:(key:string)=>void=()=>{}):Instance{
  tools.onchange=e=>{const a=e.target as HTMLInputElement;if(a.name){cfg[a.name]=a.value;change(a.name)}}
- return {onInit:resize,onChannelsChanged:setup,onResize:resize,onRender(){if(ratio!==devicePixelRatio)resize();if(!w||!h)return
+ return {onInit:resize,onChannelsChanged:setup,onResize:resize,onRender(){if(ratio!==Math.min(devicePixelRatio||1,2))resize();if(!w||!h)return
  c.fillStyle=themeColors.bg;c.fillRect(0,0,w,h);c.save();draw(c,w,h);c.restore()
  },onDestroy(){root.replaceChildren()}}
  }

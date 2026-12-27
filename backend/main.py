@@ -454,6 +454,19 @@ def _serve_until_interrupt(stop_event: threading.Event, httpd: ThreadingHTTPServ
         server.shutdown()
 
 
+def _should_disable_webkit_dmabuf() -> bool:
+    """Disable WebKit2GTK DMA-BUF only on Linux Wayland with proprietary NVIDIA drivers.
+
+    Intel/AMD Mesa Wayland drivers render smoothly with GPU DMA-BUF; forcing it off on
+    HiDPI displays (e.g. 3200x2000 @ 90 Hz) drops WebKitWebProcess to ~10 FPS CPU copies.
+    """
+    return (
+        sys.platform.startswith("linux")
+        and bool(os.environ.get("WAYLAND_DISPLAY"))
+        and Path("/proc/driver/nvidia/version").exists()
+    )
+
+
 def _sanitize_frozen_linux_gtk_env() -> None:
     """Strip PyInstaller GTK/GIO runtime-hook overrides when host runtime data is used."""
     if os.name == "nt" or not getattr(sys, "frozen", False):
@@ -488,10 +501,10 @@ def _sanitize_frozen_linux_gtk_env() -> None:
 def main() -> int:
     _sanitize_frozen_linux_gtk_env()
     try:
-        setup_logging(version="3.4.4")
+        setup_logging(version="3.4.5")
     except OSError:
         pass
-    parser = argparse.ArgumentParser(description="CortexScope Studio v3.4.4")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v3.4.5")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--browser", action="store_true", help="Serve UI locally and open it in the default web browser")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
@@ -521,7 +534,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v3.4.4] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v3.4.5] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -535,14 +548,14 @@ def main() -> int:
     if use_win_chrome:
         params["chrome"] = "win"
     url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
-    print(f"[CortexScope v3.4.4] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    print(f"[CortexScope v3.4.5] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v3.4.4] SELF-TEST OK", flush=True)
+        print("[CortexScope v3.4.5] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
@@ -557,15 +570,15 @@ def main() -> int:
     if not sys.platform.startswith("win") and sys.platform != "darwin":
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             print(
-                "[CortexScope v3.4.4] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
+                "[CortexScope v3.4.5] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
                 flush=True,
             )
             _serve_until_interrupt(stop_event, httpd, server)
             return 0
 
     is_linux_wayland = sys.platform.startswith("linux") and bool(os.environ.get("WAYLAND_DISPLAY"))
-    if is_linux_wayland:
-        # Prevent WebKit2GTK 4.1 blank-window / GBM buffer issues on Ubuntu 24.04/26.04 Wayland
+    if _should_disable_webkit_dmabuf():
+        # Avoid WebKit2GTK 4.1 blank-window / GBM buffer bugs on proprietary NVIDIA Wayland
         os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 
     try:
@@ -573,7 +586,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v3.4.4] Desktop shell unavailable ({exc}); falling back to browser mode.",
+                f"[CortexScope v3.4.5] Desktop shell unavailable ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)
@@ -587,7 +600,7 @@ def main() -> int:
     win_state = _load_window_state()
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v3.4.4",
+        title="CortexScope Studio v3.4.5",
         url=url,
         width=win_state["width"],
         height=win_state["height"],
@@ -670,7 +683,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v3.4.4] pywebview failed to start ({exc}); falling back to browser mode.",
+                f"[CortexScope v3.4.5] pywebview failed to start ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)

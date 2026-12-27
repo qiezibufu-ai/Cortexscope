@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.4.4
+# CortexScope Studio v3.4.5
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.4.4-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.4.4-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.4.4_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.4.4-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.4.5-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.4.5-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.4.5_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.4.5-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.4.4_amd64.deb
+  sudo dpkg -i cortexscope_3.4.5_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.4.4-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.4.5-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/Horco/ST-Link/J-Link/WCH 调试器与串口：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -100,7 +100,10 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **102 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **103 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.4.5 更新（修复 Intel/AMD Mesa Wayland 下 WebKit2GTK 10 FPS 性能瓶颈与示波器热路径优化）**：
+  - **恢复 Intel/AMD Mesa Wayland 原生 GPU DMA-BUF 合成 (`backend/main.py`)**：仅在检测到 NVIDIA 闭源驱动（`/proc/driver/nvidia/version`）且处于 Wayland 会话时默认设置 `WEBKIT_DISABLE_DMABUF_RENDERER=1`（仍可由环境变量手动覆盖），消除高分屏（如 `3200x2000 @ 90 Hz`）下强制软件渲染与 CPU `wl_shm` 拷贝导致 `WebKitWebProcess` 满载掉帧至 10 FPS 的问题；若个别老旧 GPU 驱动出现白屏，可手动加 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 启动；
+  - **Canvas 与 DOM 热路径优化 (`common.ts` / `Oscilloscope.ts` / `app.css`)**：`grid()` 合并为 2 次 `stroke()` 绘制，HiDPI 画布 `devicePixelRatio` 上限为 `2` 并启用 `transform: translateZ(0)` GPU 合成层，缓存示波器时间轴 `left/width` 与触发状态文本避免每帧触发 DOM 重排，消除重复 `measureText()`。
 - **v3.4.4 更新（修复 Ubuntu 24.04 构建包在 Ubuntu 26.04 上的 `libmount.so.1` / GTK ABI 冲突）**：
   - **彻底裁剪 PyInstaller `_internal/` 中的宿主系统库与 GTK 运行时目录 (`build_dist.py`)**：保留 `libpython*.so*` 与 `*.cpython-*.so` 扩展，移除顶层其他 `lib*.so*` 以及 `gi_typelibs/`、`gio_modules/`、`lib/gdk-pixbuf/`、`share/`，确保 Ubuntu 24.04 构建的发行包在 Ubuntu 26.04+ 原生加载宿主 GTK 3.0 / WebKit2GTK 4.1（并显著缩小 Linux 发行包体积）；
   - **冻结版 Linux 清理 PyInstaller GTK/GIO 环境变量覆盖 (`backend/main.py`)**：启动时在裁剪包环境下移除指向 `_MEIPASS` 的 `GI_TYPELIB_PATH`、`GIO_MODULE_DIR`、`GTK_*`、`PANGO_*`、`GDK_PIXBUF_MODULE_FILE` 与 `XDG_DATA_DIRS` 项。
