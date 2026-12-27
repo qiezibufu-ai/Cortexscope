@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.4.1
+# CortexScope Studio v3.4.2
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.4.1-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.4.1-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.4.1_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.4.1-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.4.2-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.4.2-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.4.2_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.4.2-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.4.1_amd64.deb
+  sudo dpkg -i cortexscope_3.4.2_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.4.1-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.4.2-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/Horco/ST-Link/J-Link/WCH 调试器与串口：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -100,7 +100,12 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **101 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.4.2 更新（修复 Node 20 契约测试、Linux SVD Pack 发现单测与 CI/Release Node 24 流水线）**：
+  - **跨语言契约测试兼容 Node 20 (`tests/test_contract.py`)**：Node >= 22.6 继续走原生 `.ts` 导入，Node 20（如 Ubuntu 26.04 默认 `v20.18.0`）自动回退至 `frontend/node_modules` 的 `esbuild` / `typescript` 转译临时 `.mjs`；
+  - **修复 Linux SVD Pack 单测 (`tests/test_svd_parser.py`)**：`test_discover_svd_keil_pack_layout` 按平台覆盖 Windows `%LOCALAPPDATA%\Arm\Packs` 与 Linux `~/.cache/arm/packs` 布局；
+  - **修复 CI & Release 流水线 (`.github/workflows/ci.yml` / `release.yml`)**：升级至 `node-version: '24'` 并补齐 Linux CI `libusb-1.0-0` 依赖，解决 `v3.3.7`–`v3.4.1` 流水线失败问题；
+  - **Ubuntu 26.04 实测通过 (`setup_ubuntu.sh`)**：非交互 SSH 自动追加 `~/.local/bin` 至 `PATH`；在 Ubuntu 26.04.1 LTS（Python 3.14.4、内核 7.0、Wayland + WebKit2GTK 4.1）上通过 `100/100 + 1 skipped` 单测、无头 HTTP/WS 契约测试、桌面壳冒烟测试与 PyInstaller 6.22.3 本地 `.deb`/`.tar.gz` 打包自检。
 - **v3.4.1 更新（Windows 发行版与 Ubuntu 26.04 Linux 移植就绪）**：
   - **Linux `libusb-1.0` 健壮加载 (`cmsis_dap.py`)**：优先查找内置 OpenOCD 旁的 `libusb-1.0.so.0`，兼容 `ctypes.util.find_library`、多架构路径与裸 soname 直接 `dlopen`，并支持 `CMSISDAPv2Client` 直接接收 soname 字符串；
   - **Ubuntu 24.04 / 26.04 Wayland + WebKit2GTK 4.1 适配 (`main.py`)**：Wayland 会话自动设置 `WEBKIT_DISABLE_DMABUF_RENDERER=1`（可由环境变量覆盖）并安全跳过不可用/为 `None` 的窗口坐标记忆，防止白屏或崩溃；

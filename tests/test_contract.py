@@ -25,6 +25,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import websockets
@@ -49,6 +50,79 @@ from backend.server import STREAM_QUEUE_MAX, CortexScopeServer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WS_CLIENT_TS = REPO_ROOT / "frontend" / "src" / "core" / "wsClient.ts"
+
+
+def _node_version_tuple() -> Tuple[int, int]:
+    proc = subprocess.run(
+        ["node", "-v"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    raw = proc.stdout.strip().lstrip("v")
+    parts = raw.split(".")
+    major = int(parts[0]) if parts and parts[0].isdigit() else 0
+    minor = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+    return major, minor
+
+
+def _prepare_ts_for_node(ts_path: Path) -> Tuple[Path, Optional[Path]]:
+    """Return (module_path, temp_file_to_unlink) importable by the active Node runtime.
+
+    Node >= 22.6 supports native TypeScript type-stripping; older runtimes (e.g.
+    Node 20 on Ubuntu 26.04) fall back to transpiling via frontend's esbuild or
+    typescript compiler into a temporary .mjs module.
+    """
+    major, minor = _node_version_tuple()
+    if (major, minor) >= (22, 6):
+        return ts_path, None
+
+    frontend_dir = REPO_ROOT / "frontend"
+    fd, tmp_name = tempfile.mkstemp(prefix="cortexscope_ts_", suffix=".mjs")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+
+    esbuild_bin = frontend_dir / "node_modules" / ".bin" / ("esbuild.cmd" if os.name == "nt" else "esbuild")
+    if esbuild_bin.is_file():
+        res = subprocess.run(
+            [str(esbuild_bin), str(ts_path), "--format=esm", "--loader=ts", f"--outfile={tmp_path}"],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            return tmp_path, tmp_path
+
+    ts_pkg = frontend_dir / "node_modules" / "typescript"
+    if ts_pkg.is_dir():
+        transpile_script = (
+            "import fs from 'node:fs';"
+            "import { createRequire } from 'node:module';"
+            "const req = createRequire(process.argv[1]);"
+            "const ts = req('typescript');"
+            "const src = fs.readFileSync(process.argv[2], 'utf8');"
+            "const out = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });"
+            "fs.writeFileSync(process.argv[3], out.outputText, 'utf8');"
+        )
+        res = subprocess.run(
+            [
+                "node",
+                "--input-type=module",
+                "-e",
+                transpile_script,
+                str(frontend_dir / "package.json"),
+                str(ts_path),
+                str(tmp_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            return tmp_path, tmp_path
+
+    tmp_path.unlink(missing_ok=True)
+    raise unittest.SkipTest(
+        f"Node {major}.{minor} lacks native .ts import and neither frontend esbuild nor typescript is installed"
+    )
 
 
 class CrossLanguageContractTests(unittest.TestCase):
@@ -95,14 +169,16 @@ class CrossLanguageContractTests(unittest.TestCase):
             frame_type=FRAME_TYPE_SERIAL_STREAM,
         )
 
-        payload = {
-            "watch": base64.b64encode(watch_frame).decode("ascii"),
-            "rtt": base64.b64encode(rtt_frame).decode("ascii"),
-            "serial": base64.b64encode(serial_frame).decode("ascii"),
-            "tsPath": str(WS_CLIENT_TS),
-        }
+        mod_path, cleanup_path = _prepare_ts_for_node(WS_CLIENT_TS)
+        try:
+            payload = {
+                "watch": base64.b64encode(watch_frame).decode("ascii"),
+                "rtt": base64.b64encode(rtt_frame).decode("ascii"),
+                "serial": base64.b64encode(serial_frame).decode("ascii"),
+                "tsPath": str(mod_path),
+            }
 
-        node_script = """
+            node_script = """
 import { pathToFileURL } from 'node:url';
 const input = JSON.parse(process.argv[1]);
 const mod = await import(pathToFileURL(input.tsPath).href);
@@ -127,13 +203,16 @@ console.log(JSON.stringify({
   serial: run(input.serial),
 }));
 """
-        proc = subprocess.run(
-            ["node", "--input-type=module", "-e", node_script, json.dumps(payload)],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        out = json.loads(proc.stdout)
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", node_script, json.dumps(payload)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            out = json.loads(proc.stdout)
+        finally:
+            if cleanup_path is not None:
+                cleanup_path.unlink(missing_ok=True)
 
         w = out["watch"]
         self.assertEqual(w["info"], {"seqId": 42, "type": FRAME_TYPE_WATCH, "k": 4, "n": 2})
@@ -157,7 +236,9 @@ console.log(JSON.stringify({
 
     def test_tuner_range_type_detection_and_sanitization(self) -> None:
         tuner_ts = REPO_ROOT / "frontend" / "src" / "core" / "tunerRange.ts"
-        node_script = """
+        mod_path, cleanup_path = _prepare_ts_for_node(tuner_ts)
+        try:
+            node_script = """
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 const mod = await import(pathToFileURL(process.argv[1]).href);
@@ -196,13 +277,16 @@ assert.deepEqual(mod.validateTunerSettings(0, 100, 1, u32.bounds, 'uint32'), [0,
 
 console.log('TUNER_RANGE_OK');
 """
-        proc = subprocess.run(
-            ["node", "--input-type=module", "-e", node_script, str(tuner_ts)],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.assertIn("TUNER_RANGE_OK", proc.stdout)
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", node_script, str(mod_path)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("TUNER_RANGE_OK", proc.stdout)
+        finally:
+            if cleanup_path is not None:
+                cleanup_path.unlink(missing_ok=True)
 
 
 class WebSocketContractTests(unittest.IsolatedAsyncioTestCase):
