@@ -408,6 +408,44 @@ class AuditFixesV331Tests(unittest.TestCase):
             srv.shutdown()
             t.join(timeout=1.0)
 
+    def test_index_html_has_no_stray_text_before_header(self) -> None:
+        from html.parser import HTMLParser
+
+        html_text = (Path(__file__).resolve().parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+
+        class _HeadCheck(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.in_title = False
+                self.seen_header = False
+                self.title_text = ""
+                self.stray_before_header: list[str] = []
+
+            def handle_starttag(self, tag: str, attrs) -> None:
+                if tag == "title":
+                    self.in_title = True
+                elif tag == "header":
+                    self.seen_header = True
+
+            def handle_endtag(self, tag: str) -> None:
+                if tag == "title":
+                    self.in_title = False
+
+            def handle_data(self, data: str) -> None:
+                if self.in_title:
+                    self.title_text += data
+                elif not self.seen_header and data.strip():
+                    self.stray_before_header.append(data.strip())
+
+        checker = _HeadCheck()
+        checker.feed(html_text)
+        self.assertTrue(checker.title_text.startswith("CortexScope Studio v"))
+        self.assertEqual(
+            checker.stray_before_header,
+            [],
+            f"Stray text before <header> shifts WinChrome titlebar alignment: {checker.stray_before_header}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1790,7 +1790,7 @@ dialog input, dialog select { width: 210px; }
 header [data-id=recBtn].rec-active {
   background: var(--jb-tint-red-bg) !important;
   border-color: var(--jb-tint-red-bd) !important;
-  color: var(--jb-red-text) !important;
+  color: var(--jb-tint-red-fg) !important;
   font-family: var(--jb-mono);
 }
 .rec-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; margin: 8px 0 12px; }
