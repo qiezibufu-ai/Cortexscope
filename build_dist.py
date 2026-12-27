@@ -144,38 +144,48 @@ def _copy_common_extras() -> None:
 
 
 def _prune_linux_system_libs() -> None:
-    """Remove host-ABI-sensitive system libraries from PyInstaller bundle for Ubuntu 24.04 -> 26.04 portability."""
+    """Remove host-ABI-sensitive system libraries and GTK runtime data from PyInstaller bundle.
+
+    Allows an Ubuntu 24.04 CI binary to load the target host's GTK 3.0, WebKit2GTK 4.1,
+    GIO/GLib, libmount, systemd, udev, and X11/Wayland stack cleanly on Ubuntu 26.04+
+    while preserving libpython*.so*, *.cpython-*.so extensions, and package-internal dirs.
+    """
     if os.name == "nt":
         return
     internal_dir = DIST_DIR / "_internal"
     if not internal_dir.is_dir():
         return
-    patterns = (
-        "libstdc++.so*",
-        "libgcc_s.so*",
-        "libglib-2.0.so*",
-        "libgobject-2.0.so*",
-        "libgio-2.0.so*",
-        "libgmodule-2.0.so*",
-        "libgthread-2.0.so*",
-        "libgtk-3.so*",
-        "libgdk-3.so*",
-        "libwayland-*.so*",
-        "libEGL*.so*",
-        "libGL*.so*",
-        "libdrm*.so*",
-    )
-    removed = 0
-    for pat in patterns:
-        for match in internal_dir.rglob(pat):
-            if match.is_file() or match.is_symlink():
-                try:
-                    match.unlink()
-                    removed += 1
-                except OSError:
-                    pass
-    if removed:
-        print(f"[build] Pruned {removed} host-sensitive Linux system lib(s) from _internal/", flush=True)
+    removed_libs = 0
+    for entry in internal_dir.iterdir():
+        if (
+            (entry.is_file() or entry.is_symlink())
+            and entry.name.startswith("lib")
+            and ".so" in entry.name
+            and not entry.name.startswith("libpython")
+        ):
+            try:
+                entry.unlink()
+                removed_libs += 1
+            except OSError:
+                pass
+    removed_dirs = 0
+    for rel in ("gi_typelibs", "gio_modules", os.path.join("lib", "gdk-pixbuf"), "share"):
+        target = internal_dir / rel
+        if target.is_dir() or target.is_symlink():
+            try:
+                if target.is_symlink():
+                    target.unlink()
+                else:
+                    shutil.rmtree(target)
+                removed_dirs += 1
+            except OSError:
+                pass
+    if removed_libs or removed_dirs:
+        print(
+            f"[build] Pruned {removed_libs} host-sensitive Linux system lib(s) and "
+            f"{removed_dirs} GTK/GIO runtime dir(s) from _internal/",
+            flush=True,
+        )
 
 
 def _sha256_file(path: Path) -> str:

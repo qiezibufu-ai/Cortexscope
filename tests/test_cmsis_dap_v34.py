@@ -529,6 +529,51 @@ class CMSISDAPv2Tests(unittest.TestCase):
         self.assertIn('TAG+="uaccess"', rules)
         self.assertIn('SUBSYSTEM=="tty"', rules)
 
+    def test_sanitize_frozen_linux_gtk_env_strips_meipass_overrides(self):
+        import os
+        import sys
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend.main import _sanitize_frozen_linux_gtk_env
+
+        keys = (
+            "GI_TYPELIB_PATH",
+            "GIO_MODULE_DIR",
+            "GIO_EXTRA_MODULES",
+            "GTK_DATA_PREFIX",
+            "GTK_EXE_PREFIX",
+            "GTK_PATH",
+            "PANGO_LIBDIR",
+            "PANGO_SYSCONFDIR",
+            "GDK_PIXBUF_MODULE_FILE",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            share_dir = os.path.join(tmpdir, "share")
+            fake_env = {k: os.path.join(tmpdir, "sub") for k in keys}
+            fake_env["XDG_DATA_DIRS"] = os.pathsep.join([share_dir, "/usr/share/"])
+
+            # 1) Pruned bundle (no gi_typelibs dir) -> strip _MEIPASS overrides
+            with patch.object(os, "name", "posix"), \
+                 patch.object(sys, "frozen", True, create=True), \
+                 patch.object(sys, "_MEIPASS", tmpdir, create=True), \
+                 patch.dict(os.environ, fake_env, clear=False):
+                _sanitize_frozen_linux_gtk_env()
+                for k in keys:
+                    self.assertNotIn(k, os.environ, f"Expected {k} to be stripped")
+                self.assertEqual(os.environ.get("XDG_DATA_DIRS"), "/usr/share/")
+
+            # 2) Unpruned bundle (gi_typelibs dir exists) -> keep overrides intact
+            (Path(tmpdir) / "gi_typelibs").mkdir()
+            with patch.object(os, "name", "posix"), \
+                 patch.object(sys, "frozen", True, create=True), \
+                 patch.object(sys, "_MEIPASS", tmpdir, create=True), \
+                 patch.dict(os.environ, fake_env, clear=False):
+                _sanitize_frozen_linux_gtk_env()
+                for k in keys:
+                    self.assertEqual(os.environ.get(k), os.path.join(tmpdir, "sub"))
+                self.assertIn(share_dir, os.environ.get("XDG_DATA_DIRS", ""))
+
 
 if __name__ == "__main__":
     unittest.main()
