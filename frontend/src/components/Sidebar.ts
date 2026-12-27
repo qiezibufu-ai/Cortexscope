@@ -139,9 +139,7 @@ function connection(r:HTMLElement){
   const serialEntries=s.env?.serial_ports||[]
   const ports=serialEntries.map(p=>p.device)
   const portLabels=Object.fromEntries(serialEntries.map(p=>[p.device,p.description&&p.description!==p.device?`${p.device} — ${p.description}`:p.device]))
-  const comBadge=s.serial
-   ?`<span class="ocd-src-badge live" title="${esc(s.serial+' @ '+s.serialBaud)}">已连接</span>`
-   :''
+  const comBadge=`<span id="comBadge" class="ocd-src-badge live" hidden>已连接</span>`
   const scan=s.rttScan
   const rttBadge=scan
    ?(scan.found
@@ -371,6 +369,11 @@ function connection(r:HTMLElement){
   rstBtn.disabled=!s.driver
   resBtn.disabled=!s.driver
   resBtn.classList.toggle('amber',!!s.driver&&s.targetState==='halted')
+  const badge=r.querySelector<HTMLElement>('#comBadge')
+  if(badge){
+   badge.hidden=!s.serial
+   badge.title=s.serial?`${s.serial} @ ${s.serialBaud}`:''
+  }
  }
  on('rtt',()=>{
   const first=s.rttScan?.up_channels.find(c=>c.role==='stream')

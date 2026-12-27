@@ -4,6 +4,8 @@ import {brandLogo} from '../components/BrandLogo'
 import {createPluginApi} from './pluginSdk'
 import type {Layout,PluginManifest,Instance,Config,ExternalPluginError,UserPluginFile} from './types'
 import {
+ MIN_H,
+ MIN_W,
  SNAP_PRESETS,
  applySeamResize,
  applySingleResize,
@@ -41,7 +43,10 @@ let pluginApi=createPluginApi(()=>markDirty())
 let syncSeq=0
 const stage=q('#stage'),dock=q('#dock')
 const mounted=new Map<Layout,{instance:Instance;box:HTMLElement;tab:HTMLButtonElement;destroy:()=>void}>()
-const preMaxRect=new WeakMap<Layout,Rect>()
+const restoreRect=new WeakMap<Layout,Rect>()
+const snapped=new WeakSet<Layout>()
+const DEFAULT_FLOAT_W=58
+const DEFAULT_FLOAT_H=62
 const DIRS:ResizeDir[]=['n','s','e','w','ne','nw','se','sw']
 const DRAG_THRESHOLD=5
 
@@ -69,8 +74,67 @@ function rectCopy(r:Rect):Rect{
  return {x:r.x,y:r.y,w:r.w,h:r.h}
 }
 
-function savePreMax(l:Layout){
- if(!l.max&&(l.w<98||l.h<98))preMaxRect.set(l,rectCopy(l))
+function clamp(v:number,min:number,max:number):number{
+ return Math.max(min,Math.min(max,v))
+}
+
+function isFullStage(r:Rect):boolean{
+ return r.w>=98&&r.h>=98
+}
+
+function isEdgeSnappedLayout(l:Layout):boolean{
+ if(l.max||isFullStage(l))return true
+ const eps=0.5
+ const touchL=l.x<=eps
+ const touchT=l.y<=eps
+ const touchR=l.x+l.w>=100-eps
+ const touchB=l.y+l.h>=100-eps
+ return (touchT&&touchB&&(touchL||touchR))||(touchL&&touchR&&(touchT||touchB))
+}
+
+function saveRestoreRect(l:Layout,override?:Rect){
+ const src=override??l
+ if(!override&&(l.max||snapped.has(l)||isFullStage(l)))return
+ const r={
+  x:clamp(src.x,0,Math.max(0,100-src.w)),
+  y:clamp(src.y,0,Math.max(0,100-src.h)),
+  w:clamp(src.w,MIN_W,100),
+  h:clamp(src.h,MIN_H,100),
+ }
+ if(r.w>=99.5&&r.h>=99.5)return
+ restoreRect.set(l,r)
+ l.restore=rectCopy(r)
+}
+
+function setSnapped(l:Layout,val:boolean){
+ if(val){snapped.add(l);l.snapped=true}
+ else{snapped.delete(l);l.snapped=false}
+}
+
+function getRestoreSize(l:Layout):{w:number;h:number}{
+ const prev=restoreRect.get(l)||l.restore
+ if(prev&&prev.w>=MIN_W&&prev.w<=100&&prev.h>=MIN_H&&prev.h<=100&&!(prev.w>=99.5&&prev.h>=99.5)){
+  return {w:prev.w,h:prev.h}
+ }
+ return {w:DEFAULT_FLOAT_W,h:DEFAULT_FLOAT_H}
+}
+
+function getRestoreRect(l:Layout):Rect{
+ const prev=restoreRect.get(l)||l.restore
+ if(prev&&prev.w>=MIN_W&&prev.w<=100&&prev.h>=MIN_H&&prev.h<=100&&!(prev.w>=99.5&&prev.h>=99.5)){
+  return {
+   x:clamp(prev.x,0,Math.max(0,100-prev.w)),
+   y:clamp(prev.y,0,Math.max(0,100-prev.h)),
+   w:prev.w,
+   h:prev.h,
+  }
+ }
+ return {
+  x:(100-DEFAULT_FLOAT_W)/2,
+  y:(100-DEFAULT_FLOAT_H)/2,
+  w:DEFAULT_FLOAT_W,
+  h:DEFAULT_FLOAT_H,
+ }
 }
 
 function place(l:Layout){
@@ -236,22 +300,28 @@ function bringFront(l:Layout){
  entry.box.style.zIndex=String(++z)
 }
 
-function applySnapToLayout(l:Layout,rect:Rect,presetId?:string,slotIndex?:number,maximize=false){
+function applySnapToLayout(l:Layout,rect:Rect,presetId?:string,slotIndex?:number,maximize=false,restoreOverride?:Rect){
  dismissAssist()
+ if(restoreOverride)saveRestoreRect(l,restoreOverride)
+ else saveRestoreRect(l)
+ const entry=mounted.get(l)
  if(maximize){
-  savePreMax(l)
-  animateSnap(l,()=>{l.max=true})
+  setSnapped(l,false)
+  animateSnap(l,()=>{
+   l.fold=false
+   l.max=true
+  })
+  if(entry)entry.tab.hidden=true
   bringFront(l)
   rebuildSeams()
   return
  }
- savePreMax(l)
+ setSnapped(l,true)
  animateSnap(l,()=>{
   l.fold=false
   l.max=false
   Object.assign(l,rect)
  })
- const entry=mounted.get(l)
  if(entry)entry.tab.hidden=true
  bringFront(l)
  rebuildSeams()
@@ -307,6 +377,8 @@ function startSnapAssist(presetId:string,filledSlotIndex:number,placedLayout:Lay
    const sub=summarizeWindow(cand)
    card.innerHTML=`<span class="sa-ico">${manifest?pluginIcon(manifest,18):icon('Boxes',18)}</span><span class="sa-meta"><strong>${esc(manifest?.title||cand.kind)}</strong><small>${esc(sub)}</small></span>`
    card.onclick=()=>{
+    saveRestoreRect(cand)
+    setSnapped(cand,true)
     cand.fold=false
     cand.max=false
     const entry=mounted.get(cand)
@@ -404,6 +476,8 @@ function tile(){
  const list=s.layout.filter(l=>!l.fold),n=list.length,cols=Math.ceil(Math.sqrt(n)),rows=Math.ceil(n/cols)
  list.forEach((l,i)=>{
   const special=n===3
+  saveRestoreRect(l)
+  setSnapped(l,true)
   animateSnap(l,()=>{
    Object.assign(
     l,
@@ -430,6 +504,8 @@ function safeWrapInstance(kind:string,contentEl:HTMLElement,factory:()=>Partial<
   const retryBtn=contentEl.querySelector<HTMLButtonElement>('[data-retry]')
   if(retryBtn){
    retryBtn.onclick=()=>{
+    const prev=inner as Partial<Instance>|null
+    try{prev?.onDestroy?.()}catch(e){log(`[Plugin ${kind}] onDestroy error: ${String(e)}`,0)}
     broken=false;logged=false;inner=null
     contentEl.replaceChildren()
     init()
@@ -513,15 +589,17 @@ function mount(l:Layout){
  function max(){
   dismissAssist()
   closeFlyout(true)
-  if(!l.max){
-   savePreMax(l)
-   animateSnap(l,()=>{l.max=true})
-  }else{
-   const prev=preMaxRect.get(l)
+  if(l.max||isFullStage(l)){
+   const prev=getRestoreRect(l)
+   setSnapped(l,false)
    animateSnap(l,()=>{
     l.max=false
-    if(prev&&(prev.w<98||prev.h<98))Object.assign(l,prev)
+    Object.assign(l,prev)
    })
+  }else{
+   saveRestoreRect(l)
+   setSnapped(l,false)
+   animateSnap(l,()=>{l.max=true})
   }
   front()
   rebuildSeams()
@@ -534,9 +612,11 @@ function mount(l:Layout){
    dismissAssist()
    closeFlyout(true)
    destroy()
-   s.layout.splice(s.layout.indexOf(l),1)
+   const idx=s.layout.indexOf(l)
+   if(idx!==-1)s.layout.splice(idx,1)
    empty()
-   rebuildSeams()
+   if(s.layout.some(w=>!w.fold))tile()
+   else rebuildSeams()
   },
  })
 
@@ -562,7 +642,10 @@ function mount(l:Layout){
   const startClientX=e.clientX
   const startClientY=e.clientY
   const stageRect=stage.getBoundingClientRect()
-  const wasMax=l.max
+  if(stageRect.width<=0||stageRect.height<=0)return
+  const boxRect=box.getBoundingClientRect()
+  const shouldTearOff=l.max||snapped.has(l)||isFullStage(l)||l.w>=98||l.h>=98
+  const dragStartFloating=(!shouldTearOff&&!(l.w>=99.5&&l.h>=99.5))?rectCopy(l):undefined
   let dragging=false
   let startX=l.x
   let startY=l.y
@@ -576,16 +659,16 @@ function mount(l:Layout){
     if(Math.hypot(dxPx,dyPx)<DRAG_THRESHOLD)return
     dragging=true
     box.classList.add('dragging')
-    if(wasMax){
-     const prev=preMaxRect.get(l)
-     const w=prev&&prev.w<98?prev.w:58
-     const h=prev&&prev.h<98?prev.h:62
-     const ratioX=Math.max(0,Math.min(1,(startClientX-stageRect.left)/stageRect.width))
+    if(shouldTearOff){
+     const {w,h}=getRestoreSize(l)
+     const grabRatioX=clamp((startClientX-boxRect.left)/Math.max(1,boxRect.width),0.12,0.88)
+     const grabOffsetYPct=clamp((startClientY-boxRect.top)*100/stageRect.height,0.5,5)
      l.max=false
+     setSnapped(l,false)
      l.w=w
      l.h=h
-     startX=Math.max(0,Math.min(100-w,ratioX*100-w*ratioX))
-     startY=Math.max(0,Math.min(100-h,(startClientY-stageRect.top)*100/stageRect.height-2))
+     startX=clamp((startClientX-stageRect.left)*100/stageRect.width-w*grabRatioX,0,100-w)
+     startY=clamp((startClientY-stageRect.top)*100/stageRect.height-grabOffsetYPct,0,100-h)
      l.x=startX
      l.y=startY
     }
@@ -593,36 +676,36 @@ function mount(l:Layout){
 
    const dxPct=dxPx*100/stageRect.width
    const dyPct=dyPx*100/stageRect.height
-   l.x=Math.min(Math.max(0,100-l.w),Math.max(0,startX+dxPct))
-   l.y=Math.min(Math.max(0,100-l.h),Math.max(0,startY+dyPct))
-   // Let window move slightly past side edge when user pulls near edge snap strips
    const relX=ev.clientX-stageRect.left
    const relY=ev.clientY-stageRect.top
-   if(relX<18||relX>stageRect.width-18){
-    l.x=Math.max(-l.w+15,Math.min(85,startX+dxPct))
-   }
+   l.x=clamp(startX+dxPct,-l.w+15,85)
+   l.y=clamp(startY+dyPct,0,94)
    place(l)
 
    // Top-center Win11 Snap Layout Bar reveal/keep-open logic
    const barRect=snapBarEl.getBoundingClientRect()
-   const inCenterTrigger=relY<=42&&relX>=stageRect.width*0.175&&relX<=stageRect.width*0.825
-   const keepBarOpen=snapBarOpen&&relY<=120&&ev.clientX>=barRect.left-48&&ev.clientX<=barRect.right+48
+   const inCenterX=relX>=stageRect.width*0.2&&relX<=stageRect.width*0.8
+   const inCenterTrigger=relY<=44&&inCenterX
+   const keepBarOpen=snapBarOpen&&relY<=108&&ev.clientX>=barRect.left-36&&ev.clientX<=barRect.right+36
    setSnapBarVisible(inCenterTrigger||keepBarOpen)
 
-   if(snapBarOpen){
-    snapTarget=hitTestSnapBar(ev.clientX,ev.clientY)
+   // Give the 0..14px top strip unconditional maximize priority (immune to snap-bar slide animation)
+   if(relY<=14){
+    clearPresetHover(snapBarEl)
+    snapTarget=detectEdgeSnap(relX,relY,stageRect.width,stageRect.height,false)
    }else{
-    snapTarget=null
-   }
-   if(!snapTarget){
-    snapTarget=detectEdgeSnap(relX,relY,stageRect.width,stageRect.height,snapBarOpen&&inCenterTrigger)
+    snapTarget=snapBarOpen?hitTestSnapBar(ev.clientX,ev.clientY):null
+    if(!snapTarget){
+     const pointerInsideSnapBar=snapBarOpen&&ev.clientX>=barRect.left&&ev.clientX<=barRect.right&&ev.clientY>=barRect.top&&ev.clientY<=barRect.bottom
+     snapTarget=detectEdgeSnap(relX,relY,stageRect.width,stageRect.height,pointerInsideSnapBar)
+    }
    }
 
    showPreview(snapTarget?snapTarget.rect:null)
    box.classList.toggle('snap-ready',!!snapTarget)
   }
 
-  const finish=()=>{
+  const finish=(commit:boolean)=>{
    bar.onpointermove=null
    bar.onpointerup=null
    bar.onpointercancel=null
@@ -631,16 +714,21 @@ function mount(l:Layout){
    setSnapBarVisible(false)
    showPreview(null)
    if(dragging){
-    if(snapTarget){
-     applySnapToLayout(l,snapTarget.rect,snapTarget.presetId,snapTarget.slotIndex,!!snapTarget.maximize)
+    if(commit&&snapTarget){
+     applySnapToLayout(l,snapTarget.rect,snapTarget.presetId,snapTarget.slotIndex,!!snapTarget.maximize,dragStartFloating)
     }else{
+     l.x=clamp(l.x,0,Math.max(0,100-l.w))
+     l.y=clamp(l.y,0,Math.max(0,100-l.h))
+     place(l)
+     setSnapped(l,false)
+     saveRestoreRect(l)
      rebuildSeams()
     }
    }
   }
-  bar.onpointerup=finish
-  bar.onpointercancel=finish
-  bar.onlostpointercapture=finish
+  bar.onpointerup=()=>finish(true)
+  bar.onpointercancel=()=>finish(false)
+  bar.onlostpointercapture=()=>finish(false)
  }
 
  box.querySelectorAll<HTMLElement>('.rh').forEach(rh=>{
@@ -670,6 +758,10 @@ function mount(l:Layout){
     rh.onpointerup=null
     rh.onpointercancel=null
     rh.onlostpointercapture=null
+    if(!(l.w>=99.5&&l.h>=99.5)){
+     setSnapped(l,false)
+     saveRestoreRect(l)
+    }
     rebuildSeams()
    }
    rh.onpointerup=finish
@@ -687,7 +779,8 @@ function mount(l:Layout){
 function empty(){q('#welcome').hidden=!!mounted.size;dirty=true}
 
 function openPluginInRect(kind:string,rect:Rect,cfg:Config={}):Layout{
- const l:Layout={kind,cfg,...rect,max:false,fold:false}
+ const l:Layout={kind,cfg,...rect,max:false,fold:false,snapped:true}
+ setSnapped(l,true)
  s.layout.push(l)
  mount(l)
  empty()
@@ -769,7 +862,7 @@ export async function syncExternalPlugins(items:UserPluginFile[]){
 export function host(){
  pluginApi=createPluginApi(markDirty)
  stage.innerHTML=`
-  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v2.9.0</small><h2>开始调试</h2><p>连接 STM32 (DAPLink / OpenOCD) 并导入 ELF / SVD 开始实时调试</p>${btn('connect','PlugZap','连接 OpenOCD (DAPLink)','连接 OpenOCD (DAPLink)','primary')}<div class="row">${btn('elf','FileCode2','导入 ELF 镜像','导入 ELF 镜像')}${btn('scope','Plus','添加示波器','添加示波器')}</div></div>
+  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v2.9.1</small><h2>开始调试</h2><p>连接 STM32 (DAPLink / OpenOCD) 并导入 ELF / SVD 开始实时调试</p>${btn('connect','PlugZap','连接 OpenOCD (DAPLink)','连接 OpenOCD (DAPLink)','primary')}<div class="row">${btn('elf','FileCode2','导入 ELF 镜像','导入 ELF 镜像')}${btn('scope','Plus','添加示波器','添加示波器')}</div></div>
   <div class="stage-seams"></div>
   <div class="snap-preview" hidden></div>
   <div class="snap-bar"></div>
@@ -796,7 +889,19 @@ export function host(){
   dismissAssist()
   closeFlyout(true)
   mounted.forEach(x=>x.destroy())
-  s.layout.forEach(mount)
+  s.layout.forEach(l=>{
+   if(l.restore){
+    restoreRect.set(l,rectCopy(l.restore))
+   }
+   const isSnap=l.snapped!==undefined?l.snapped:(!l.max&&isEdgeSnappedLayout(l))
+   if(isSnap){
+    setSnapped(l,true)
+   }else{
+    setSnapped(l,false)
+    if(!l.max&&!isFullStage(l))saveRestoreRect(l)
+   }
+   mount(l)
+  })
   empty()
   rebuildSeams()
  })
@@ -818,7 +923,7 @@ export function host(){
     if(l.kind==='scope')hasScope=true
     else if(getPlugin(l.kind)?.continuousRender)hasCont=true
    })
-   const liveScope=hasScope&&(s.sampling||!!s.stream)
+   const liveScope=hasScope&&(s.sampling||!!s.stream||!!s.serial)
    if(!liveScope){
     // Plugins with continuousRender (e.g. damped gauge) animate smoothly at low rate while idle
     if(!hasCont||now-lastGaugeTick<60)return

@@ -10,7 +10,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v2.9.0</small>
+   <small>v2.9.1</small>
   </div>
   <button id="conn" class="tb-chip" title="连接与流"></button>
   <i></i>
@@ -92,7 +92,7 @@ export function titleBar(){
  bind(h,{
   play:()=>{if(!s.driver)throw Error('请先连接调试器');send(s.sampling?{cmd:'stop_sampling'}:{cmd:'start_sampling',rate:s.rate})},
   tile:()=>emit('tile'),
-  csv:()=>modal('导出 CSV','<select name="type"><option>Watch</option><option>Stream</option></select>',d=>csv(d.type==='Stream'),'导出'),
+  csv:()=>modal('导出 CSV','<select name="type"><option value="watch">Watch (SWD)</option><option value="stream">Stream (RTT)</option><option value="serial">Serial (COM)</option></select>',d=>csv(d.type as 'watch'|'stream'|'serial'),'导出'),
   save:()=>openSaveWorkspaceModal(),
   load:()=>openWorkspaceManager(),
  })

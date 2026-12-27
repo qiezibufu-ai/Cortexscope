@@ -696,7 +696,7 @@ p { color: var(--jb-text-muted); margin: 0 0 20px; line-height: 1.5; }
 
 .snap-bar {
   position: absolute;
-  top: 8px;
+  top: 16px;
   left: 50%;
   transform: translate(-50%, -140%);
   opacity: 0;

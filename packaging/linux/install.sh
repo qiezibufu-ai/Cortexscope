@@ -24,10 +24,17 @@ if [[ ! -x "${SCRIPT_DIR}/CortexScope" ]]; then
   exit 1
 fi
 
+SRC_REAL="$(realpath "${SCRIPT_DIR}" 2>/dev/null || (cd "${SCRIPT_DIR}" && pwd -P))"
+APP_REAL="$(realpath -m "${APP_DIR}" 2>/dev/null || printf '%s' "${APP_DIR}")"
+
 mkdir -p "${APP_DIR}" "${BIN_DIR}" "${DESKTOP_DIR}" "${ICON_DIR}"
-rm -rf "${APP_DIR:?}/"*
-cp -a "${SCRIPT_DIR}/." "${APP_DIR}/"
-chmod +x "${APP_DIR}/CortexScope"
+if [[ "${SRC_REAL}" != "${APP_REAL}" ]]; then
+  rm -rf "${APP_DIR:?}/"*
+  cp -a "${SCRIPT_DIR}/." "${APP_DIR}/"
+  chmod +x "${APP_DIR}/CortexScope"
+else
+  echo "Already installed in ${APP_DIR}; refreshing launcher and desktop entry."
+fi
 
 ln -sfn "${APP_DIR}/CortexScope" "${LAUNCHER}"
 if [[ -f "${APP_DIR}/icon.png" ]]; then

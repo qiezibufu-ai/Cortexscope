@@ -224,23 +224,19 @@ class SVDParser:
         default_reset: int,
     ) -> List[Dict[str, Any]]:
         registers: List[Dict[str, Any]] = []
+        ordered_slots: List[Tuple[str, Any]] = []
+        reg_by_name: Dict[str, Dict[str, Any]] = {}
+        reg_elems: List[Tuple[str, ET.Element, int, str]] = []
+
         for child in container:
             if child.tag == "register":
                 raw_name = _child_text(child, "name") or "REG"
                 base_off = _parse_int(_child_text(child, "addressOffset"), 0)
                 for exp_name, delta in _expand_dim_names(raw_name, child):
-                    registers.append(
-                        self._parse_register(
-                            child,
-                            periph_name,
-                            base_addr,
-                            offset_prefix + base_off + delta,
-                            f"{name_prefix}{exp_name}",
-                            default_size_bits,
-                            default_access,
-                            default_reset,
-                        )
-                    )
+                    full_short = f"{name_prefix}{exp_name}"
+                    entry = (exp_name, child, offset_prefix + base_off + delta, full_short)
+                    reg_elems.append(entry)
+                    ordered_slots.append(("reg", entry))
             elif child.tag == "cluster":
                 raw_cname = _child_text(child, "name") or "CLUSTER"
                 base_off = _parse_int(_child_text(child, "addressOffset"), 0)
@@ -248,18 +244,54 @@ class SVDParser:
                 c_access = _child_text(child, "access") or default_access
                 c_reset = _parse_int(_child_text(child, "resetValue"), default_reset)
                 for exp_cname, delta in _expand_dim_names(raw_cname, child):
-                    registers.extend(
-                        self._parse_registers_container(
-                            child,
-                            periph_name,
-                            base_addr,
-                            offset_prefix + base_off + delta,
-                            f"{name_prefix}{exp_cname}_",
-                            c_size,
-                            c_access,
-                            c_reset,
-                        )
+                    c_regs = self._parse_registers_container(
+                        child,
+                        periph_name,
+                        base_addr,
+                        offset_prefix + base_off + delta,
+                        f"{name_prefix}{exp_cname}_",
+                        c_size,
+                        c_access,
+                        c_reset,
                     )
+                    for r in c_regs:
+                        reg_by_name[r["shortName"]] = r
+                        ordered_slots.append(("done", r))
+
+        elem_map = {exp_name: (child, abs_off, full_short) for exp_name, child, abs_off, full_short in reg_elems}
+
+        def build_reg(exp_name: str, child: ET.Element, abs_off: int, full_short: str, visited: set[str]) -> Dict[str, Any]:
+            if full_short in reg_by_name:
+                return reg_by_name[full_short]
+            derived = child.attrib.get("derivedFrom")
+            parent_reg: Optional[Dict[str, Any]] = None
+            if derived and derived not in visited:
+                if derived in reg_by_name:
+                    parent_reg = reg_by_name[derived]
+                elif derived in elem_map:
+                    p_child, p_off, p_short = elem_map[derived]
+                    parent_reg = build_reg(derived, p_child, p_off, p_short, visited | {derived})
+            reg_obj = self._parse_register(
+                child,
+                periph_name,
+                base_addr,
+                abs_off,
+                full_short,
+                default_size_bits,
+                default_access,
+                default_reset,
+                parent=parent_reg,
+            )
+            reg_by_name[full_short] = reg_obj
+            reg_by_name.setdefault(exp_name, reg_obj)
+            return reg_obj
+
+        for kind, payload in ordered_slots:
+            if kind == "done":
+                registers.append(payload)
+            else:
+                exp_name, child, abs_off, full_short = payload
+                registers.append(build_reg(exp_name, child, abs_off, full_short, {exp_name}))
         return registers
 
     def _parse_register(
@@ -272,20 +304,34 @@ class SVDParser:
         default_size_bits: int,
         default_access: str,
         default_reset: int,
+        parent: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        size_bits = _parse_int(_child_text(r_elem, "size"), default_size_bits)
+        p_size_bits = parent["size"] * 8 if parent is not None else default_size_bits
+        p_access = parent.get("access", default_access) if parent is not None else default_access
+        p_reset = _parse_int(parent.get("resetValue"), default_reset) if parent is not None else default_reset
+        size_bits = _parse_int(_child_text(r_elem, "size"), p_size_bits)
         byte_size = max(1, size_bits // 8)
-        access = _child_text(r_elem, "access") or default_access
-        reset_val = _parse_int(_child_text(r_elem, "resetValue"), default_reset)
-        read_action = _child_text(r_elem, "readAction") or ""
-        mod_write = _child_text(r_elem, "modifiedWriteValues") or ""
-        desc = _compact_desc(_child_text(r_elem, "description"))
+        access = _child_text(r_elem, "access") or p_access
+        reset_val = _parse_int(_child_text(r_elem, "resetValue"), p_reset)
+        read_action = _child_text(r_elem, "readAction") or (parent.get("readAction", "") if parent is not None else "")
+        mod_write = _child_text(r_elem, "modifiedWriteValues") or (parent.get("modifiedWriteValues", "") if parent is not None else "")
+        desc = _compact_desc(_child_text(r_elem, "description")) or (parent.get("description", "") if parent is not None else "")
         addr = base_addr + offset
 
         var_type = {1: "uint8", 2: "uint16", 4: "uint32", 8: "uint64"}.get(byte_size, "uint32")
 
         fields: List[Dict[str, Any]] = []
         fields_elem = r_elem.find("fields")
+        if fields_elem is None and parent is not None and parent.get("fields"):
+            for pf in parent["fields"]:
+                nf = dict(pf)
+                if "access" not in nf and access:
+                    nf["access"] = access
+                if read_action and "readAction" not in nf:
+                    nf["readAction"] = read_action
+                if mod_write and "modifiedWriteValues" not in nf:
+                    nf["modifiedWriteValues"] = mod_write
+                fields.append(nf)
         if fields_elem is not None:
             for f_elem in fields_elem.findall("field"):
                 f_name = _child_text(f_elem, "name") or "FIELD"

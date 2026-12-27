@@ -80,7 +80,7 @@ export interface RawChunk{id:number;source:RawSource;dir:'rx'|'tx';ts:number;wal
 export interface RawSourceStat{rxBytes:number;txBytes:number;rxBps:number;droppedPreview:number}
 export interface StreamStats{dropped_queue:number;dropped_seq:number;mismatch_count:number;detected_channels:number;ws_gaps:number}
 export type Config=Record<string,string>
-export interface Layout{kind:string;x:number;y:number;w:number;h:number;fold:boolean;max:boolean;cfg:Config}
+export interface Layout{kind:string;x:number;y:number;w:number;h:number;fold:boolean;max:boolean;snapped?:boolean;restore?:{x:number;y:number;w:number;h:number};cfg:Config}
 export interface WorkspaceSummary{name:string;mtime:number;size:number;var_count:number;panel_count:number;rate:number;elf_name:string;target:string;valid:boolean}
 export interface WorkspaceState{schemaVersion?:number;elfPath?:string;svdPath?:string;vars:Spec[];layout:Layout[];rate:number;height:number;settings:Config}
 export interface UserPluginFile{filename:string;url:string;mtime:number;size:number}
@@ -145,7 +145,8 @@ export type ServerEvent=({error?:string})&(
 {type:'stream_stats';dropped_queue:number;dropped_seq:number;mismatch_count:number;detected_channels:number}|
 {type:'stream_diag';protocol:string;expected_channels:number;detected_channels:number;mismatch_count:number;dropped_seq:number;message:string}|
 {type:'openocd_status';running:boolean;pid?:number;exit_code?:number;command?:string[]}|{type:'sampling_status';running:boolean;rate?:number}|
-{type:'watch_ack';count:number;blocks:number;mmio_blocks:number;skipped_unsafe?:number}|
+{type:'watch_ack';ok?:boolean;count:number;blocks:number;mmio_blocks:number;skipped_unsafe?:number}|
+{type:'watch_synced';vars:Spec[]}|
 {type:'write_ack';reqId?:number;address:string;ok:boolean;status?:AckStatus;readback_value?:number|null;readback_raw?:string}|
 {type:'cpu_registers';registers:Config;warning?:string}|{type:'openocd_log';level:string;text:string}|{type:'rtt_text';text:string}|{type:'serial_text';text:string}|
 {type:'elf_symbols'|'elf_reloaded';symbols:SymbolNode[];count:number;path:string;rtt_cb?:RttControlBlock|null;sections:{name:string;address:string;size:number;writable:boolean}[]}|

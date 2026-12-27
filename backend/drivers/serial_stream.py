@@ -52,7 +52,6 @@ class SerialStreamSource(BaseStreamSource):
             if ser is None or not ser.is_open:
                 raise RuntimeError("Serial port is not open")
             written = ser.write(data)
-            ser.flush()
             return int(written if written is not None else len(data))
 
     def start(
@@ -71,6 +70,7 @@ class SerialStreamSource(BaseStreamSource):
                 port=self.port,
                 baudrate=self.baudrate,
                 timeout=0.05,
+                write_timeout=1.0,
             )
         except Exception as exc:
             self.last_error = f"Serial open failed ({self.port}): {exc}"

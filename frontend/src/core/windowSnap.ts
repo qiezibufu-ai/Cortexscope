@@ -100,9 +100,9 @@ export function detectEdgeSnap(
   relY: number,
   stageW: number,
   stageH: number,
-  inTopBarZone: boolean,
+  suppressTopMaximize: boolean,
 ): EdgeSnapResult | null {
-  if (inTopBarZone || stageW <= 0 || stageH <= 0) return null
+  if (stageW <= 0 || stageH <= 0) return null
 
   const cornerH = stageH * 0.22
   if (relX <= 18) {
@@ -125,7 +125,7 @@ export function detectEdgeSnap(
     return { rect: { x: 50, y: 0, w: 50, h: 100 }, presetId: 'split-2', slotIndex: 1 }
   }
 
-  if (relY <= 8) {
+  if (!suppressTopMaximize && relY <= 14) {
     return { rect: { x: 0, y: 0, w: 100, h: 100 }, maximize: true }
   }
 

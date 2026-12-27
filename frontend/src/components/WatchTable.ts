@@ -27,7 +27,7 @@ function isWatchVar(c:WatchVar|StreamChannel):c is WatchVar{
 }
 
 function dataProcModal(c:WatchVar|StreamChannel){
- const allVars:(WatchVar|StreamChannel)[]=[...s.watch,...s.streams]
+ const allVars:(WatchVar|StreamChannel)[]=[...s.watch,...s.streams,...s.serialStreams]
  const nameCounts=new Map<string,number>()
  for(const v of allVars)nameCounts.set(v.name,(nameCounts.get(v.name)||0)+1)
  const selfId=isWatchVar(c)?c.uid:c.chId
@@ -148,7 +148,7 @@ export function watchTable(){
    const ro=a.access==='read-only'||a.stale
    const tip=a.stale?'ELF 更新后失效，已置只读':(a.access==='read-only'?'只读变量':(hasFormula?'单击写入 RAW 原始值（未经数据处理）':'单击写入值'))
    const flags=(a.readAction?` · ${a.readAction}`:'')+(a.modifiedWriteValues?` · ${a.modifiedWriteValues}`:'')
-   row.innerHTML=`<td><span class="ch-badge" style="background:${c.color}">${c.chId}</span></td><td class="sym-name" title="${esc(c.name+flags)}">${esc(c.name)}${a.stale?' <small class="error">STALE</small>':''}</td><td class="addr-cell">${esc(a.address)}</td><td><span class="type-tag">${esc(a.type)}${a.bitSize?':'+a.bitSize:''}</span></td><td class="hex-cell"><select>${options(a.size>=4?['HEX','BIN','DEC','FLOAT']:['HEX','BIN','DEC'],a.format)}</select> <span></span></td><td class="${ro?'dec-cell':'edit dec-cell'}" title="${esc(tip)}"></td><td><button class="formula-tag" title="点击配置滤波、换算与跨变量表达式">ƒx ${esc(c.formula||'x')}</button></td><td class="minmax-cell"></td><td><div class="row-acts">${btn('rst','RotateCcw','重置此变量极值与滤波器')}${btn('del','Trash2','删除')}</div></td>`
+   row.innerHTML=`<td><span class="ch-badge" style="background:${c.color}">${c.chId}</span></td><td class="sym-name" title="${esc(c.name+flags)}">${esc(c.name)}${a.stale?' <small class="error">STALE</small>':''}</td><td class="addr-cell">${esc(a.address)}</td><td><span class="type-tag">${esc(a.type)}${a.bitSize?':'+esc(a.bitSize):''}</span></td><td class="hex-cell"><select>${options(a.size>=4?['HEX','BIN','DEC','FLOAT']:['HEX','BIN','DEC'],a.format)}</select> <span></span></td><td class="${ro?'dec-cell':'edit dec-cell'}" title="${esc(tip)}"></td><td><button class="formula-tag" title="点击配置滤波、换算与跨变量表达式">ƒx ${esc(c.formula||'x')}</button></td><td class="minmax-cell"></td><td><div class="row-acts">${btn('rst','RotateCcw','重置此变量极值与滤波器')}${btn('del','Trash2','删除')}</div></td>`
    body.append(row)
    const cell=row.cells[5],sel=q<HTMLSelectElement>('select',row)
    sel.onchange=()=>a.format=sel.value
@@ -184,7 +184,7 @@ export function watchTable(){
      let dStr='—'
      if(c.spec.stale)dStr='STALE'
      else if(c.value!==undefined){
-      if(Number.isNaN(c.value))dStr='ERR'
+      if(Number.isNaN(c.value))dStr=c.rawBits!==undefined?'NaN':'ERR'
       else{
        const ev=a.enums?.[String(Math.round(c.value))]
        const shown=c.lastCalc!==undefined?c.lastCalc:c.value

@@ -276,7 +276,7 @@ export const scope:PluginManifest={
     syncFollowBtn()
    })
   }
-  return life(()=>{reset();setup()},(c,w,h)=>{
+  return life(()=>setup(),(c,w,h)=>{
    grid(c,w,h)
    const status=statusEl
    const activeTraces=traces.filter(a=>a.buf.count>0)

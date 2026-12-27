@@ -87,18 +87,39 @@ export function knownExprVars():Set<string>{
  for(const c of s.serialStreams){out.add(c.chId);out.add(c.name)}
  return out
 }
+const EXPLICIT_CH_RE=/^(?:ch|st|com)\d+$/
+
 export function resolveVar(name:string):number{
  const low=name.toLowerCase()
- const w=s.watch.find(c=>c.chId.toLowerCase()===low||c.name===name)||s.watch.find(c=>c.name.toLowerCase()===low)
+ if(EXPLICIT_CH_RE.test(low)){
+  const wId=s.watch.find(c=>c.chId.toLowerCase()===low)
+  if(wId)return wId.lastCalc!==undefined?wId.lastCalc:(wId.value??NaN)
+  const stId=s.streams.find(c=>c.chId.toLowerCase()===low)
+  if(stId)return stId.lastCalc!==undefined?stId.lastCalc:(stId.buf.count?stId.buf.at():NaN)
+  const srId=s.serialStreams.find(c=>c.chId.toLowerCase()===low)
+  if(srId)return srId.lastCalc!==undefined?srId.lastCalc:(srId.buf.count?srId.buf.at():NaN)
+ }
+ const w=s.watch.find(c=>c.name===name)||s.watch.find(c=>c.name.toLowerCase()===low)
  if(w)return w.lastCalc!==undefined?w.lastCalc:(w.value??NaN)
- const st=s.streams.find(c=>c.chId.toLowerCase()===low||c.name===name)||s.streams.find(c=>c.name.toLowerCase()===low)
+ const st=s.streams.find(c=>c.name===name)||s.streams.find(c=>c.name.toLowerCase()===low)
  if(st)return st.lastCalc!==undefined?st.lastCalc:(st.buf.count?st.buf.at():NaN)
- const sr=s.serialStreams.find(c=>c.chId.toLowerCase()===low||c.name===name)||s.serialStreams.find(c=>c.name.toLowerCase()===low)
+ const sr=s.serialStreams.find(c=>c.name===name)||s.serialStreams.find(c=>c.name.toLowerCase()===low)
  if(sr)return sr.lastCalc!==undefined?sr.lastCalc:(sr.buf.count?sr.buf.at():NaN)
  return NaN
 }
 
-const rawDecoder=new TextDecoder('utf-8',{fatal:false})
+const rawDecoders=new Map<string,TextDecoder>()
+function decodeRawChunk(source:RawSource,dir:'rx'|'tx',bytes:Uint8Array):string{
+ const key=`${source}:${dir}`
+ let dec=rawDecoders.get(key)
+ if(!dec){dec=new TextDecoder('utf-8',{fatal:false});rawDecoders.set(key,dec)}
+ return dec.decode(bytes,{stream:true})
+}
+function resetRawDecoders(source:RawSource|'all'='all'){
+ if(source==='all'){rawDecoders.clear();return}
+ rawDecoders.delete(`${source}:rx`)
+ rawDecoders.delete(`${source}:tx`)
+}
 let rawChunkSeq=1
 let rawFeedBytes=0
 const RAW_FEED_MAX_CHUNKS=1500
@@ -112,6 +133,7 @@ function b64ToBytes(b64:string):Uint8Array{
 }
 
 export function clearRawFeed(source:RawSource|'all'='all'){
+ resetRawDecoders(source)
  if(source==='all'){
   s.rawFeed.length=0
   rawFeedBytes=0
@@ -444,9 +466,15 @@ function resolveVarInRow(name:string):number{
  if(rowEvalActive){
   const list=listForKind(rowEvalKind)
   const lim=Math.min(rowEvalCount,list.length)
+  if(EXPLICIT_CH_RE.test(low)){
+   for(let i=0;i<lim;i++){
+    if(list[i].chId.toLowerCase()===low)return evalChannelInRow(rowEvalKind,i)
+   }
+   return resolveVar(name)
+  }
   for(let i=0;i<lim;i++){
    const c=list[i]
-   if(c.chId.toLowerCase()===low||c.name===name||c.name.toLowerCase()===low){
+   if(c.name===name||c.name.toLowerCase()===low){
     return evalChannelInRow(rowEvalKind,i)
    }
   }
@@ -476,7 +504,7 @@ function sampleRow(kind:1|2|3,t:number,vals:Float64Array,raws:BigUint64Array|nul
   c.value=y
   if(kind===1){
    const w=c as WatchVar
-   w.rawBits=Number.isFinite(y)&&raws?raws[i]:undefined
+   w.rawBits=(raws&&!(Number.isNaN(y)&&raws[i]===0n))?raws[i]:undefined
   }
  }
  // Pass 2: lazily evaluate formulas with same-frame peer resolution & cycle guard
@@ -536,6 +564,7 @@ function receive(e:ServerEvent){
     }))
    }
   }else{
+   resetRawDecoders('rtt_stream')
    s.streams=[]
    s.actualStreamHz=0
   }
@@ -565,6 +594,7 @@ function receive(e:ServerEvent){
     }))
    }
   }else{
+   resetRawDecoders('serial')
    s.serialStreams=[]
    s.actualSerialHz=0
   }
@@ -575,7 +605,7 @@ function receive(e:ServerEvent){
  case 'raw_data':
   for(const ch of e.chunks){
    const bytes=b64ToBytes(ch.b64)
-   const text=rawDecoder.decode(bytes)
+   const text=decodeRawChunk(ch.source,ch.dir,bytes)
    s.rawFeed.push({id:rawChunkSeq++,source:ch.source,dir:ch.dir,ts:ch.ts,wallTs:Date.now(),bytes,text})
    rawFeedBytes+=bytes.length
    const st=s.rawStats[ch.source]
@@ -608,6 +638,7 @@ function receive(e:ServerEvent){
   emit('rtt')
   return
  case 'rtt_console_status':
+  if(!e.running)resetRawDecoders('rtt_console')
   s.rttConsole={running:e.running,channel:e.channel,port:e.port}
   emit('rtt')
   break
@@ -655,8 +686,49 @@ function receive(e:ServerEvent){
   s.regs=e.registers;s.warning=e.warning||'';emit('regs');break
  case 'watch_ack':
   acks=Math.max(0,acks-1)
+  if(e.ok===false){
+   if(e.error)fail(e.error)
+   break
+  }
   s.summary=`${e.count} vars → ${e.blocks-e.mmio_blocks} RAM blocks + ${e.mmio_blocks} MMIO`+(e.skipped_unsafe?` (跳过 ${e.skipped_unsafe} 只写/副作用寄存器)`:'')
   break
+ case 'watch_synced':{
+  const syncedVars=Array.isArray(e.vars)?e.vars:[]
+  const usedUids=new Set<string>()
+  const next:WatchVar[]=syncedVars.map((spec,i)=>{
+   const old=s.watch.find(c=>c.uid&&spec.uid&&c.uid===spec.uid&&c.spec.address===spec.address&&c.spec.name===spec.name)
+   let uid=old?.uid||spec.uid||''
+   if(!uid||usedUids.has(uid))uid=nextUid(usedUids)
+   syncUidSeq(uid)
+   usedUids.add(uid)
+   const formula=spec.formula||'x'
+   const reuse=!!old&&formula===(old.spec.formula||'x')
+   return {
+    uid,
+    spec:{...spec,uid},
+    name:spec.name,
+    chId:'CH'+(i+1),
+    color:palette[i%8],
+    buf:reuse?old!.buf:new RingBuffer(200000,true),
+    formula,
+    unit:spec.unit||'',
+    calc:reuse?old!.calc:compile(formula),
+    rawBits:reuse?old!.rawBits:undefined,
+    value:reuse?old!.value:undefined,
+    lastCalc:reuse?old!.lastCalc:undefined,
+    prevSampleT:reuse?old!.prevSampleT:undefined,
+    min:reuse?old!.min:Infinity,
+    max:reuse?old!.max:-Infinity,
+    ack:old?.ack,
+    ackStatus:old?.ackStatus,
+    failed:old?.failed,
+   }
+  })
+  s.watch=next
+  s.dataVersion++
+  emit('channels')
+  break
+ }
  case 'write_ack':{
   const req=e.reqId!==undefined?pendingByReq.get(e.reqId):undefined
   if(e.reqId!==undefined)pendingByReq.delete(e.reqId)
@@ -678,8 +750,8 @@ function receive(e:ServerEvent){
     if(c.failed&&e.error)fail(c.name+': '+e.error)
     emit('flash:'+c.uid)
     log(c.name+' '+c.ack)
-    scheduleQueuedWrite(req.uid)
    }
+   scheduleQueuedWrite(req.uid)
   }
   break
  }
@@ -724,12 +796,11 @@ function restore(p:WorkspaceState,name?:string){
  if(p.rate)s.rate=p.rate
  s.settings=p.settings||{}
  if(p.height)document.getElementById('watch')!.style.height=p.height+'px'
+ s.elfPath='';s.elfLabel='';s.symbols=[];s.rttCb=null
+ send({cmd:'clear_elf'})
+ emit('elf')
  if(p.elfPath){
   send({cmd:'parse_elf',path:p.elfPath})
- }else{
-  s.elfPath='';s.elfLabel='';s.symbols=[];s.rttCb=null
-  send({cmd:'clear_elf'})
-  emit('elf')
  }
  if(p.svdPath){
   send({cmd:'parse_svd',path:p.svdPath})
@@ -762,6 +833,7 @@ export function start(){
   emit('status')
  })
  client.addEventListener('close',()=>{
+  resetRawDecoders('all')
   if(s.online)fail('本地服务已断开，正在重连')
   s.online=s.live=s.ocd=s.sampling=false
   s.actualWatchHz=0;s.actualStreamHz=0;s.actualSerialHz=0;s.streamReqFs=0;s.serialReqFs=0

@@ -11,6 +11,7 @@ Supported protocols for FOC / high-rate embedded telemetry:
 
 from __future__ import annotations
 
+import codecs
 import math
 from collections import deque
 import socket
@@ -57,6 +58,7 @@ class FrameStreamDecoder:
         self.dropped_frames = 0
         self.last_detected_channels = 0
         self.pending_seq_gap = 0
+        self._utf8_decoder = codecs.getincrementaldecoder("utf-8")("replace")
 
     def _init_structs(self, count: int) -> None:
         self._jf_fmt = struct.Struct(f"<{count}f")
@@ -98,7 +100,9 @@ class FrameStreamDecoder:
             return
         if self.protocol == "raw_text":
             if on_text is not None:
-                on_text(chunk.decode("utf-8", errors="replace"))
+                decoded = self._utf8_decoder.decode(chunk, final=False)
+                if decoded:
+                    on_text(decoded)
             return
 
         self._buf.extend(chunk)

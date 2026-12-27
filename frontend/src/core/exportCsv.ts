@@ -8,8 +8,9 @@ function download(blob:Blob,name:string){
 export function snapshot(canvas:HTMLCanvasElement){
  canvas.toBlob(blob=>{if(!blob)throw Error('PNG 编码失败');download(blob,'scope.png')})
 }
-export async function csv(stream:boolean){
- const cols=stream?state.streams:state.watch
+export async function csv(source:'watch'|'stream'|'serial'|boolean){
+ const mode=typeof source==='boolean'?(source?'stream':'watch'):source
+ const cols=mode==='stream'?state.streams:mode==='serial'?state.serialStreams:state.watch
  // Snapshot immutable buffer copies BEFORE opening save dialog so live sampling never overwrites rows mid-export
  const snaps=cols.map(c=>({
   chId:c.chId,
@@ -21,7 +22,7 @@ export async function csv(stream:boolean){
 
  const idx=snaps.map(()=>0)
  const header='time_s,'+snaps.map(c=>'"'+c.chId+' '+c.name.replaceAll('"','""')+'"').join(',')
- const name=(stream?'stream':'watch')+'.csv'
+ const name=mode+'.csv'
  const api=window.pywebview?.api
 
  if(api?.open_save_file){

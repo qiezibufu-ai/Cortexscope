@@ -111,6 +111,7 @@ class CortexScopeServer:
         self.active_console: Optional[RTTStreamSource] = None
         self.console_channel: Optional[int] = None
         self.console_port: int = 9091
+        self._console_server_owned: bool = False
         self.rtt_scan_result: Optional[Dict[str, Any]] = None
         self._rtt_running: bool = False
         self._stream_rtt_port: Optional[int] = None
@@ -122,6 +123,7 @@ class CortexScopeServer:
         self.serial_protocol: str = "raw_text"
         self.serial_channels: List[str] = []
         self.serial_sample_rate_req: float = 0.0
+        self._serial_gen: int = 0
         self._serial_queue: Deque[Tuple[float, List[float]]] = deque(maxlen=STREAM_QUEUE_MAX)
         self._serial_seq: int = 0
         self._serial_text_queue: Deque[str] = deque(maxlen=2000)
@@ -281,7 +283,7 @@ class CortexScopeServer:
                         and self.active_console is not None
                     ):
                         cs = self._start_rtt_console_sync(dict(self._last_console_cfg))
-                        if self._last_console_cfg is None:
+                        if self._console_gen != snap_cgen + 1 or self._last_console_cfg is None:
                             self._stop_rtt_console_sync()
                             cs = self._rtt_console_status_payload()
                         with self._queue_lock:
@@ -327,8 +329,17 @@ class CortexScopeServer:
             self._clients.discard(ws)
 
     async def ws_handler(self, websocket: ServerConnection) -> None:
+        req = getattr(websocket, "request", None)
+        headers = getattr(req, "headers", None)
+        origin = ""
+        if headers is not None:
+            origin = headers.get("Origin", "") or headers.get("origin", "")
+        if origin:
+            origin_host = (urlparse(origin).hostname or "").lower()
+            if origin_host not in ("127.0.0.1", "localhost", "::1"):
+                await websocket.close(code=4403, reason="Forbidden Origin")
+                return
         if self.auth_token:
-            req = getattr(websocket, "request", None)
             path = getattr(req, "path", "") if req is not None else ""
             token = parse_qs(urlparse(path).query).get("token", [""])[0]
             if token != self.auth_token:
@@ -493,7 +504,7 @@ class CortexScopeServer:
                         rbuf = self._raw_rx_bufs[src_key]
                         if rbuf:
                             st = self._raw_stats[src_key]
-                            raw_chunks.append({
+                            self._raw_events.append({
                                 "source": src_key,
                                 "dir": "rx",
                                 "ts": round(now_ts, 4),
@@ -505,10 +516,19 @@ class CortexScopeServer:
                             rbuf.clear()
                     if self._raw_events:
                         while self._raw_events:
-                            raw_chunks.append(self._raw_events.popleft())
+                            ev_item = self._raw_events.popleft()
+                            st = self._raw_stats[ev_item["source"]]
+                            ev_item["total_rx"] = st["rx_bytes"]
+                            ev_item["total_tx"] = st["tx_bytes"]
+                            ev_item["dropped"] = st["dropped_preview"]
+                            raw_chunks.append(ev_item)
                     if self._event_queue:
                         while self._event_queue:
-                            events.append(self._event_queue.popleft())
+                            ev_obj = self._event_queue.popleft()
+                            ev_gen = ev_obj.pop("_serial_gen", None)
+                            if ev_gen is not None and ev_gen != self._serial_gen:
+                                continue
+                            events.append(ev_obj)
 
                 for ev in events:
                     await self.broadcast_json(ev)
@@ -604,17 +624,31 @@ class CortexScopeServer:
             self._elf_reloading = False
 
     def _set_watch_sync(self, vars_list: List[Dict[str, Any]]) -> Dict[str, Any]:
+        try:
+            next_blocks, next_specs = self.packer.pack_watch_items(vars_list)
+        except Exception as exc:
+            return {
+                "type": "watch_ack",
+                "ok": False,
+                "error": f"Watch 配置无效：{exc}",
+                "count": len(self.watched_vars),
+                "blocks": len(self.packed_blocks),
+                "mmio_blocks": sum(1 for b in self.packed_blocks if b.is_mmio),
+                "skipped_unsafe": sum(1 for s in self.watch_specs if not s.pollable),
+            }
         with self._io_lock:
             self.watched_vars = vars_list
-            self.packed_blocks, self.watch_specs = self.packer.pack_watch_items(vars_list)
+            self.packed_blocks = next_blocks
+            self.watch_specs = next_specs
             self._watch_gen += 1
-            mmio_count = sum(1 for b in self.packed_blocks if b.is_mmio)
-            skipped_unsafe = sum(1 for s in self.watch_specs if not s.pollable)
-            block_count = len(self.packed_blocks)
+            mmio_count = sum(1 for b in next_blocks if b.is_mmio)
+            skipped_unsafe = sum(1 for s in next_specs if not s.pollable)
+            block_count = len(next_blocks)
         with self._queue_lock:
             self._watch_queue.clear()
         return {
             "type": "watch_ack",
+            "ok": True,
             "count": len(vars_list),
             "blocks": block_count,
             "mmio_blocks": mmio_count,
@@ -679,6 +713,14 @@ class CortexScopeServer:
                     raise ValueError(f"无效的工作区文件：vars[{idx}].address 格式非法 ({addr_raw!r})")
                 if "size" in v and v["size"] not in (1, 2, 4, 8):
                     raise ValueError(f"无效的工作区文件：vars[{idx}].size 必须为 1/2/4/8")
+                if "bitOffset" in v and v["bitOffset"] is not None:
+                    bo = v["bitOffset"]
+                    if isinstance(bo, bool) or not isinstance(bo, int) or not (0 <= bo <= 63):
+                        raise ValueError(f"无效的工作区文件：vars[{idx}].bitOffset 必须为 0..63 整数")
+                if "bitSize" in v and v["bitSize"] is not None:
+                    bs = v["bitSize"]
+                    if isinstance(bs, bool) or not isinstance(bs, int) or not (1 <= bs <= 64):
+                        raise ValueError(f"无效的工作区文件：vars[{idx}].bitSize 必须为 1..64 整数")
         if "layout" in payload and not isinstance(payload["layout"], list):
             raise ValueError("无效的工作区文件：layout 必须是数组")
         if "settings" in payload and not isinstance(payload["settings"], dict):
@@ -917,6 +959,15 @@ class CortexScopeServer:
             vars_list = list(data.get("vars", []))
             ack = await loop.run_in_executor(None, self._set_watch_sync, vars_list)
             await self._send_json(ws, ack)
+            if ack.get("ok", True) and len(self._clients) > 1:
+                sync_msg = json.dumps({"type": "watch_synced", "vars": vars_list}, allow_nan=False)
+                for peer in list(self._clients):
+                    if peer is ws:
+                        continue
+                    try:
+                        await peer.send(sync_msg)
+                    except Exception:
+                        self._clients.discard(peer)
 
         elif cmd == "start_sampling":
             rate = max(1, min(1000, int(data.get("rate", 50))))
@@ -1145,13 +1196,22 @@ class CortexScopeServer:
 
         elif cmd == "delete_plugin":
             try:
-                safe_name = self._safe_plugin_filename(str(data.get("filename", "")))
-                target_path = self._plugin_path(safe_name)
+                raw_name = str(data.get("filename", "")).strip()
+                if (
+                    not raw_name
+                    or "/" in raw_name
+                    or "\\" in raw_name
+                    or ".." in raw_name
+                    or raw_name.startswith(".")
+                    or not raw_name.lower().endswith((".js", ".mjs"))
+                ):
+                    raise ValueError("插件文件名无效")
+                target_path = self._plugin_path(raw_name)
                 if not target_path.is_file():
-                    await self._send_json(ws, {"type": "error", "scope": "plugin", "message": f"插件 '{safe_name}' 不存在。"})
+                    await self._send_json(ws, {"type": "error", "scope": "plugin", "message": f"插件 '{raw_name}' 不存在。"})
                 else:
                     target_path.unlink()
-                    await self._send_json(ws, {"type": "plugin_deleted", "filename": safe_name})
+                    await self._send_json(ws, {"type": "plugin_deleted", "filename": raw_name})
                     await self._send_json(ws, self._list_plugins_payload())
             except Exception as exc:
                 await self._send_json(ws, {"type": "error", "scope": "plugin", "message": f"删除插件失败：{exc}"})
@@ -1731,6 +1791,8 @@ class CortexScopeServer:
 
     def _start_rtt_console_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
         self._stop_rtt_console_sync()
+        self._console_gen += 1
+        my_gen = self._console_gen
         host = str(data.get("host", "127.0.0.1"))
         port = int(data.get("port", 9091))
         channel = int(data.get("channel", 0))
@@ -1776,6 +1838,7 @@ class CortexScopeServer:
                     client.stop_rtt()
                     self._rtt_running = False
                 return {**self._rtt_console_status_payload(), "error": out or f"启动 RTT Console 端口 {port} 失败"}
+            self._console_server_owned = True
 
         src = RTTStreamSource(
             host=host,
@@ -1808,12 +1871,23 @@ class CortexScopeServer:
             on_raw=lambda b: self._tap_raw_rx("rtt_console", b),
         ):
             with self._io_lock:
-                if isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
+                if self._console_server_owned and isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
                     self.active_client.stop_rtt_server(port)
-                    if not self._has_active_rtt_consumer():
-                        self.active_client.stop_rtt()
-                        self._rtt_running = False
+                self._console_server_owned = False
+                if self._rtt_running and isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected and not self._has_active_rtt_consumer():
+                    self.active_client.stop_rtt()
+                    self._rtt_running = False
             return {**self._rtt_console_status_payload(), "error": src.last_error or "RTT Console TCP 连接失败"}
+        if my_gen != self._console_gen:
+            src.stop()
+            with self._io_lock:
+                if self._console_server_owned and isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
+                    self.active_client.stop_rtt_server(port)
+                self._console_server_owned = False
+                if self._rtt_running and isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected and not self._has_active_rtt_consumer():
+                    self.active_client.stop_rtt()
+                    self._rtt_running = False
+            return self._rtt_console_status_payload()
         self.active_console = src
         self._last_console_cfg = dict(data)
         return self._rtt_console_status_payload()
@@ -1822,12 +1896,15 @@ class CortexScopeServer:
         src = self.active_console
         self.active_console = None
         port = self.console_port
+        owned = self._console_server_owned
+        self._console_server_owned = False
         if src is not None:
             src.stop()
         with self._io_lock:
             if isinstance(self.active_client, OpenOCDTCLClient) and self.active_client.connected:
-                self.active_client.stop_rtt_server(port)
-                if not self._has_active_rtt_consumer():
+                if owned:
+                    self.active_client.stop_rtt_server(port)
+                if self._rtt_running and not self._has_active_rtt_consumer():
                     self.active_client.stop_rtt()
                     self._rtt_running = False
 
@@ -2111,7 +2188,7 @@ class CortexScopeServer:
             if self.active_serial is src and protocol != "raw_text":
                 self.serial_channels = [f"ch{i + 1}" for i in range(n)]
                 with self._queue_lock:
-                    self._event_queue.append(self._serial_status_payload())
+                    self._event_queue.append({**self._serial_status_payload(), "_serial_gen": my_serial_gen})
 
         def on_stop(reason: str) -> None:
             if self.active_serial is src:
@@ -2119,8 +2196,10 @@ class CortexScopeServer:
                 self.serial_channels = []
                 self.serial_sample_rate_req = 0.0
                 with self._queue_lock:
-                    self._event_queue.append({**self._serial_status_payload(), "error": reason})
+                    self._event_queue.append({**self._serial_status_payload(), "error": reason, "_serial_gen": my_serial_gen})
 
+        self._serial_gen += 1
+        my_serial_gen = self._serial_gen
         self.active_serial = src
         ok = src.start(
             on_sample=on_sample,
@@ -2139,6 +2218,7 @@ class CortexScopeServer:
         return self._serial_status_payload()
 
     def _stop_serial_sync(self) -> None:
+        self._serial_gen += 1
         src = self.active_serial
         self.active_serial = None
         self.serial_channels = []
@@ -2191,6 +2271,19 @@ class CortexScopeServer:
         now_ts = time.perf_counter() - self._session_t0
         with self._queue_lock:
             st = self._raw_stats[target]
+            # Preserve chronological ordering against buffered RX bytes captured before this TX
+            rbuf = self._raw_rx_bufs[target]
+            if rbuf:
+                self._raw_events.append({
+                    "source": target,
+                    "dir": "rx",
+                    "ts": round(now_ts, 4),
+                    "b64": base64.b64encode(bytes(rbuf)).decode("ascii"),
+                    "total_rx": st["rx_bytes"],
+                    "total_tx": st["tx_bytes"],
+                    "dropped": st["dropped_preview"],
+                })
+                rbuf.clear()
             st["tx_bytes"] += written
             self._raw_events.append({
                 "source": target,

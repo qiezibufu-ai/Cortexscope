@@ -73,7 +73,7 @@ export const monitor:PluginManifest={
  kind:'monitor',
  title:'Raw Monitor · 原始数据看板',
  description:'RTT 终端 / RTT 流 / 串口 COM 原始数据、HEX 视图与收发交互',
- create(root,p){
+ create(root,p,api){
   let srcFilter:(RawSource|'all')=(p.src as RawSource|'all')||'all'
   let mode:string=p.mode||'text'
   let showTs=p.ts!=='0'
@@ -83,6 +83,22 @@ export const monitor:PluginManifest={
   let dirty=true
   let lastRawVer=-1
   let lastRenderTs=0
+  let pausedSnapshot:RawChunk[]|null=null
+  let redrawTimer=0
+  const scheduleRedraw=()=>{
+   if(paused)return
+   dirty=true
+   const wait=Math.max(0,65-(performance.now()-lastRenderTs))
+   if(wait===0){
+    if(redrawTimer){clearTimeout(redrawTimer);redrawTimer=0}
+    api?.markDirty()
+   }else if(!redrawTimer){
+    redrawTimer=window.setTimeout(()=>{
+     redrawTimer=0
+     if(!paused)api?.markDirty()
+    },wait)
+   }
+  }
   let txHist:string[]=[]
   let txHistIdx=-1
 
@@ -160,6 +176,7 @@ export const monitor:PluginManifest={
   }
 
   function filteredChunks():RawChunk[]{
+   if(paused&&pausedSnapshot)return pausedSnapshot
    const low=filterText.trim().toLowerCase()
    const out:RawChunk[]=[]
    for(let i=s.rawFeed.length-1;i>=0&&out.length<MAX_RENDER_CHUNKS;i--){
@@ -231,13 +248,14 @@ export const monitor:PluginManifest={
     srcFilter=srcFilter===k?'all':k
     p.src=srcFilter
     srcSel.value=srcFilter
+    pausedSnapshot=null
     dirty=true;renderView()
    }
   })
 
-  srcSel.onchange=()=>{srcFilter=srcSel.value as RawSource|'all';p.src=srcFilter;dirty=true;renderView()}
-  modeSel.onchange=()=>{mode=modeSel.value;p.mode=mode;dirty=true;renderView()}
-  filterInput.oninput=()=>{filterText=filterInput.value;p.filter=filterText;dirty=true;renderView()}
+  srcSel.onchange=()=>{srcFilter=srcSel.value as RawSource|'all';p.src=srcFilter;pausedSnapshot=null;dirty=true;renderView()}
+  modeSel.onchange=()=>{mode=modeSel.value;p.mode=mode;pausedSnapshot=null;dirty=true;renderView()}
+  filterInput.oninput=()=>{filterText=filterInput.value;p.filter=filterText;pausedSnapshot=null;dirty=true;renderView()}
   tsChk.onchange=()=>{showTs=tsChk.checked;p.ts=showTs?'1':'0';dirty=true;renderView()}
   scrollChk.onchange=()=>{autoScroll=scrollChk.checked;p.scroll=autoScroll?'1':'0';if(autoScroll)view.scrollTop=view.scrollHeight}
   txTarget.onchange=()=>{p.txTarget=txTarget.value}
@@ -246,6 +264,12 @@ export const monitor:PluginManifest={
 
   pauseBtn.onclick=()=>{
    paused=!paused
+   if(paused){
+    pausedSnapshot=null
+    pausedSnapshot=filteredChunks().slice()
+   }else{
+    pausedSnapshot=null
+   }
    pauseBtn.innerHTML=paused?`${icon('Play',12)}继续`:`${icon('Square',12)}暂停`
    pauseBtn.classList.toggle('amber',paused)
    if(!paused){dirty=true;renderView()}
@@ -253,6 +277,7 @@ export const monitor:PluginManifest={
 
   q('[data-act="clear"]',root).onclick=()=>{
    clearRawFeed(srcFilter)
+   pausedSnapshot=null
    dirty=true;renderView()
   }
 
@@ -308,7 +333,7 @@ export const monitor:PluginManifest={
    txInput.value=''
   }
 
-  const offRaw=on('raw-data',()=>{if(!paused)dirty=true})
+  const offRaw=on('raw-data',scheduleRedraw)
   const offRate=on('rate',()=>{updateKpis()})
   const offStatus=on('status',()=>{updateKpis()})
   const offRtt=on('rtt',()=>{updateKpis()})
@@ -324,6 +349,7 @@ export const monitor:PluginManifest={
    },
    onResize(){},
    onDestroy(){
+    if(redrawTimer){clearTimeout(redrawTimer);redrawTimer=0}
     offRaw();offRate();offStatus();offRtt()
     root.replaceChildren()
    },

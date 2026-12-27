@@ -1001,6 +1001,100 @@ class TestProtocolAndServer(unittest.TestCase):
         ext_srv.close()
         at.join(timeout=2)
 
+    def test_v291_codex_review_regressions(self):
+        import base64
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend.drivers.rtt_stream import FrameStreamDecoder
+
+        # 1) Atomic _set_watch_sync keeps previous valid config on failure and emits watch_ack ok=False
+        srv = CortexScopeServer()
+        ok_ack = srv._set_watch_sync([{"name": "ok_var", "address": "0x20000000", "type": "uint32", "size": 4}])
+        self.assertTrue(ok_ack["ok"])
+        bad_ack = srv._set_watch_sync([{"name": "bad", "address": "0x20000000", "type": "uint32", "size": 4, "bitSize": "<b>x</b>"}])
+        self.assertFalse(bad_ack["ok"])
+        self.assertEqual(bad_ack["type"], "watch_ack")
+        self.assertEqual(srv.watched_vars[0]["name"], "ok_var")
+        self.assertEqual(len(srv.watch_specs), 1)
+
+        # 2) Workspace validation rejects non-integer / injected bitSize or bitOffset
+        with self.assertRaises(ValueError):
+            srv._validate_workspace_payload({
+                "vars": [{"name": "x", "address": "0x20000000", "size": 4, "bitSize": "<img src=x>"}]
+            })
+        with self.assertRaises(ValueError):
+            srv._validate_workspace_payload({
+                "vars": [{"name": "x", "address": "0x20000000", "size": 4, "bitOffset": True}]
+            })
+
+        # 3) Incremental UTF-8 decoder handles split multibyte characters without corruption
+        dec = FrameStreamDecoder("raw_text", 1)
+        out = []
+        raw_utf8 = "€中文".encode("utf-8")
+        for b in raw_utf8:
+            dec.feed(bytes([b]), lambda _v: None, on_text=out.append)
+        self.assertEqual("".join(out), "€中文")
+
+        # 4) Disconnecting without owning an RTT console does not stop external RTT servers
+        called = []
+
+        class MockTCL:
+            connected = True
+            def stop_rtt_server(self, port):
+                called.append(("stop_rtt_server", port))
+            def stop_rtt(self):
+                called.append(("stop_rtt",))
+            def close(self):
+                called.append(("close",))
+
+        srv.active_client = MockTCL()  # type: ignore[assignment]
+        srv.active_console = None
+        srv._rtt_running = False
+        srv._console_server_owned = False
+        srv._disconnect_sync(stop_rtt_stream=False)
+        self.assertEqual(called, [("close",)])
+
+        # 5) Raw TX flushes pending RX first so chronological order is preserved
+        class MockSerial:
+            running = True
+            def write_bytes(self, data: bytes) -> int:
+                return len(data)
+
+        srv2 = CortexScopeServer()
+        srv2.active_serial = MockSerial()  # type: ignore[assignment]
+        srv2._tap_raw_rx("serial", b"RESP1:")
+        srv2._send_raw_sync({"target": "serial", "data": "CMD", "is_hex": False, "append_crlf": False})
+        srv2._tap_raw_rx("serial", b"OK")
+        with srv2._queue_lock:
+            evs = list(srv2._raw_events)
+        self.assertEqual([(e["dir"], e["b64"]) for e in evs], [
+            ("rx", base64.b64encode(b"RESP1:").decode("ascii")),
+            ("tx", base64.b64encode(b"CMD").decode("ascii")),
+        ])
+
+        # 6) Exact plugin delete does not collide between a.b.js and ab.js
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch("backend.server.PLUGINS_DIR", Path(tmpdir)):
+                p_ab = Path(tmpdir) / "ab.js"
+                p_dot = Path(tmpdir) / "a.b.js"
+                p_ab.write_text("export default {kind:'ab',title:'ab',create(){}}", encoding="utf-8")
+                p_dot.write_text("export default {kind:'dot',title:'dot',create(){}}", encoding="utf-8")
+                sent = []
+
+                async def run_del():
+                    async def fake_send(_ws, payload):
+                        sent.append(payload)
+                    srv_p = CortexScopeServer()
+                    srv_p._send_json = fake_send  # type: ignore[method-assign]
+                    await srv_p._dispatch(None, {"cmd": "delete_plugin", "filename": "a.b.js"})  # type: ignore[arg-type]
+
+                asyncio.run(run_del())
+                self.assertFalse(p_dot.exists())
+                self.assertTrue(p_ab.exists())
+                self.assertEqual(sent[0]["type"], "plugin_deleted")
+                self.assertEqual(sent[0]["filename"], "a.b.js")
+
 
 if __name__ == "__main__":
     unittest.main()

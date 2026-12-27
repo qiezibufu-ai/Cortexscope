@@ -80,6 +80,51 @@ class TestSVDParser(unittest.TestCase):
                 files = discover_svd_files()
             self.assertTrue(any(f["name"] == "MY_TEST_MCU" and f["path"] == str(svd_path) for f in files))
 
+    def test_register_derived_from_inherits_safety(self):
+        import os
+        import tempfile
+
+        svd_xml = """<device>
+          <name>DERIVED_REG_MCU</name>
+          <peripherals>
+            <peripheral>
+              <name>UART1</name>
+              <baseAddress>0x40013800</baseAddress>
+              <registers>
+                <register>
+                  <name>SR</name>
+                  <addressOffset>0x00</addressOffset>
+                  <size>8</size>
+                  <access>read-only</access>
+                  <readAction>clear</readAction>
+                  <fields>
+                    <field><name>RXNE</name><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+                  </fields>
+                </register>
+                <register derivedFrom="SR">
+                  <name>SR_COPY</name>
+                  <addressOffset>0x04</addressOffset>
+                </register>
+              </registers>
+            </peripheral>
+          </peripherals>
+        </device>"""
+        with tempfile.NamedTemporaryFile("w", suffix=".svd", delete=False, encoding="utf-8") as fh:
+            fh.write(svd_xml)
+            path = fh.name
+        try:
+            parsed = SVDParser(path).parse()
+            uart1 = next(p for p in parsed["peripherals"] if p["name"] == "UART1")
+            sr_copy = next(r for r in uart1["registers"] if r["shortName"] == "SR_COPY")
+            self.assertEqual(sr_copy["size"], 1)
+            self.assertEqual(sr_copy["type"], "uint8")
+            self.assertEqual(sr_copy["access"], "read-only")
+            self.assertEqual(sr_copy.get("readAction"), "clear")
+            self.assertEqual(len(sr_copy["fields"]), 1)
+            self.assertEqual(sr_copy["fields"][0]["name"], "RXNE")
+        finally:
+            os.unlink(path)
+
 
 if __name__ == "__main__":
     unittest.main()

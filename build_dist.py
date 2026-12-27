@@ -277,13 +277,15 @@ def update_desktop_shortcut() -> None:
     if os.name != "nt":
         return
     ver = get_version()
-    lnk = Path.home() / "Desktop" / "CortexScope.lnk"
+    lnk = str(Path.home() / "Desktop" / "CortexScope.lnk").replace("'", "''")
+    exe = str(DIST_EXE).replace("'", "''")
+    wd = str(DIST_EXE.parent).replace("'", "''")
     ps = (
         f"$sh = New-Object -ComObject WScript.Shell; "
         f"$s = $sh.CreateShortcut('{lnk}'); "
-        f"$s.TargetPath = '{DIST_EXE}'; "
-        f"$s.WorkingDirectory = '{DIST_EXE.parent}'; "
-        f"$s.IconLocation = '{DIST_EXE},0'; "
+        f"$s.TargetPath = '{exe}'; "
+        f"$s.WorkingDirectory = '{wd}'; "
+        f"$s.IconLocation = '{exe},0'; "
         f"$s.Description = 'CortexScope Studio v{ver} - Embedded Debugger & FOC Scope'; "
         f"$s.Save(); "
         f"Write-Host 'Updated shortcut:' $s.TargetPath"
