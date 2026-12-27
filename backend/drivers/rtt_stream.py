@@ -120,138 +120,239 @@ class FrameStreamDecoder:
             del self._buf[:-4096]
             self._synced = False
 
-    def _decode_justfloat(self, on_frame: Callable[[List[float]], None]) -> None:
-        while True:
-            tail_idx = self._buf.find(JUSTFLOAT_TAIL)
-            if tail_idx == -1:
-                return
-            if self._auto_channels:
-                if 4 <= tail_idx <= 256 and (tail_idx % 4) == 0:
-                    cand = tail_idx // 4
-                    if cand == self._pending_auto_ch:
-                        self._lock_channels(cand)
-                        vals = list(self._jf_fmt.unpack_from(self._buf, 0))  # type: ignore[union-attr]
-                        del self._buf[: tail_idx + 4]
-                        self._synced = True
-                        self.frame_count += 1
-                        on_frame(vals)
-                        continue
-                    self._pending_auto_ch = cand
-                else:
-                    self._pending_auto_ch = 0
-                del self._buf[: tail_idx + 4]
-                continue
+    def _decode_justfloat(self, on_frame: Callable[[Any], None]) -> None:
+        buf = self._buf
+        buf_len = len(buf)
+        pos = 0
+        tail = JUSTFLOAT_TAIL
+        frames_added = 0
 
+        if not self._auto_channels:
             expected = self._jf_payload_len
-            if tail_idx == expected:
-                vals = list(self._jf_fmt.unpack_from(self._buf, 0))  # type: ignore[union-attr]
-                del self._buf[: tail_idx + 4]
-                self._synced = True
-                self.frame_count += 1
-                on_frame(vals)
-            elif not self._synced and tail_idx > expected:
-                # Initial lock: allow leading garbage bytes before first valid frame
-                vals = list(self._jf_fmt.unpack_from(self._buf, tail_idx - expected))  # type: ignore[union-attr]
-                del self._buf[: tail_idx + 4]
-                self._synced = True
-                self.frame_count += 1
-                on_frame(vals)
-            else:
-                # After lock (or short frame), flag channel-width mismatch instead of shifting silently
-                self.mismatch_count += 1
-                if tail_idx > 0 and (tail_idx % 4) == 0:
-                    self.last_detected_channels = tail_idx // 4
-                    self._emit_diag(
-                        f"JustFloat 通道数不匹配：检测到 {self.last_detected_channels} 路，当前配置 {self.channel_count} 路"
-                    )
+            stride = expected + 4
+            unpack_from = self._jf_fmt.unpack_from  # type: ignore[union-attr]
+            synced = self._synced
+            while pos < buf_len:
+                if synced and pos + stride <= buf_len and buf[pos + expected : pos + stride] == tail:
+                    on_frame(unpack_from(buf, pos))
+                    pos += stride
+                    frames_added += 1
+                    continue
+                tail_idx = buf.find(tail, pos)
+                if tail_idx == -1:
+                    break
+                frame_len = tail_idx - pos
+                if frame_len == expected:
+                    on_frame(unpack_from(buf, pos))
+                    pos = tail_idx + 4
+                    synced = True
+                    frames_added += 1
+                elif not synced and frame_len > expected:
+                    on_frame(unpack_from(buf, tail_idx - expected))
+                    pos = tail_idx + 4
+                    synced = True
+                    frames_added += 1
                 else:
-                    self._emit_diag(
-                        f"JustFloat 帧宽异常：{tail_idx}B，预期 {expected}B（{self.channel_count} 路）"
-                    )
-                del self._buf[: tail_idx + 4]
+                    self.mismatch_count += 1
+                    if frame_len > 0 and (frame_len & 3) == 0:
+                        self.last_detected_channels = frame_len >> 2
+                        self._emit_diag(
+                            f"JustFloat 通道数不匹配：检测到 {self.last_detected_channels} 路，当前配置 {self.channel_count} 路"
+                        )
+                    else:
+                        self._emit_diag(
+                            f"JustFloat 帧宽异常：{frame_len}B，预期 {expected}B（{self.channel_count} 路）"
+                        )
+                    pos = tail_idx + 4
+            self._synced = synced
+            if frames_added:
+                self.frame_count += frames_added
+            if pos:
+                del buf[:pos]
+            return
 
-    def _decode_cortex_seq(self, on_frame: Callable[[List[float]], None]) -> None:
+        # Auto-channel lock path
+        while pos < buf_len:
+            tail_idx = buf.find(tail, pos)
+            if tail_idx == -1:
+                break
+            frame_len = tail_idx - pos
+            if 4 <= frame_len <= 256 and (frame_len & 3) == 0:
+                cand = frame_len >> 2
+                if cand == self._pending_auto_ch:
+                    self._lock_channels(cand)
+                    vals = self._jf_fmt.unpack_from(buf, pos)  # type: ignore[union-attr]
+                    pos = tail_idx + 4
+                    self._synced = True
+                    self.frame_count += 1
+                    on_frame(vals)
+                    if pos:
+                        del buf[:pos]
+                    self._decode_justfloat(on_frame)
+                    return
+                self._pending_auto_ch = cand
+            else:
+                self._pending_auto_ch = 0
+            pos = tail_idx + 4
+        if pos:
+            del buf[:pos]
+
+    def _decode_cortex_seq(self, on_frame: Callable[[Any], None]) -> None:
+        buf = self._buf
+        buf_len = len(buf)
+        pos = 0
+        sync = CUSTOM_SYNC
+        auto = self._auto_channels
+        expected_ch = self.channel_count
+        frame_len = 0 if auto else (7 + expected_ch * 4)
+        unpack_from = self._seq_fmt.unpack_from if not auto and self._seq_fmt is not None else None
+        last_seq = self._last_seq
+        dropped = self.dropped_frames
+        frames_added = 0
+
         while True:
-            sync_idx = self._buf.find(CUSTOM_SYNC)
+            if not auto and unpack_from is not None:
+                if pos + frame_len <= buf_len and buf[pos] == 0xAA and buf[pos + 1] == 0x55 and buf[pos + 2] == expected_ch:
+                    unpacked = unpack_from(buf, pos + 3)
+                    pos += frame_len
+                    seq = unpacked[0]
+                    if last_seq is not None:
+                        delta = (seq - last_seq) & 0xFFFFFFFF
+                        if 1 < delta < 1_000_000:
+                            gap = delta - 1
+                            dropped += gap
+                            self.pending_seq_gap = gap
+                    last_seq = seq
+                    frames_added += 1
+                    on_frame(unpacked[1:])
+                    continue
+
+            sync_idx = buf.find(sync, pos)
             if sync_idx == -1:
-                if len(self._buf) > 1:
-                    del self._buf[:-1]
+                keep_from = max(pos, buf_len - 1)
+                if keep_from:
+                    del buf[:keep_from]
+                self._last_seq = last_seq
+                self.dropped_frames = dropped
+                if frames_added:
+                    self.frame_count += frames_added
                 return
-            if sync_idx > 0:
-                del self._buf[:sync_idx]
-            if len(self._buf) < 7:
-                return
-            count = self._buf[2]
+            pos = sync_idx
+            if buf_len - pos < 7:
+                break
+            count = buf[pos + 2]
             if count == 0 or count > 64:
-                del self._buf[:2]
+                pos += 2
                 continue
-            frame_len = 7 + count * 4
-            if len(self._buf) < frame_len:
-                return
-            if self._auto_channels:
+            cur_len = 7 + count * 4
+            if buf_len - pos < cur_len:
+                break
+            if auto:
                 self._lock_channels(count)
-            elif count != self.channel_count:
+                auto = False
+                expected_ch = count
+                frame_len = cur_len
+                unpack_from = self._seq_fmt.unpack_from  # type: ignore[union-attr]
+            elif count != expected_ch:
                 self.mismatch_count += 1
                 self.last_detected_channels = count
-                self._emit_diag(f"cortex_seq 通道数不匹配：收到 {count} 路，当前配置 {self.channel_count} 路")
-                del self._buf[:frame_len]
+                self._emit_diag(f"cortex_seq 通道数不匹配：收到 {count} 路，当前配置 {expected_ch} 路")
+                pos += cur_len
                 continue
-            unpacked = self._seq_fmt.unpack_from(self._buf, 3)  # type: ignore[union-attr]
-            del self._buf[:frame_len]
+            unpacked = unpack_from(buf, pos + 3)  # type: ignore[misc]
+            pos += cur_len
             seq = unpacked[0]
-            gap = 0
-            if self._last_seq is not None:
-                delta = (seq - self._last_seq) & 0xFFFFFFFF
+            if last_seq is not None:
+                delta = (seq - last_seq) & 0xFFFFFFFF
                 if 1 < delta < 1_000_000:
                     gap = delta - 1
-                    self.dropped_frames += gap
-            self._last_seq = seq
-            self.pending_seq_gap = gap
-            self.frame_count += 1
-            on_frame(list(unpacked[1:]))
+                    dropped += gap
+                    self.pending_seq_gap = gap
+            last_seq = seq
+            frames_added += 1
+            on_frame(unpacked[1:])
 
-    def _decode_custom_bin(self, on_frame: Callable[[List[float]], None]) -> None:
+        self._last_seq = last_seq
+        self.dropped_frames = dropped
+        if frames_added:
+            self.frame_count += frames_added
+        if pos:
+            del buf[:pos]
+
+    def _decode_custom_bin(self, on_frame: Callable[[Any], None]) -> None:
+        buf = self._buf
+        buf_len = len(buf)
+        pos = 0
+        sync = CUSTOM_SYNC
+        auto = self._auto_channels
+        expected_ch = self.channel_count
+        frame_len = 0 if auto else (3 + expected_ch * 4)
+        unpack_from = self._custom_fmt.unpack_from if not auto and self._custom_fmt is not None else None
+        frames_added = 0
+
         while True:
-            sync_idx = self._buf.find(CUSTOM_SYNC)
+            if not auto and unpack_from is not None:
+                if pos + frame_len <= buf_len and buf[pos] == 0xAA and buf[pos + 1] == 0x55 and buf[pos + 2] == expected_ch:
+                    vals = unpack_from(buf, pos + 3)
+                    pos += frame_len
+                    frames_added += 1
+                    on_frame(vals)
+                    continue
+
+            sync_idx = buf.find(sync, pos)
             if sync_idx == -1:
-                if len(self._buf) > 1:
-                    del self._buf[:-1]
+                keep_from = max(pos, buf_len - 1)
+                if keep_from:
+                    del buf[:keep_from]
+                if frames_added:
+                    self.frame_count += frames_added
                 return
-            if sync_idx > 0:
-                del self._buf[:sync_idx]
-            if len(self._buf) < 3:
-                return
-            count = self._buf[2]
+            pos = sync_idx
+            if buf_len - pos < 3:
+                break
+            count = buf[pos + 2]
             if count == 0 or count > 64:
-                del self._buf[:2]
+                pos += 2
                 continue
-            frame_len = 3 + count * 4
-            if len(self._buf) < frame_len:
-                return
-            if self._auto_channels:
+            cur_len = 3 + count * 4
+            if buf_len - pos < cur_len:
+                break
+            if auto:
                 self._lock_channels(count)
-            elif count != self.channel_count:
+                auto = False
+                expected_ch = count
+                frame_len = cur_len
+                unpack_from = self._custom_fmt.unpack_from  # type: ignore[union-attr]
+            elif count != expected_ch:
                 self.mismatch_count += 1
                 self.last_detected_channels = count
-                self._emit_diag(f"custom_bin 通道数不匹配：收到 {count} 路，当前配置 {self.channel_count} 路")
-                del self._buf[:frame_len]
+                self._emit_diag(f"custom_bin 通道数不匹配：收到 {count} 路，当前配置 {expected_ch} 路")
+                pos += cur_len
                 continue
-            vals = list(self._custom_fmt.unpack_from(self._buf, 3))  # type: ignore[union-attr]
-            del self._buf[:frame_len]
-            self.frame_count += 1
+            vals = unpack_from(buf, pos + 3)  # type: ignore[misc]
+            pos += cur_len
+            frames_added += 1
             on_frame(vals)
+
+        if frames_added:
+            self.frame_count += frames_added
+        if pos:
+            del buf[:pos]
 
     def _decode_firewater(
         self,
         on_frame: Callable[[List[float]], None],
         on_text: Callable[[str], None] | None,
     ) -> None:
+        buf = self._buf
+        pos = 0
+        frames_added = 0
         while True:
-            nl = self._buf.find(b"\n")
+            nl = buf.find(b"\n", pos)
             if nl == -1:
-                return
-            raw_line = bytes(self._buf[:nl]).decode("utf-8", errors="replace").strip()
-            del self._buf[: nl + 1]
+                break
+            raw_line = bytes(buf[pos:nl]).decode("utf-8", errors="replace").strip()
+            pos = nl + 1
             if not raw_line:
                 continue
             payload = raw_line.split(":", 1)[1] if ":" in raw_line else raw_line
@@ -269,13 +370,17 @@ class FrameStreamDecoder:
                     if valid_count > 0:
                         if self._auto_channels:
                             self._lock_channels(len(vals))
-                        self.frame_count += 1
+                        frames_added += 1
                         on_frame(vals)
                         continue
                 except ValueError:
                     pass
             if on_text is not None:
                 on_text(raw_line + "\n")
+        if frames_added:
+            self.frame_count += frames_added
+        if pos:
+            del buf[:pos]
 
 
 class _ChunkTimestamper:
@@ -314,12 +419,19 @@ class _ChunkTimestamper:
                 self._initialized = True
                 self._start_t = max(0.0, now_t - n / self.sample_rate_hz)
             inv_fs = 1.0 / self.sample_rate_hz
+            start_t = self._start_t
+            base_idx = self._sample_idx
+            if not any(gaps):
+                self._sample_idx = base_idx + n
+                return [(start_t + (base_idx + i) * inv_fs, frames[i]) for i in range(n)]
             out: List[Tuple[float, List[float]]] = []
+            idx = base_idx
             for vals, gap in zip(frames, gaps):
                 if gap > 0:
-                    self._sample_idx += gap
-                out.append((self._start_t + self._sample_idx * inv_fs, vals))
-                self._sample_idx += 1
+                    idx += gap
+                out.append((start_t + idx * inv_fs, vals))
+                idx += 1
+            self._sample_idx = idx
             return out
 
         total_slots = n + sum(g for g in gaps if g > 0)
@@ -384,8 +496,13 @@ class _ChunkTimestamper:
                 adj = max(-0.03 * dt, min(0.03 * dt, err * 0.08 / max(total_slots, 1)))
                 step = dt + adj
 
-        out = []
         cursor = self._cursor_t
+        if not any(gaps):
+            self._cursor_t = cursor + n * step
+            self._last_step = step
+            self._last_recv_t = now_t
+            return [(cursor + (i + 1) * step, frames[i]) for i in range(n)]
+        out = []
         for vals, gap in zip(frames, gaps):
             if gap > 0:
                 cursor += gap * step

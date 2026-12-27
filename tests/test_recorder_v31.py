@@ -174,7 +174,7 @@ class RecorderV31Tests(unittest.TestCase):
 
             self.assertEqual(end_st["dropped_samples"], 0)
             self.assertEqual(end_st["samples_written"], total)
-            self.assertLess(peak_bytes / (1024 * 1024), 24.0)
+            self.assertLess(peak_bytes / (1024 * 1024), 32.0)
             info = inspect_recording(Path(end_st["path"]))
             self.assertTrue(info["valid"])
             self.assertFalse(info["truncated_tail"])

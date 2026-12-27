@@ -17,8 +17,11 @@ from __future__ import annotations
 import io
 import os
 import struct
+import threading
+import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from elftools.dwarf.die import DIE
 from elftools.elf.constants import SH_FLAGS
@@ -38,6 +41,49 @@ DEFAULT_RAM_REGIONS: List[Tuple[int, int]] = [
 
 MAX_TYPE_DEPTH = 10
 MAX_ARRAY_EXPAND = 32
+_ELF_CACHE_MAX = 4
+_ELF_CACHE_LOCK = threading.Lock()
+_ELF_CACHE: "OrderedDict[Tuple[str, int, int], Dict[str, Any]]" = OrderedDict()
+
+
+class ELFParseCancelled(Exception):
+    """Raised when a newer ELF parse/reload supersedes an in-flight DWARF parse."""
+
+
+def clear_elf_cache() -> None:
+    with _ELF_CACHE_LOCK:
+        _ELF_CACHE.clear()
+
+
+def is_elf_cached(path: str) -> bool:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+    with _ELF_CACHE_LOCK:
+        return key in _ELF_CACHE
+
+
+def parse_elf_cached(
+    path: str,
+    cancel_cb: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    """Parse ELF with stat-signature LRU caching (`(abspath, mtime_ns, size)`)."""
+    st = os.stat(path)
+    key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+    with _ELF_CACHE_LOCK:
+        hit = _ELF_CACHE.get(key)
+        if hit is not None:
+            _ELF_CACHE.move_to_end(key)
+            return dict(hit)
+    meta = ELFDwarfParser(path).parse_with_metadata(cancel_cb=cancel_cb)
+    with _ELF_CACHE_LOCK:
+        _ELF_CACHE[key] = meta
+        _ELF_CACHE.move_to_end(key)
+        while len(_ELF_CACHE) > _ELF_CACHE_MAX:
+            _ELF_CACHE.popitem(last=False)
+    return dict(meta)
 
 
 @dataclass
@@ -90,20 +136,46 @@ class ELFDwarfParser:
         self.rtt_cb: Optional[Dict[str, Any]] = None
         self._ptr_size = 4
 
-    def parse_with_metadata(self) -> Dict[str, Any]:
-        """Parse ELF and return {'symbols': [...], 'count': int, 'sections': [...], 'rtt_cb': ...}."""
+    def parse_quick_symtab(self) -> Dict[str, Any]:
+        """Stage 1 fast scan: RAM regions, `.symtab` symbols, and `_SEGGER_RTT` without DWARF."""
         if isinstance(self.target, bytes):
-            symbols = self._parse_stream(io.BytesIO(self.target))
+            stream: io.BufferedIOBase | io.BytesIO = io.BytesIO(self.target)
+            symbols = self._parse_quick_stream(stream)
         else:
             if not os.path.exists(self.target):
                 raise FileNotFoundError(f"ELF file not found: {self.target}")
             with open(self.target, "rb") as f:
-                symbols = self._parse_stream(f)
+                symbols = self._parse_quick_stream(f)
         return {
             "symbols": symbols,
             "count": len(symbols),
             "sections": self.sections_info,
             "rtt_cb": self.rtt_cb,
+            "stage": "quick",
+        }
+
+    def _parse_quick_stream(self, stream: io.BufferedIOBase | io.BytesIO) -> List[Dict[str, Any]]:
+        elffile = ELFFile(stream)
+        self._extract_ram_regions(elffile)
+        symtab_symbols = self._parse_symtab(elffile)
+        self.rtt_cb = self._discover_rtt_cb(symtab_symbols, symtab_symbols)
+        return symtab_symbols
+
+    def parse_with_metadata(self, cancel_cb: Optional[Callable[[], bool]] = None) -> Dict[str, Any]:
+        """Parse ELF and return {'symbols': [...], 'count': int, 'sections': [...], 'rtt_cb': ..., 'stage': 'full'}."""
+        if isinstance(self.target, bytes):
+            symbols = self._parse_stream(io.BytesIO(self.target), cancel_cb=cancel_cb)
+        else:
+            if not os.path.exists(self.target):
+                raise FileNotFoundError(f"ELF file not found: {self.target}")
+            with open(self.target, "rb") as f:
+                symbols = self._parse_stream(f, cancel_cb=cancel_cb)
+        return {
+            "symbols": symbols,
+            "count": len(symbols),
+            "sections": self.sections_info,
+            "rtt_cb": self.rtt_cb,
+            "stage": "full",
         }
 
     def parse(self) -> List[Dict[str, Any]]:
@@ -135,14 +207,33 @@ class ELFDwarfParser:
                 if is_write and addr > 0:
                     self.ram_regions.append((addr, addr + size))
 
-    def _parse_stream(self, stream: io.BufferedIOBase | io.BytesIO) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _discover_rtt_cb(symbols: List[Dict[str, Any]], symtab_symbols: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        for src in (symbols, symtab_symbols):
+            for sym in src:
+                if sym["name"] == "_SEGGER_RTT" and sym.get("address_num"):
+                    return {
+                        "address": sym["address"],
+                        "address_num": sym["address_num"],
+                        "size": max(int(sym.get("size") or 0), 64),
+                    }
+        return None
+
+    def _parse_stream(
+        self,
+        stream: io.BufferedIOBase | io.BytesIO,
+        cancel_cb: Optional[Callable[[], bool]] = None,
+    ) -> List[Dict[str, Any]]:
         elffile = ELFFile(stream)
         self._extract_ram_regions(elffile)
         self.rtt_cb = None
 
         symbols: List[Dict[str, Any]] = []
         if elffile.has_dwarf_info():
-            symbols = self._parse_dwarf(elffile)
+            symbols = self._parse_dwarf(elffile, cancel_cb=cancel_cb)
+
+        if cancel_cb is not None and cancel_cb():
+            raise ELFParseCancelled()
 
         # Always scan .symtab and merge missing RAM objects (e.g. _SEGGER_RTT compiled without -g)
         symtab_symbols = self._parse_symtab(elffile)
@@ -158,24 +249,7 @@ class ELFDwarfParser:
                     existing_addrs.add(sym["address_num"])
             symbols.sort(key=lambda s: s["name"].lower())
 
-        # Discover exact _SEGGER_RTT control block address & size
-        for sym in symbols:
-            if sym["name"] == "_SEGGER_RTT" and sym.get("address_num"):
-                self.rtt_cb = {
-                    "address": sym["address"],
-                    "address_num": sym["address_num"],
-                    "size": max(int(sym.get("size") or 0), 64),
-                }
-                break
-        if self.rtt_cb is None:
-            for sym in symtab_symbols:
-                if sym["name"] == "_SEGGER_RTT" and sym.get("address_num"):
-                    self.rtt_cb = {
-                        "address": sym["address"],
-                        "address_num": sym["address_num"],
-                        "size": max(int(sym.get("size") or 0), 64),
-                    }
-                    break
+        self.rtt_cb = self._discover_rtt_cb(symbols, symtab_symbols)
         return symbols
 
     def _parse_symtab(self, elffile: ELFFile) -> List[Dict[str, Any]]:
@@ -213,12 +287,20 @@ class ELFDwarfParser:
         symbols.sort(key=lambda s: s["name"].lower())
         return symbols
 
-    def _parse_dwarf(self, elffile: ELFFile) -> List[Dict[str, Any]]:
+    def _parse_dwarf(
+        self,
+        elffile: ELFFile,
+        cancel_cb: Optional[Callable[[], bool]] = None,
+    ) -> List[Dict[str, Any]]:
         dwarf_info = elffile.get_dwarf_info()
         symbols: List[Dict[str, Any]] = []
         seen: Set[Tuple[str, int]] = set()
 
-        for cu in dwarf_info.iter_CUs():
+        for cu_idx, cu in enumerate(dwarf_info.iter_CUs()):
+            if cancel_cb is not None and cancel_cb():
+                raise ELFParseCancelled()
+            if cu_idx > 0 and (cu_idx & 3) == 0:
+                time.sleep(0)  # cooperative GIL yield so RTT/recorder threads never starve
             top_die = cu.get_top_DIE()
             self._walk_scope(top_die, [], seen, symbols)
 

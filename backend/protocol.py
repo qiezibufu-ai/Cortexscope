@@ -76,6 +76,15 @@ def encode_watch_batch(
 
 
 _F32_MAX = 3.4028234663852886e38
+_STREAM_ROW_STRUCTS: dict[int, struct.Struct] = {}
+
+
+def _get_stream_row_struct(channel_count: int) -> struct.Struct:
+    st = _STREAM_ROW_STRUCTS.get(channel_count)
+    if st is None:
+        st = struct.Struct(f"<d{channel_count}f")
+        _STREAM_ROW_STRUCTS[channel_count] = st
+    return st
 
 
 def _safe_f32(v: float) -> float:
@@ -93,7 +102,7 @@ def encode_stream_batch(
 ) -> bytes:
     """Encode a batch of high-speed stream samples (float32[K]) into a binary WebSocket frame."""
     sample_count = len(samples)
-    row_fmt = struct.Struct(f"<d{channel_count}f")
+    row_fmt = _get_stream_row_struct(channel_count)
     row_size = row_fmt.size
     buf = bytearray(HEADER_SIZE + sample_count * row_size)
     HEADER_STRUCT.pack_into(
@@ -138,7 +147,7 @@ def decode_frame(data: bytes) -> dict:
                 cells.append((val, raw_bits))
             rows.append((ts, cells))
     elif frame_type in (FRAME_TYPE_STREAM, FRAME_TYPE_SERIAL_STREAM):
-        row_fmt = struct.Struct(f"<d{channel_count}f")
+        row_fmt = _get_stream_row_struct(channel_count)
         expected = HEADER_SIZE + sample_count * row_fmt.size
         if len(data) != expected:
             raise ValueError(f"Stream frame length mismatch: got {len(data)}, expected {expected}")

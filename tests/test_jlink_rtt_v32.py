@@ -318,6 +318,7 @@ class JLinkRTTV32Tests(unittest.TestCase):
                     conn.sendall(msg[:3])
                     time.sleep(0.01)
                     conn.sendall(msg[3:])
+                    time.sleep(0.05)
             finally:
                 srv.close()
 

@@ -21,7 +21,7 @@ from backend.drivers import (
     discover_jlink_dll,
     list_serial_ports,
 )
-from backend.elf_parser import ELFDwarfParser
+from backend.elf_parser import ELFDwarfParser, ELFParseCancelled, is_elf_cached, parse_elf_cached
 from backend.logging_setup import get_log_dir
 from backend.openocd_launcher import (
     USER_TARGETS_DIR,
@@ -76,6 +76,7 @@ __all__ = [
 
 class CortexScopeServer:
     """Thin WebSocket RPC facade orchestrating decoupled v3 backend services."""
+    LARGE_ELF_QUICK_THRESHOLD_BYTES = 2 * 1024 * 1024
 
     def __init__(self, flush_interval_s: float = 0.016, auth_token: Optional[str] = None):
         self.flush_interval_s = flush_interval_s
@@ -427,11 +428,18 @@ class CortexScopeServer:
 
     async def _reload_elf_task(self, path: str, sig: Tuple[int, int], gen: int, loop: asyncio.AbstractEventLoop) -> None:
         try:
-            meta = await loop.run_in_executor(None, lambda: ELFDwarfParser(path).parse_with_metadata())
-            if gen != self._elf_req_gen or path != self._elf_path:
+            cancel = lambda: gen != self._elf_req_gen or path != self._elf_path
+            if sig[1] >= self.LARGE_ELF_QUICK_THRESHOLD_BYTES and not is_elf_cached(path):
+                qmeta = await loop.run_in_executor(None, lambda: ELFDwarfParser(path).parse_quick_symtab())
+                if not cancel():
+                    await self.broadcast_json({"type": "elf_reloaded", "path": path, **qmeta})
+            meta = await loop.run_in_executor(None, lambda: parse_elf_cached(path, cancel_cb=cancel))
+            if cancel():
                 return
             self._elf_mtime_ns, self._elf_size = sig
             await self.broadcast_json({"type": "elf_reloaded", "path": path, **meta})
+        except ELFParseCancelled:
+            return
         except Exception as exc:
             if gen == self._elf_req_gen and path == self._elf_path:
                 await self.broadcast_json({"type": "elf_error", "message": f"ELF auto-reload failed: {exc}"})
@@ -444,31 +452,30 @@ class CortexScopeServer:
         filename = str(data.get("filename", "firmware.elf"))
         self._elf_req_gen += 1
         gen = self._elf_req_gen
+        cancel = lambda: gen != self._elf_req_gen
         try:
             if b64data:
                 raw = base64.b64decode(b64data)
-                meta = await loop.run_in_executor(None, lambda: ELFDwarfParser(raw).parse_with_metadata())
-                if gen != self._elf_req_gen:
+                meta = await loop.run_in_executor(None, lambda: ELFDwarfParser(raw).parse_with_metadata(cancel_cb=cancel))
+                if cancel():
                     return
-                source = filename
-                self._elf_path = None
+                source, self._elf_path = filename, None
             elif path:
-                meta = await loop.run_in_executor(None, lambda: ELFDwarfParser(path).parse_with_metadata())
-                if gen != self._elf_req_gen:
+                st = os.stat(path)
+                if st.st_size >= self.LARGE_ELF_QUICK_THRESHOLD_BYTES and not is_elf_cached(path):
+                    qmeta = await loop.run_in_executor(None, lambda: ELFDwarfParser(path).parse_quick_symtab())
+                    if not cancel():
+                        await self._send_json(ws, {"type": "elf_symbols", "path": path, **qmeta})
+                meta = await loop.run_in_executor(None, lambda: parse_elf_cached(path, cancel_cb=cancel))
+                if cancel():
                     return
-                source = path
-                try:
-                    st = os.stat(path)
-                    self._elf_path = path
-                    self._elf_mtime_ns = st.st_mtime_ns
-                    self._elf_size = st.st_size
-                    self._elf_pending_sig = None
-                except OSError:
-                    self._elf_path = None
+                source, self._elf_path, self._elf_mtime_ns, self._elf_size, self._elf_pending_sig = path, path, st.st_mtime_ns, st.st_size, None
             else:
                 await self._send_json(ws, {"type": "elf_error", "message": "Missing ELF path or data."})
                 return
             await self._send_json(ws, {"type": "elf_symbols", "path": source, **meta})
+        except ELFParseCancelled:
+            return
         except Exception as exc:
             await self._send_json(ws, {"type": "elf_error", "message": f"ELF parse error: {exc}"})
 
