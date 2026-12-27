@@ -36,6 +36,11 @@ class _FakeJLinkDLL:
         self.halted = False
         self.rtt_started = False
         self.rtt_stop_calls = 0
+        self.reset_calls = 0
+        self.go_calls = 0
+        self.exec_cmds: list[str] = []
+        self.scan_delay_calls = 0
+        self._numbuf_calls = 0
         self.tx_log: list[tuple[int, bytes]] = []
         self._rx_chunks = [
             struct.pack("<2sBI4f", CUSTOM_SYNC, 4, i, float(i), -float(i), 1.5, 2.5)
@@ -58,8 +63,27 @@ class _FakeJLinkDLL:
     def JLINKARM_Close(self):
         pass
 
-    def JLINKARM_ExecCommand(self, _cmd, _err, _size):
+    def JLINKARM_ExecCommand(self, cmd, _err, _size):
+        if isinstance(cmd, (bytes, bytearray)):
+            self.exec_cmds.append(cmd.decode("ascii", errors="ignore"))
         return 0
+
+    def JLINKARM_Reset(self):
+        self._enter()
+        try:
+            self.reset_calls += 1
+            self.halted = True
+            return 0
+        finally:
+            self._exit()
+
+    def JLINKARM_Go(self):
+        self._enter()
+        try:
+            self.go_calls += 1
+            self.halted = False
+        finally:
+            self._exit()
 
     def JLINKARM_TIF_Select(self, _tif):
         return 0
@@ -105,7 +129,12 @@ class _FakeJLinkDLL:
                 return 0
             if cmd == JLINKARM_RTTERMINAL_CMD_GETNUMBUF:
                 d = ctypes.cast(p._obj, ctypes.c_void_p) if False else p._obj.value
-                return 2 if d == JLINKARM_RTTERMINAL_DIR_UP else 1
+                if d == JLINKARM_RTTERMINAL_DIR_UP:
+                    self._numbuf_calls += 1
+                    if self._numbuf_calls <= self.scan_delay_calls:
+                        return 0
+                    return 2
+                return 1
             if cmd == JLINKARM_RTTERMINAL_CMD_GETDESC:
                 desc = p._obj
                 if desc.Direction == JLINKARM_RTTERMINAL_DIR_UP:
@@ -273,6 +302,7 @@ class JLinkRTTV32Tests(unittest.TestCase):
             hammer.join(timeout=2.0)
 
             self.assertEqual(len(srv.hub.stream_queue), 60)
+            self.assertGreaterEqual(srv.active_stream.read_chunk_bytes, 16384)  # type: ignore[union-attr]
             self.assertFalse(fake_dll.overlap_detected, "Native RTT and SWD ReadMem overlapped!")
 
             tx = srv._send_raw_sync({"target": "rtt_stream", "data": "AA 55", "is_hex": True})
@@ -282,6 +312,43 @@ class JLinkRTTV32Tests(unittest.TestCase):
             srv._stop_stream_sync()
             self.assertFalse(fake_dll.rtt_started)
             self.assertGreaterEqual(fake_dll.rtt_stop_calls, 1)
+        finally:
+            srv.shutdown()
+
+    def test_jlink_native_scan_retries_async_discovery_and_stops_when_idle(self) -> None:
+        fake_dll = _FakeJLinkDLL()
+        fake_dll.scan_delay_calls = 2
+        client = JLinkDLLClient(device="STM32F411CE", speed_khz=12000, dll_override=fake_dll)
+        self.assertTrue(client.connect())
+        try:
+            res = client.scan_rtt(ram_start=0x20004B30, ram_size=96, keep_running=False, timeout_s=0.5)
+            self.assertTrue(res["found"])
+            self.assertEqual(len(res["up_channels"]), 2)
+            self.assertEqual(res["cb_address"], "0x20004B30")
+            self.assertIn("SetRTTAddr 0x20004b30", fake_dll.exec_cmds)
+            self.assertGreaterEqual(fake_dll._numbuf_calls, 3)
+            self.assertFalse(fake_dll.rtt_started)
+            self.assertGreaterEqual(fake_dll.rtt_stop_calls, 1)
+        finally:
+            client.close()
+
+    def test_jlink_reset_and_resume_target(self) -> None:
+        fake_dll = _FakeJLinkDLL()
+        client = JLinkDLLClient(device="STM32F411CE", speed_khz=12000, dll_override=fake_dll)
+        self.assertTrue(client.connect())
+        srv = CortexScopeServer()
+        try:
+            srv.active_client = client
+            srv.active_driver_id = "jlink"
+            r_res = srv.session.reset_target()
+            self.assertTrue(r_res["ok"])
+            self.assertEqual(fake_dll.reset_calls, 1)
+            self.assertEqual(fake_dll.go_calls, 1)
+            fake_dll.halted = True
+            go_res = srv.session.resume_target()
+            self.assertTrue(go_res["ok"])
+            self.assertEqual(fake_dll.go_calls, 2)
+            self.assertFalse(fake_dll.halted)
         finally:
             srv.shutdown()
 

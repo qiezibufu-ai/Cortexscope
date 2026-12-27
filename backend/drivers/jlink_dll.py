@@ -7,6 +7,7 @@ import ctypes.util
 import glob
 import os
 import sys
+import time
 from typing import Any, Dict, List, Optional
 
 from .base import BaseDebuggerClient, DebuggerCapabilities
@@ -85,6 +86,7 @@ class JLinkDLLClient(BaseDebuggerClient):
         self._has_rtt = False
         self._has_regs = False
         self._has_halt_check = False
+        self._has_reset_go = False
 
     def _configure_prototypes(self, dll: Any) -> None:
         is_ctypes = isinstance(dll, ctypes.CDLL)
@@ -111,6 +113,11 @@ class JLinkDLLClient(BaseDebuggerClient):
         if self._has_regs and is_ctypes:
             dll.JLINKARM_ReadReg.argtypes = [ctypes.c_uint32]
             dll.JLINKARM_ReadReg.restype = ctypes.c_uint32
+
+        self._has_reset_go = hasattr(dll, "JLINKARM_Reset") and hasattr(dll, "JLINKARM_Go")
+        if self._has_reset_go and is_ctypes:
+            dll.JLINKARM_Reset.restype = ctypes.c_int
+            dll.JLINKARM_Go.restype = None
 
         self._has_rtt = all(
             hasattr(dll, sym)
@@ -182,6 +189,7 @@ class JLinkDLLClient(BaseDebuggerClient):
         self._has_rtt = False
         self._has_regs = False
         self._has_halt_check = False
+        self._has_reset_go = False
         self.connected = False
 
     def get_target_state(self) -> str:
@@ -245,7 +253,32 @@ class JLinkDLLClient(BaseDebuggerClient):
         n = int(self._dll.JLINK_RTTERMINAL_Write(int(channel), buf, len(data)))
         return n if n >= 0 else 0
 
-    def scan_rtt(self) -> Dict[str, Any]:
+    def reset_run(self) -> tuple[bool, str, List[str]]:
+        if not self.connected or self._dll is None or not self._has_reset_go:
+            return False, "", ["当前 J-Link DLL 不支持复位控制"]
+        rc = int(self._dll.JLINKARM_Reset())
+        if rc < 0:
+            return False, "", [f"JLINKARM_Reset failed ({rc})"]
+        self._dll.JLINKARM_Go()
+        time.sleep(0.05)
+        state = self.get_target_state() or "running"
+        return True, state, [f"J-Link Reset + Go OK (state={state})"]
+
+    def resume_target(self) -> tuple[bool, str, List[str]]:
+        if not self.connected or self._dll is None or not self._has_reset_go:
+            return False, "", ["当前 J-Link DLL 不支持恢复运行"]
+        self._dll.JLINKARM_Go()
+        time.sleep(0.02)
+        state = self.get_target_state() or "running"
+        return True, state, [f"J-Link Go OK (state={state})"]
+
+    def scan_rtt(
+        self,
+        ram_start: int = 0,
+        ram_size: int = 0,
+        keep_running: bool = False,
+        timeout_s: float = 0.8,
+    ) -> Dict[str, Any]:
         if not self.connected or self._dll is None or not self._has_rtt:
             return {
                 "found": False,
@@ -254,6 +287,15 @@ class JLinkDLLClient(BaseDebuggerClient):
                 "down_channels": [],
                 "error": "当前 J-Link DLL 不支持原生 RTT。",
             }
+        exact_cb = ram_start > 0 and 0 < ram_size <= 256
+        if ram_start > 0:
+            err_buf = ctypes.create_string_buffer(256)
+            if exact_cb:
+                cmd = f"SetRTTAddr {int(ram_start):#x}".encode("ascii")
+                self._dll.JLINKARM_ExecCommand(cmd, err_buf, len(err_buf))
+            elif ram_size > 256:
+                cmd = f"SetRTTSearchRanges {int(ram_start):#x} {int(ram_size):#x}".encode("ascii")
+                self._dll.JLINKARM_ExecCommand(cmd, err_buf, len(err_buf))
         if not self.rtt_start():
             return {
                 "found": False,
@@ -265,8 +307,15 @@ class JLinkDLLClient(BaseDebuggerClient):
 
         dir_up = ctypes.c_uint32(JLINKARM_RTTERMINAL_DIR_UP)
         dir_down = ctypes.c_uint32(JLINKARM_RTTERMINAL_DIR_DOWN)
-        num_up = max(0, int(self._dll.JLINK_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETNUMBUF, ctypes.byref(dir_up))))
-        num_down = max(0, int(self._dll.JLINK_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETNUMBUF, ctypes.byref(dir_down))))
+        deadline = time.perf_counter() + max(0.0, float(timeout_s))
+        num_up = 0
+        num_down = 0
+        while True:
+            num_up = max(0, int(self._dll.JLINK_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETNUMBUF, ctypes.byref(dir_up))))
+            num_down = max(0, int(self._dll.JLINK_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETNUMBUF, ctypes.byref(dir_down))))
+            if num_up > 0 or time.perf_counter() >= deadline:
+                break
+            time.sleep(0.025)
 
         up_channels: List[Dict[str, Any]] = []
         down_channels: List[Dict[str, Any]] = []
@@ -304,9 +353,15 @@ class JLinkDLLClient(BaseDebuggerClient):
                 "flags": int(desc.Flags),
             })
 
-        return {
+        if not keep_running:
+            self.rtt_stop()
+
+        res: Dict[str, Any] = {
             "found": bool(up_channels),
-            "cb_address": "J-Link Native",
+            "cb_address": f"0x{ram_start:08X}" if exact_cb else "J-Link Native",
             "up_channels": up_channels,
             "down_channels": down_channels,
         }
+        if not up_channels:
+            res["error"] = "未检测到 RTT 控制块（请确认固件已初始化 SEGGER RTT）。"
+        return res

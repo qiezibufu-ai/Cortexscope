@@ -92,6 +92,7 @@ class JLinkNativeRTTStreamSource(BaseStreamSource):
         sample_rate_hz: float = 0.0,
         t0: Optional[float] = None,
         poll_idle_s: float = 0.001,
+        read_chunk_bytes: int = 16384,
     ):
         super().__init__(f"J-Link Native RTT (Ch{int(channel)})")
         self.client = client
@@ -102,6 +103,7 @@ class JLinkNativeRTTStreamSource(BaseStreamSource):
         self.sample_rate_hz = float(sample_rate_hz) if sample_rate_hz else 0.0
         self.t0 = t0
         self.poll_idle_s = max(0.0002, float(poll_idle_s))
+        self.read_chunk_bytes = max(1024, int(read_chunk_bytes))
         self.decoder: Optional[FrameStreamDecoder] = None
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -172,7 +174,7 @@ class JLinkNativeRTTStreamSource(BaseStreamSource):
                     if not self.client.connected:
                         self.last_error = "J-Link disconnected"
                         break
-                    chunk = self.client.rtt_read(self.channel, 4096)
+                    chunk = self.client.rtt_read(self.channel, self.read_chunk_bytes)
                 if not chunk:
                     self._stop_event.wait(self.poll_idle_s)
                     continue

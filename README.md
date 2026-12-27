@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.3.4
+# CortexScope Studio v3.3.5
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.3.4-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.3.4-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.3.4_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.3.4-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.3.5-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.3.5-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.3.5_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.3.5-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.3.4_amd64.deb
+  sudo dpkg -i cortexscope_3.3.5_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.3.4-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.3.5-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -91,6 +91,10 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.3.5 更新（J-Link V9.70 + STM32F411 真机验收与原生驱动修复）**：
+  - **修复 `JLinkDLLClient.scan_rtt()` 异步搜索竞态与旧缓冲积压 (`jlink_dll.py`)**：启动 RTT 后自动轮询等待最多 `0.8 s`（消除首次点击扫描必然未找到的问题），支持 `SetRTTAddr` / `SetRTTSearchRanges` 加速定位，空闲扫描结束后自动调用 `rtt_stop()` 防止旧缓冲堆积；
+  - **升级 `JLinkNativeRTTStreamSource` 读取块 (`jlink_rtt.py`)**：默认单次 `rtt_read` 由 `4096 B` 升至 `16384 B`，真机实测 **J-Link V9.70 + STM32F411 @ 12 MHz SWD** 并发 `20 kHz justfloat (397 KB/s)` + `50–200 Hz` SWD Watch 达到 **0 丢帧、0 解码异常**（无损上限约 `440 KB/s`）；
+  - **补齐 J-Link 原生复位/恢复与侧边栏自动联动**：`JLinkDLLClient` 接入 `JLINKARM_Reset` / `JLINKARM_Go`（`session.py` / `stream_session.py` 复位后自动恢复原生 RTT 流），侧边栏切换驱动至 `jlink` 时自动选用 `J-Link 原生 DLL` 模式。
 - **v3.3.4 更新（RTT 晶振锁相环、固定 Fs 启动积压抑制、独占轮询修复与高速串口预设）**：
   - **双窗口低通阻尼晶振 DPLL (`_ChunkTimestamper`)**：自动时钟模式（`Fs=0`）升级为 3.0 s 稳态测频 + 0.35 s 变速快捕 + `±0.15%` 稳态微调限幅（低通 `τ=0.6 s`），消除 OpenOCD RTT `15–45 ms` 突发引起的 2.59 ms 手风琴晃动；
   - **固定 `Fs > 0` 启动积压回收与晶振微调**：在启动前 3 s 自动柔和回收片上 RTT/FIFO 预积压的 30–40 ms 偏移，并对晶振频差做 `±0.15%` 微调以紧贴主机时钟，避免与串口叠加时超前甩出视窗截断闪烁或相位持续漂移；

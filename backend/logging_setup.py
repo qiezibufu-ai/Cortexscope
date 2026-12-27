@@ -59,7 +59,7 @@ def _install_exception_hooks(logger: logging.Logger) -> None:
     threading.excepthook = _thread_hook
 
 
-def setup_logging(version: str = "3.3.4", log_dir: Optional[Path] = None) -> logging.Logger:
+def setup_logging(version: str = "3.3.5", log_dir: Optional[Path] = None) -> logging.Logger:
     """Configure idempotent rotating UTF-8 file logging under `cortexscope` logger."""
     target_dir = Path(log_dir) if log_dir is not None else get_log_dir()
     target_dir.mkdir(parents=True, exist_ok=True)

@@ -242,8 +242,8 @@ function connection(r:HTMLElement){
    ${field('J-Link 设备','device','STM32F407VG',undefined,undefined,'','SEGGER J-Link DLL 模式使用的目标器件型号。')}
    <button data-id="debug"></button>
    <div class="dbg-recovery-row">
-    <button type="button" data-id="resetTgt"${tipAttr('向 OpenOCD 发送 reset run，复位并立即全速运行目标 MCU。')}>${icon('RotateCcw',12)}复位运行</button>
-    <button type="button" data-id="resumeTgt"${tipAttr('向 OpenOCD 发送 resume，让处于暂停状态的目标 MCU 恢复运行。')}>${icon('Play',12)}恢复运行</button>
+    <button type="button" data-id="resetTgt"${tipAttr('向 OpenOCD / J-Link 发送复位并立即全速运行目标 MCU。')}>${icon('RotateCcw',12)}复位运行</button>
+    <button type="button" data-id="resumeTgt"${tipAttr('向 OpenOCD / J-Link 发送恢复命令，让处于暂停状态的目标 MCU 恢复运行。')}>${icon('Play',12)}恢复运行</button>
     <button type="button" data-id="reconnect"${tipAttr('清理异常会话并重启 OpenOCD，自动重连调试器与原有采样/数据流。')}>${icon('RefreshCw',12)}一键重连</button>
    </div>
    <h4${tipAttr('通过 SWD 运行时读取 SEGGER RTT 环形缓冲区，无需外接串口线，也不暂停 CPU。\n支持 OpenOCD RTT、J-Link 19021 共存 TCP 与 J-Link 原生 DLL 三种模式。')}>RTT 实时传输</h4>
@@ -302,7 +302,14 @@ function connection(r:HTMLElement){
    const a=e.target as HTMLInputElement
    if(!a.name)return
    cfg[a.name]=a.type==='checkbox'?(a.checked?'1':'0'):a.value
-   if(a.name==='driver')el('port').value=cfg.port=({openocd_telnet:'4444',gdb_rsp:'3333'} as Record<string,string>)[a.value]||'6666'
+   if(a.name==='driver'){
+    el('port').value=cfg.port=({openocd_telnet:'4444',gdb_rsp:'3333'} as Record<string,string>)[a.value]||'6666'
+    if(a.value==='jlink'&&v('rttSrc')==='rtt_tcp'){
+     el('rttSrc').value=cfg.rttSrc='jlink_rtt_native'
+    }else if(a.value!=='jlink'&&v('rttSrc')==='jlink_rtt_native'){
+     el('rttSrc').value=cfg.rttSrc='rtt_tcp'
+    }
+   }
    if(a.name==='rttSrc'){
     const isJLinkTcp=a.value==='jlink_rtt_tcp'
     el('tcpPort').value=cfg.tcpPort=isJLinkTcp?'19021':'9090'

@@ -161,8 +161,9 @@ class StreamSessionManager:
         with self.session.io_lock:
             client = self.session.active_client
             if isinstance(client, JLinkDLLClient) and client.connected:
-                res = client.scan_rtt()
-                self.rtt_running = bool(res.get("found"))
+                keep_running = self.has_active_rtt_consumer()
+                res = client.scan_rtt(ram_start=ram_start, ram_size=ram_size, keep_running=keep_running)
+                self.rtt_running = bool(keep_running and res.get("found"))
                 self.rtt_scan_result = dict(res)
                 return self.rtt_scan_result
             if not isinstance(client, OpenOCDTCLClient) or not client.connected:
@@ -822,7 +823,7 @@ class StreamSessionManager:
 
     def restore_after_reset(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
-        if self.last_stream_cfg and self.last_stream_cfg.get("source", "rtt_tcp") == "rtt_tcp":
+        if self.last_stream_cfg and self.last_stream_cfg.get("source", "rtt_tcp") in ("rtt_tcp", "jlink_rtt_native"):
             self.rtt_scan_result = None
             self.rtt_running = False
             out["stream_status"] = self.start_stream(dict(self.last_stream_cfg))
