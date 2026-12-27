@@ -1,4 +1,4 @@
-# udev rules for CortexScope Studio supported SWD/JTAG debug probes.
+# udev rules for CortexScope Studio supported SWD/JTAG debug probes and high-speed UARTs.
 # Install with:
 #   sudo cp 99-cortexscope-debuggers.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
@@ -9,14 +9,25 @@ SUBSYSTEM!="usb|tty|hidraw", GOTO="cortexscope_debuggers_end"
 # ARM mbed / DAPLink CMSIS-DAP probes
 ATTRS{idVendor}=="0d28", ATTRS{idProduct}=="0204", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 
+# Horco CMSIS-DAP v2 (CH32V208)
+ATTRS{idVendor}=="faed", ATTRS{idProduct}=="4873", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# HSLink / HPMicro CherryDAP HS probes
+ATTRS{idVendor}=="34b7", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# Black Magic / CherryDAP community VID:PID & Keil ULINK/CMSIS-DAP
+ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="6018", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+ATTRS{idVendor}=="c251", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
 # WCH-Link / WCH CMSIS-DAP v1/v2 probes
 ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="8010", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="8011", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="8012", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="8013", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 
-# Generic CMSIS-DAP probes matched by USB product string
+# Generic CMSIS-DAP probes matched by USB product or interface string
 ATTRS{product}=="*CMSIS-DAP*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+ATTRS{interface}=="*CMSIS-DAP*", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 
 # STMicroelectronics ST-Link V2 / V2-1 / V3
 ATTRS{idVendor}=="0483", ATTRS{idProduct}=="3748", MODE="0660", GROUP="plugdev", TAG+="uaccess"
@@ -32,5 +43,15 @@ ATTRS{idVendor}=="1366", MODE="0660", GROUP="plugdev", TAG+="uaccess"
 
 # Raspberry Pi Debug Probe
 ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000c", MODE="0660", GROUP="plugdev", TAG+="uaccess"
+
+# High-speed USB-UART bridges & probe CDC ACM serial ports (dialout access)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="faed", ATTRS{idProduct}=="4873", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0d28", ATTRS{idProduct}=="0204", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1366", MODE="0660", GROUP="dialout", TAG+="uaccess"
 
 LABEL="cortexscope_debuggers_end"

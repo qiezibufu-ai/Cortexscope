@@ -133,14 +133,49 @@ def _copy_common_extras() -> None:
     if readme.is_file():
         shutil.copy2(readme, DIST_DIR / "README.md")
     if LINUX_PKG_DIR.is_dir():
-        for name in ("99-cortexscope-debuggers.rules", "cortexscope.desktop", "install.sh"):
+        for name in ("99-cortexscope-debuggers.rules", "cortexscope.desktop", "install.sh", "linux_doctor.py"):
             src = LINUX_PKG_DIR / name
             if src.is_file():
                 dst = DIST_DIR / name
                 shutil.copy2(src, dst)
-                if name == "install.sh":
+                if name in ("install.sh", "linux_doctor.py"):
                     mode = dst.stat().st_mode
                     dst.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _prune_linux_system_libs() -> None:
+    """Remove host-ABI-sensitive system libraries from PyInstaller bundle for Ubuntu 24.04 -> 26.04 portability."""
+    if os.name == "nt":
+        return
+    internal_dir = DIST_DIR / "_internal"
+    if not internal_dir.is_dir():
+        return
+    patterns = (
+        "libstdc++.so*",
+        "libgcc_s.so*",
+        "libglib-2.0.so*",
+        "libgobject-2.0.so*",
+        "libgio-2.0.so*",
+        "libgmodule-2.0.so*",
+        "libgthread-2.0.so*",
+        "libgtk-3.so*",
+        "libgdk-3.so*",
+        "libwayland-*.so*",
+        "libEGL*.so*",
+        "libGL*.so*",
+        "libdrm*.so*",
+    )
+    removed = 0
+    for pat in patterns:
+        for match in internal_dir.rglob(pat):
+            if match.is_file() or match.is_symlink():
+                try:
+                    match.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+    if removed:
+        print(f"[build] Pruned {removed} host-sensitive Linux system lib(s) from _internal/", flush=True)
 
 
 def _sha256_file(path: Path) -> str:
@@ -251,6 +286,8 @@ def build_exe() -> None:
         "--hidden-import", "serial.tools.list_ports",
         "--hidden-import", "websockets.asyncio.server",
         "--hidden-import", "backend.drivers",
+        "--hidden-import", "backend.drivers.cmsis_dap",
+        "--hidden-import", "backend.drivers.cmsis_dap_rtt",
     ]
     if os.name == "nt":
         cmd += [
@@ -271,6 +308,7 @@ def build_exe() -> None:
     run(cmd, ROOT)
     if not DIST_EXE.is_file():
         raise RuntimeError(f"Expected packaged binary not found: {DIST_EXE}")
+    _prune_linux_system_libs()
     _copy_common_extras()
 
 
@@ -294,6 +332,14 @@ def update_desktop_shortcut() -> None:
     run(["powershell", "-NoProfile", "-Command", ps], ROOT)
 
 
+def _write_sha256_sidecar(archive_path: Path) -> Path:
+    digest = _sha256_file(archive_path)
+    sidecar = archive_path.with_name(archive_path.name + ".sha256")
+    sidecar.write_text(f"{digest}  {archive_path.name}\n", encoding="utf-8", newline="\n")
+    print(f"[archive] SHA256 -> {sidecar} ({digest})", flush=True)
+    return sidecar
+
+
 def create_archive() -> Path:
     ver = get_version()
     arch = _arch_tag()
@@ -306,6 +352,7 @@ def create_archive() -> Path:
             for item in sorted(DIST_DIR.rglob("*")):
                 if item.is_file():
                     zf.write(item, item.relative_to(DIST_ROOT))
+        _write_sha256_sidecar(out)
         return out
 
     out = DIST_ROOT / f"CortexScope-v{ver}-linux-{arch}.tar.gz"
@@ -314,6 +361,7 @@ def create_archive() -> Path:
     print(f"[archive] Creating {out}", flush=True)
     with tarfile.open(out, "w:gz") as tf:
         tf.add(DIST_DIR, arcname=DIST_DIR.name)
+    _write_sha256_sidecar(out)
     return out
 
 
@@ -363,7 +411,7 @@ def create_deb() -> Path:
             "Priority: optional\n"
             f"Architecture: {arch}\n"
             "Maintainer: CortexScope <noreply@github.com>\n"
-            "Depends: libc6, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, gir1.2-gtk-3.0\n"
+            "Depends: libc6, libusb-1.0-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, gir1.2-gtk-3.0\n"
             f"{recommends_line}"
             "Description: Embedded SWD/RTT Debugger and High-Speed FOC Oscilloscope\n"
             " CortexScope Studio connects to STM32 targets via OpenOCD/DAPLink/ST-Link/J-Link\n"

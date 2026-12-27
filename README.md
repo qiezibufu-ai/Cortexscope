@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.4.0
+# CortexScope Studio v3.4.1
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.4.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.4.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.4.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.4.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.4.1-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.4.1-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.4.1_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.4.1-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,16 +25,26 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.4.0_amd64.deb
+  sudo dpkg -i cortexscope_3.4.1_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.4.0-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.4.1-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
-  # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
+  # 如需免 root 访问 DAPLink/Horco/ST-Link/J-Link/WCH 调试器与串口：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+  # 方式 C：Ubuntu 24.04 / 26.04 源码一键移植测试（推荐开发者）
+  git clone https://github.com/qiezibufu-ai/Cortexscope.git
+  cd Cortexscope
+  chmod +x packaging/linux/setup_ubuntu.sh
+  ./packaging/linux/setup_ubuntu.sh --build-frontend --run
+  # 仅做环境诊断：
+  .venv/bin/python packaging/linux/linux_doctor.py
+  # 同时打包本机 .deb / .tar.gz：
+  ./packaging/linux/setup_ubuntu.sh --build-dist
   ```
   > 若 Linux 环境缺少 GTK/WebKit2GTK 桌面组件，可使用 `cortexscope --browser` 在默认浏览器打开 UI；无 `DISPLAY`/`WAYLAND_DISPLAY` 时会自动退回无头服务模式。
 - **命令行开发/无头/浏览器模式**：
@@ -91,6 +101,11 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.4.1 更新（Windows 发行版与 Ubuntu 26.04 Linux 移植就绪）**：
+  - **Linux `libusb-1.0` 健壮加载 (`cmsis_dap.py`)**：优先查找内置 OpenOCD 旁的 `libusb-1.0.so.0`，兼容 `ctypes.util.find_library`、多架构路径与裸 soname 直接 `dlopen`，并支持 `CMSISDAPv2Client` 直接接收 soname 字符串；
+  - **Ubuntu 24.04 / 26.04 Wayland + WebKit2GTK 4.1 适配 (`main.py`)**：Wayland 会话自动设置 `WEBKIT_DISABLE_DMABUF_RENDERER=1`（可由环境变量覆盖）并安全跳过不可用/为 `None` 的窗口坐标记忆，防止白屏或崩溃；
+  - **Linux 移植工具箱与 udev 规则升级 (`packaging/linux/`)**：新增一键脚本 `setup_ubuntu.sh`（自动装依赖、配 udev、建 `.venv`、`linux_doctor.py` 诊断与 `--self-test`，并兼容新 Python 版本缺少 `pyinstaller` wheel 时的源码运行回退）和 `linux_doctor.py` 预检脚本；补齐 Horco (`faed:4873`)、HSLink (`34b7`)、CherryDAP、CH340/CH343/FTDI/CP210x 与探针 CDC 串口 udev 规则，新增 `.gitattributes` 强制 Linux 脚本保持 `LF` 换行；
+  - **构建与发布流水线加固 (`build_dist.py` / `release.yml`)**：补充 `cmsis_dap` hidden-import、Linux 裁剪宿主敏感系统 `.so` 库以提升 Ubuntu 24.04 → 26.04 可移植性、`.deb` 显式依赖 `libusb-1.0-0`、打包自动生成 `.sha256` 校验文件，以及 CI 端校验 `libusb-1.0.dll` 与 `linux_doctor.py --ci`。
 - **v3.4.0 更新（跨平台原生 `CMSIS-DAP v2` `libusb-1.0` 异步直驱与原生 RTT 引擎）**：
   - **新增 `cmsis_dap_native` 原生直驱驱动 (`backend/drivers/cmsis_dap.py`)**：绕过 OpenOCD 直接通过 `libusb-1.0`（Windows 复用内置 OpenOCD 旁的 `libusb-1.0.dll`，Linux 自动加载系统 `libusb-1.0.so.0` 并启用 `auto_detach_kernel_driver`）以异步多包管线驱动所有标准 **CMSIS-DAP v2（WinUSB Bulk）** 探针（DAPLink v2 / Horco / CherryDAP / HSLink / RP2040 Debugprobe / WCH-Link 等）；自动适配 `64 B`（USB-FS）与 `512 B`（USB-HS）包长、1 KB TAR 边界切分、8/16/32 位 MMIO 访问、`read_memory_blocks` 批量打包、暂停态内核寄存器读取与 `AIRCR` 复位恢复；
   - **新增 `dap_rtt_native` 高速 RTT 流引擎 (`backend/drivers/cmsis_dap_rtt.py`)**：扫描 RAM 控制块并将 `RdOff` 回写与下一轮 `WrOff` 预读合并进同一管线尾部，与 `WatchSampler` 通过 `io_lock` 公平交错；真机实测 **Horco CMSIS-DAP v2 + STM32F411CE @ 12 MHz SWD** 原始吞吐达 **`502.5 KB/s`**，`20 kHz` 4ch `justfloat` + `200 Hz` 并发 Watch 达到 **`0` 丢包、`0` 错帧**；

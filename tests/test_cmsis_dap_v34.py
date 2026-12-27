@@ -494,6 +494,41 @@ class CMSISDAPv2Tests(unittest.TestCase):
             streams.stop_stream()
             client.close()
 
+    def test_linux_soname_accepted_without_isfile_rejection(self):
+        fake = _FakeLibusb(pkt_size=64, pkt_cnt=8)
+        client = CMSISDAPv2Client(
+            lib_path="libusb-1.0.so.0",
+            speed_khz=12000,
+            lib_override=fake,
+            probe_override={
+                "vid": 0xFAED, "pid": 0x4873, "serial": "LNX01",
+                "product": "Horco CMSIS-DAP", "interface_num": 0,
+                "ep_out": 0x01, "ep_in": 0x81, "max_packet_size": 64,
+                "usb_speed": "FULL (12M)",
+            },
+        )
+        self.assertTrue(client.connect(), client.last_error)
+        client.close()
+
+    def test_linux_packaging_files_lf_and_udev_rules(self):
+        from pathlib import Path
+
+        linux_dir = Path(__file__).resolve().parent.parent / "packaging" / "linux"
+        for name in (
+            "99-cortexscope-debuggers.rules",
+            "setup_ubuntu.sh",
+            "install.sh",
+            "cortexscope.desktop",
+            "linux_doctor.py",
+        ):
+            raw = (linux_dir / name).read_bytes()
+            self.assertNotIn(b"\r\n", raw, f"{name} contains CRLF line endings")
+        rules = (linux_dir / "99-cortexscope-debuggers.rules").read_text(encoding="utf-8")
+        self.assertIn('ATTRS{idVendor}=="faed"', rules)
+        self.assertIn('ATTRS{idProduct}=="4873"', rules)
+        self.assertIn('TAG+="uaccess"', rules)
+        self.assertIn('SUBSYSTEM=="tty"', rules)
+
 
 if __name__ == "__main__":
     unittest.main()

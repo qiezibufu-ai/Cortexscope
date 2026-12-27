@@ -50,9 +50,13 @@ fi
 echo "Installed CortexScope Studio to ${APP_DIR}"
 echo "Launcher: ${LAUNCHER}"
 echo
-echo "Optional: grant non-root USB access to DAPLink / ST-Link / J-Link / WCH probes:"
+echo "Optional: grant non-root USB access to DAPLink / Horco / ST-Link / J-Link / WCH probes:"
 echo "  sudo cp \"${APP_DIR}/99-cortexscope-debuggers.rules\" /etc/udev/rules.d/"
 echo "  sudo udevadm control --reload-rules && sudo udevadm trigger"
 echo "  sudo usermod -aG dialout,plugdev \"\$USER\"   # then re-login"
 echo
+echo "Note: native CMSIS-DAP v2 requires libusb-1.0-0 (included automatically by .deb)."
+if [[ -f "${APP_DIR}/linux_doctor.py" ]]; then
+  echo "Diagnostic check: python3 \"${APP_DIR}/linux_doctor.py\""
+fi
 echo "If desktop shell libraries (GTK/WebKit2GTK) are unavailable, run: cortexscope --browser"

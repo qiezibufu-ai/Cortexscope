@@ -54,6 +54,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\dist\CortexScope\openocd\bin\openocd.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path .\dist\CortexScope\openocd\bin\libusb-1.0.dll)) {
+            Write-Error "Bundled libusb-1.0.dll missing"
+            exit 1
+          }
           if (-not (Test-Path .\dist\CortexScope\openocd\openocd\scripts\target\stm32f4x.cfg)) {
             Write-Error "Bundled OpenOCD scripts missing"
             exit 1
@@ -104,6 +108,7 @@ jobs:
             gir1.2-soup-3.0 \
             gir1.2-webkit2-4.1 \
             libwebkit2gtk-4.1-0 \
+            libusb-1.0-0 \
             dpkg-dev
           /usr/bin/python3 -m venv --system-site-packages .venv
 
@@ -137,6 +142,7 @@ jobs:
       - name: Smoke test Linux binary and bundled OpenOCD
         shell: bash
         run: |
+          .venv/bin/python packaging/linux/linux_doctor.py --ci
           ./dist/CortexScope/CortexScope --self-test
           ./dist/CortexScope/openocd/bin/openocd --version
           test -f ./dist/CortexScope/openocd/openocd/scripts/target/stm32f4x.cfg

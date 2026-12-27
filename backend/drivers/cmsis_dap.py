@@ -209,17 +209,51 @@ def discover_libusb() -> Optional[str]:
                 return cand
         return None
 
+    # Linux: prefer bundled libusb next to OpenOCD, then ctypes.util, multi-arch paths, and bare soname dlopen
+    linux_candidates: List[str] = []
+    try:
+        from backend.openocd_launcher import discover_openocd_with_source
+
+        ocd_path, _src = discover_openocd_with_source()
+        if ocd_path:
+            ocd_root = os.path.dirname(os.path.dirname(ocd_path))
+            linux_candidates.append(os.path.join(ocd_root, "libexec", "libusb-1.0.so.0"))
+            linux_candidates.append(os.path.join(ocd_root, "lib", "libusb-1.0.so.0"))
+    except Exception:
+        pass
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        linux_candidates.append(os.path.join(meipass, "openocd", "libexec", "libusb-1.0.so.0"))
+        linux_candidates.append(os.path.join(meipass, "openocd", "lib", "libusb-1.0.so.0"))
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    linux_candidates.append(os.path.join(exe_dir, "openocd", "libexec", "libusb-1.0.so.0"))
+    linux_candidates.append(os.path.join(exe_dir, "openocd", "lib", "libusb-1.0.so.0"))
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    linux_candidates.append(os.path.join(repo_root, "openocd", "libexec", "libusb-1.0.so.0"))
+    linux_candidates.append(os.path.join(repo_root, "openocd", "lib", "libusb-1.0.so.0"))
+    for cand in linux_candidates:
+        if cand and os.path.isfile(cand):
+            return cand
+
     found = ctypes.util.find_library("usb-1.0")
     if found:
         return found
     for cand in (
-        "libusb-1.0.so.0",
-        "libusb-1.0.so",
         "/usr/lib/x86_64-linux-gnu/libusb-1.0.so.0",
+        "/lib/x86_64-linux-gnu/libusb-1.0.so.0",
         "/usr/lib/aarch64-linux-gnu/libusb-1.0.so.0",
+        "/lib/aarch64-linux-gnu/libusb-1.0.so.0",
+        "/usr/lib64/libusb-1.0.so.0",
+        "/usr/lib/libusb-1.0.so.0",
     ):
         if os.path.isfile(cand):
             return cand
+    for soname in ("libusb-1.0.so.0", "libusb-1.0.so"):
+        try:
+            ctypes.CDLL(soname)
+            return soname
+        except OSError:
+            continue
     return None
 
 
@@ -531,7 +565,11 @@ class CMSISDAPv2Client(BaseDebuggerClient):
             if self._lib_override is not None:
                 lib = _configure_libusb(self._lib_override)
             else:
-                path = self.lib_path if self.lib_path and os.path.isfile(self.lib_path) else (discover_libusb() or "")
+                path = (
+                    self.lib_path.strip()
+                    if self.lib_path and (os.path.isfile(self.lib_path) or os.sep not in self.lib_path)
+                    else (discover_libusb() or "")
+                )
                 if not path:
                     self.last_error = "未找到 libusb-1.0 动态库（Windows 可随内置 OpenOCD 自动加载，Linux 请安装 libusb-1.0-0）。"
                     return False

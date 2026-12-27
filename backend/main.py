@@ -94,13 +94,18 @@ def _save_window_state(window, is_max: bool, normal_bounds: Optional[dict] = Non
         if is_max and normal_bounds:
             payload = {**normal_bounds, "maximized": True}
         else:
-            payload = {
-                "width": int(window.width),
-                "height": int(window.height),
-                "x": int(window.x),
-                "y": int(window.y),
-                "maximized": bool(is_max),
-            }
+            payload: dict = {"maximized": bool(is_max)}
+            w = getattr(window, "width", None)
+            h = getattr(window, "height", None)
+            x = getattr(window, "x", None)
+            y = getattr(window, "y", None)
+            if w is not None and int(w) > 0:
+                payload["width"] = int(w)
+            if h is not None and int(h) > 0:
+                payload["height"] = int(h)
+            if x is not None and y is not None:
+                payload["x"] = int(x)
+                payload["y"] = int(y)
         WINDOW_STATE_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     except Exception:
         pass
@@ -451,10 +456,10 @@ def _serve_until_interrupt(stop_event: threading.Event, httpd: ThreadingHTTPServ
 
 def main() -> int:
     try:
-        setup_logging(version="3.4.0")
+        setup_logging(version="3.4.1")
     except OSError:
         pass
-    parser = argparse.ArgumentParser(description="CortexScope Studio v3.4.0")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v3.4.1")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--browser", action="store_true", help="Serve UI locally and open it in the default web browser")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
@@ -484,7 +489,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v3.4.0] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v3.4.1] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -498,14 +503,14 @@ def main() -> int:
     if use_win_chrome:
         params["chrome"] = "win"
     url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
-    print(f"[CortexScope v3.4.0] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    print(f"[CortexScope v3.4.1] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v3.4.0] SELF-TEST OK", flush=True)
+        print("[CortexScope v3.4.1] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
@@ -520,18 +525,23 @@ def main() -> int:
     if not sys.platform.startswith("win") and sys.platform != "darwin":
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             print(
-                "[CortexScope v3.4.0] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
+                "[CortexScope v3.4.1] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
                 flush=True,
             )
             _serve_until_interrupt(stop_event, httpd, server)
             return 0
+
+    is_linux_wayland = sys.platform.startswith("linux") and bool(os.environ.get("WAYLAND_DISPLAY"))
+    if is_linux_wayland:
+        # Prevent WebKit2GTK 4.1 blank-window / GBM buffer issues on Ubuntu 24.04/26.04 Wayland
+        os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 
     try:
         import webview
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v3.4.0] Desktop shell unavailable ({exc}); falling back to browser mode.",
+                f"[CortexScope v3.4.1] Desktop shell unavailable ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)
@@ -545,7 +555,7 @@ def main() -> int:
     win_state = _load_window_state()
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v3.4.0",
+        title="CortexScope Studio v3.4.1",
         url=url,
         width=win_state["width"],
         height=win_state["height"],
@@ -556,7 +566,7 @@ def main() -> int:
         background_color="#1e1f22",
         js_api=api,
     )
-    if "x" in win_state and "y" in win_state:
+    if "x" in win_state and "y" in win_state and not is_linux_wayland:
         create_kwargs["x"] = win_state["x"]
         create_kwargs["y"] = win_state["y"]
     window = webview.create_window(**create_kwargs)
@@ -565,15 +575,22 @@ def main() -> int:
     normal_bounds = {
         "width": win_state["width"],
         "height": win_state["height"],
-        **({"x": win_state["x"], "y": win_state["y"]} if "x" in win_state and "y" in win_state else {}),
+        **({"x": win_state["x"], "y": win_state["y"]} if ("x" in win_state and "y" in win_state and not is_linux_wayland) else {}),
     }
 
     def track_bounds(*_a) -> None:
         if not api.is_maximized():
-            normal_bounds["width"] = int(window.width)
-            normal_bounds["height"] = int(window.height)
-            normal_bounds["x"] = int(window.x)
-            normal_bounds["y"] = int(window.y)
+            w = getattr(window, "width", None)
+            h = getattr(window, "height", None)
+            x = getattr(window, "x", None)
+            y = getattr(window, "y", None)
+            if w is not None and int(w) > 0:
+                normal_bounds["width"] = int(w)
+            if h is not None and int(h) > 0:
+                normal_bounds["height"] = int(h)
+            if x is not None and y is not None:
+                normal_bounds["x"] = int(x)
+                normal_bounds["y"] = int(y)
 
     window.events.resized += track_bounds
     window.events.moved += track_bounds
@@ -621,7 +638,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v3.4.0] pywebview failed to start ({exc}); falling back to browser mode.",
+                f"[CortexScope v3.4.1] pywebview failed to start ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)
