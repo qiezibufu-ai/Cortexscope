@@ -121,22 +121,24 @@ export interface PluginManifest{
 }
 export interface TargetInfo{id:string;vendor:string;label:string;source:'openocd'|'builtin'|'user'}
 export interface Env{stm32_targets:string[];targets?:TargetInfo[];targets_dir?:string;svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;openocd_source?:'bundled'|'env'|'system'|'missing';jlink_dll:string|null}
+export type OwnershipMode='auto'|'managed'|'external'|'stream_only'
 export type Driver='openocd_tcl'|'openocd_telnet'|'gdb_rsp'|'jlink'
 export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text'
 export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'stop_serial'|'openocd_stop'|'read_registers'|'list_workspaces'|'list_plugins'|'open_plugins_dir'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'}|
+{cmd:'set_ownership_mode';mode:OwnershipMode}|
 {cmd:'start_serial';serial_port:string;baudrate:number;protocol:Protocol;channels?:string[];sample_rate_hz?:number}|
 {cmd:'send_raw';target:RawSource;data:string;is_hex?:boolean;append_crlf?:boolean}|
 {cmd:'import_plugin';path?:string;filename?:string;content?:string}|{cmd:'delete_plugin';filename:string}|
-{cmd:'reconnect_all';ocd?:{interface:string;target:string;speed_khz:number};conn?:{driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string};was_sampling?:boolean}|
+{cmd:'reconnect_all';ocd?:{interface:string;target:string;speed_khz:number};conn?:{driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string;ownership_mode?:OwnershipMode};was_sampling?:boolean}|
 {cmd:'set_watch';vars:Spec[]}|{cmd:'start_sampling';rate:number}|({cmd:'write_var';value:number;reqId?:number}&Spec)|
-{cmd:'connect_debugger';driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string}|
+{cmd:'connect_debugger';driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string;ownership_mode?:OwnershipMode}|
 {cmd:'openocd_launch';interface:string;target:string;speed_khz:number;enable_rtt?:boolean;rtt_ram_start?:string;rtt_ram_size?:string;rtt_port?:number;tcl_port?:number;telnet_port?:number;gdb_port?:number;rtt_channel?:number;rtt_polling_interval_ms?:number}|
 {cmd:'scan_rtt';ram_start:string;ram_size:string;polling_interval_ms:number}|
 {cmd:'start_rtt_console';host?:string;port:number;channel:number;ram_start?:string;ram_size?:string;polling_interval_ms?:number}|
 {cmd:'start_stream';source:'rtt_tcp'|'serial';channels:string[];protocol:Protocol;host?:string;port?:number;serial_port?:string;baudrate?:number;sample_rate_hz?:number;rtt_channel?:number;rtt_scan_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number};rtt_auto_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number}}|
 {cmd:'parse_elf';path?:string;b64data?:string;filename?:string}|{cmd:'parse_svd';path:string}|{cmd:'save_workspace';name:string;payload:WorkspaceState}|{cmd:'load_workspace';name:string}|{cmd:'delete_workspace';name:string}|{cmd:'rename_workspace';old_name:string;new_name:string}|{cmd:'export_workspace';name:string}|{cmd:'import_workspace';path?:string;filename?:string;content?:string;name?:string;overwrite?:boolean;auto_load?:boolean}
 export type ServerEvent=({error?:string})&(
-{type:'connection_status';driver:string;connected:boolean;mode:string;target_state?:string;capabilities:{live_write:boolean;rtt:boolean;registers:boolean}}|
+{type:'connection_status';driver:string;connected:boolean;mode:string;target_state?:string;ownership_mode?:OwnershipMode;session_state?:string;capabilities:{live_write:boolean;rtt:boolean;registers:boolean}}|
 {type:'stream_status';source:string;protocol:Protocol;running:boolean;sample_rate_hz?:number;channels:ChannelInfo[]}|
 {type:'serial_status';running:boolean;port:string;baudrate:number;protocol:Protocol;sample_rate_hz?:number;channels:ChannelInfo[]}|
 {type:'raw_data';chunks:{source:RawSource;dir:'rx'|'tx';ts:number;b64:string;total_rx:number;total_tx:number;dropped:number}[]}|

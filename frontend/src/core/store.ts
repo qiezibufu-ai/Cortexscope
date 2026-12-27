@@ -19,6 +19,7 @@ export const state={
  driver:'',
  mode:'',
  targetState:'',
+ ownershipMode:'managed' as 'managed'|'external'|'stream_only',
  live:false,
  ocd:false,
  stream:'',
@@ -534,6 +535,7 @@ function receive(e:ServerEvent){
   s.driver=e.connected?e.driver:''
   s.mode=e.mode
   s.targetState=e.target_state||''
+  if(e.ownership_mode==='managed'||e.ownership_mode==='external'||e.ownership_mode==='stream_only')s.ownershipMode=e.ownership_mode
   s.live=e.capabilities.live_write
   if(!e.connected){
    s.sampling=false;s.regs={};s.warning=''

@@ -7,6 +7,7 @@ export function statusBar(){
   <div class="sb-group">
    <span class="sb-item" id="sbConn"><span class="sb-dot"></span><span id="sbConnText">未连接</span></span>
    <span class="sb-item sb-state" id="sbTarget" hidden></span>
+   <span class="sb-item sb-state" id="sbOwner" hidden></span>
    <span class="sb-item" id="sbElf" hidden>${icon('FileCode2',12)}<span></span></span>
    <span class="sb-item" id="sbSvd" hidden>${icon('Cpu',12)}<span></span></span>
    <span class="sb-item sb-muted" id="sbBlocks"></span>
@@ -16,7 +17,7 @@ export function statusBar(){
    <span class="sb-item sb-stream" id="sbStream" hidden>${icon('Radio',12)}<span></span></span>
    <span class="sb-item sb-stream" id="sbSerial" hidden>${icon('Cable',12)}<span></span></span>
    <span class="sb-item sb-mono" id="sbPerf">0 FPS | 0 点/s</span>
-   <span class="sb-item sb-brand">CortexScope Studio v2.11.0</span>
+   <span class="sb-item sb-brand">CortexScope Studio v3.0.0</span>
   </div>`
 
  let frames=0
@@ -33,6 +34,12 @@ export function statusBar(){
   tgt.textContent=s.targetState.toUpperCase()
   tgt.classList.toggle('error',s.targetState==='halted')
   tgt.classList.toggle('live',s.targetState==='running')
+
+  const owner=q('#sbOwner',el)
+  const showOwner=s.ownershipMode==='external'||s.ownershipMode==='stream_only'
+  owner.hidden=!showOwner
+  owner.textContent=s.ownershipMode==='external'?'EXT':s.ownershipMode==='stream_only'?'STREAM':''
+  owner.classList.toggle('live',s.ownershipMode==='external')
 
   const elf=q('#sbElf',el)
   elf.hidden=!s.elfLabel

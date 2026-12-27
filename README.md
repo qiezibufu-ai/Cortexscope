@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v2.11.0
+# CortexScope Studio v3.0.0
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v2.11.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v2.11.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_2.11.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v2.11.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.0.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.0.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.0.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.0.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_2.11.0_amd64.deb
+  sudo dpkg -i cortexscope_3.0.0_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v2.11.0-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.0.0-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -91,6 +91,11 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.0.0 更新（v3 Phase 1：模块化会话引擎、探头所有权模式与采集/推送解耦）**：
+  - **解耦 2300 行 `server.py`**：按单一职责拆分为 `backend/session.py`、`watch_sampler.py`、`stream_session.py`、`publisher.py`、`workspace_service.py`、`plugin_service.py`，`server.py` 收敛为薄 WebSocket 门面；
+  - **三种探头所有权模式**：新增 `managed`（托管）、`external`（外部共存，与 CLion / Keil 断点共存，严禁自动复位/恢复/改速/启停 OpenOCD）与 `stream_only`（仅数据流，禁用 SWD 读写），支持 `auto` 自动识别及状态栏 `EXT` / `STREAM` 徽标；
+  - **采集与 WS 推送解耦**：`TelemetryHub` 支持无客户端 `SampleSink` 直连分流（为 `v3.1` 持续录盘铺平道路），`WebSocketPublisher` 改为带超时隔离的并发广播，防止单个慢客户端拖垮全站；
+  - **回归验证**：新增 `tests/test_session_v3.py`（100 次连断零线程泄漏、External 断点保护、Stream Only 隔离、慢客户端隔离与并发串行化）。
 - **v2.11.0 更新（v3 Phase 0：契约冻结、带宽感知 RTT 轮询、黑匣子日志与基准基线）**：
   - **跨语言契约冻结测试**：完善 `backend/protocol.py` 三种帧格式（`0x01`/`0x02`/`0x03`）规范说明，新增 `tests/test_contract.py` 使用 Node v24 直接导入前端真实 `wsClient.ts` 解码 Python 黄金帧，并校验 WS 鉴权（`4401`）、`Origin`（`4403`）与初始事件序列；
   - **带宽与模式感知 RTT 自动轮询**：`openocd_tcl.py` 新增 `compute_rtt_poll_plan()` 与帧宽估算，区分「RTT 独享」与「SWD Watch 共生」模式并在带宽不足时主动推送 `stream_diag` 预警；

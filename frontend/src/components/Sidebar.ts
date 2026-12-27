@@ -1,6 +1,6 @@
 import {q,input,bind,btn,icon,pluginIcon,esc,toast,tipAttr} from './ModalToast'
 import {state as s,send,on,add,emit} from '../core/store'
-import type {Spec,SymbolNode,Driver,Protocol} from '../core/types'
+import type {Spec,SymbolNode,Driver,Protocol,OwnershipMode} from '../core/types'
 import {builtinRegistry,externalRegistry,externalErrors,openPlugin} from '../core/pluginHost'
 import {AGENT_PLUGIN_PROMPT} from '../core/pluginSdk'
 
@@ -235,6 +235,7 @@ function connection(r:HTMLElement){
    ${field('SWD kHz','speed',4000,undefined,undefined,'','SWD 时钟频率（kHz）。推荐 4000 kHz；线缆较长或干扰大时可降至 1000–2000 kHz。')}
    <button data-id="ocd"></button>
    <h4>SWD 调试器</h4>
+   ${field('会话模式','ownership','auto',['auto','managed','external','stream_only'],{auto:'自动识别',managed:'托管 Managed',external:'外部共存 External',stream_only:'仅数据流 Stream Only'},'','控制调试探针所有权：\n• 自动识别：本软件启动 OpenOCD 时为托管模式，接入外部 OpenOCD 时自动切为外部共存\n• 托管 (Managed)：允许复位、恢复运行与异常自愈\n• 外部共存 (External)：与 CLion / Keil 断点调试共存，严禁自动复位/恢复/改速\n• 仅数据流 (Stream Only)：禁用 SWD 读写与控制，仅接收 RTT / 串口数据流')}
    ${field('驱动','driver','openocd_tcl',['openocd_tcl','openocd_telnet','gdb_rsp','jlink'],undefined,'',DRIVER_TIPS[String(cfg.driver||'openocd_tcl')]||DRIVER_TIPS.openocd_tcl)}
    ${field('主机','host','127.0.0.1',undefined,undefined,'','调试服务主机地址，本地 OpenOCD 通常为 127.0.0.1。')}
    ${field('端口','port',6666,undefined,undefined,'','TCL 默认 6666，Telnet 默认 4444，GDB RSP 默认 3333。')}
@@ -295,6 +296,7 @@ function connection(r:HTMLElement){
    if(!a.name)return
    cfg[a.name]=a.type==='checkbox'?(a.checked?'1':'0'):a.value
    if(a.name==='driver')el('port').value=cfg.port=({openocd_telnet:'4444',gdb_rsp:'3333'} as Record<string,string>)[a.value]||'6666'
+   if(a.name==='ownership')send({cmd:'set_ownership_mode',mode:a.value as OwnershipMode})
    if(a.name==='target'&&!s.rttCb){
     const def=targetRamDefaults(a.value)
     if(def){
@@ -357,13 +359,14 @@ function connection(r:HTMLElement){
     port:num('port',6666),
     device:v('device'),
     speed_khz:num('speed',4000),
+    ownership_mode:(v('ownership')||'auto') as OwnershipMode,
    }),
    resetTgt:()=>send({cmd:'reset_target'}),
    resumeTgt:()=>send({cmd:'resume_target'}),
    reconnect:()=>send({
     cmd:'reconnect_all',
     ocd:{interface:v('iface'),target:v('target'),speed_khz:num('speed',4000)},
-    conn:{driver:v('driver') as Driver,host:v('host'),port:num('port',6666),device:v('device'),speed_khz:num('speed',4000)},
+    conn:{driver:v('driver') as Driver,host:v('host'),port:num('port',6666),device:v('device'),speed_khz:num('speed',4000),ownership_mode:(v('ownership')||'auto') as OwnershipMode},
     was_sampling:s.sampling,
    }),
    scanRtt:()=>send({
@@ -420,9 +423,10 @@ function connection(r:HTMLElement){
   sb.dataset.tip=s.serial?`当前已连接串口 ${s.serial}，波特率 ${s.serialBaud}。\n点击断开串口。`:'使用上方配置的串口与波特率建立独立通信连接。'
   const rstBtn=q<HTMLButtonElement>('[data-id=resetTgt]',r)
   const resBtn=q<HTMLButtonElement>('[data-id=resumeTgt]',r)
-  rstBtn.disabled=!s.driver
-  resBtn.disabled=!s.driver
-  resBtn.classList.toggle('amber',!!s.driver&&s.targetState==='halted')
+  const ctrlBlocked=!s.driver||s.ownershipMode==='external'||s.ownershipMode==='stream_only'
+  rstBtn.disabled=ctrlBlocked
+  resBtn.disabled=ctrlBlocked
+  resBtn.classList.toggle('amber',!ctrlBlocked&&s.targetState==='halted')
   const badge=r.querySelector<HTMLElement>('#comBadge')
   if(badge){
    badge.hidden=!s.serial
