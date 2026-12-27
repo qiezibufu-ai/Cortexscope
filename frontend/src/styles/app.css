@@ -562,6 +562,65 @@ aside label input:not([type=checkbox]), aside select { width: 186px; color: var(
 }
 .conn-hint-pill svg { flex: none; }
 .conn-card label input:not([type=checkbox]), .conn-card select { width: 168px; color: var(--jb-text); }
+.combo-wrap { position: relative; display: inline-flex; align-items: center; width: 168px; flex: none; }
+.combo-wrap input { width: 100% !important; padding-right: 26px; }
+.combo-wrap input[type=number]::-webkit-inner-spin-button,
+.combo-wrap input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.combo-btn {
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  bottom: 2px;
+  width: 22px;
+  height: auto !important;
+  padding: 0;
+  margin: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  color: var(--jb-text-muted);
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.combo-btn svg { transition: transform .14s ease; }
+.combo-btn:hover, .combo-wrap.open .combo-btn { color: var(--jb-text); background: var(--jb-bg-hover) !important; }
+.combo-wrap.open .combo-btn svg { transform: rotate(180deg); }
+.combo-menu {
+  position: fixed;
+  z-index: 99998;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-radius: 6px;
+  background: var(--jb-glass);
+  border: 1px solid var(--jb-border-strong);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 30px var(--jb-shadow);
+}
+.combo-item {
+  width: 100%;
+  height: 26px;
+  flex: none;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--jb-text);
+  font: 12px var(--jb-mono);
+  text-align: left;
+  cursor: pointer;
+}
+.combo-item:hover, .combo-item.kbd-focus { background: var(--jb-bg-hover); }
+.combo-item.active { background: var(--jb-selection); color: var(--jb-blue-soft); font-weight: 600; }
+.combo-check { display: inline-flex; color: var(--jb-blue-soft); }
 .conn-action {
   width: 100%;
   margin: 6px 0 4px;
@@ -1901,7 +1960,7 @@ header [data-id=recBtn].rec-active {
 }
 
 @media (max-width: 1100px) {
-  .conn-card label input:not([type=checkbox]), .conn-card select { width: 130px; }
+  .conn-card label input:not([type=checkbox]), .conn-card select, .combo-wrap { width: 130px; }
 }
 
 @media (max-width: 900px) {

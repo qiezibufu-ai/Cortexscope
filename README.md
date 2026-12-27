@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.3.7
+# CortexScope Studio v3.3.8
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.3.7-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.3.7-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.3.7_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.3.7-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.3.8-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.3.8-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.3.8_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.3.8-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.3.7_amd64.deb
+  sudo dpkg -i cortexscope_3.3.8_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.3.7-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.3.8-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -91,6 +91,8 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.3.8 更新（自研 JetBrains 风格 ComboBox 彻底替代 Chromium 原生 `<datalist>`）**：
+  - **彻底根除原生 `<datalist>` 两大缺陷 (`Sidebar.ts` / `app.css`)**：移除全部 `<datalist>`，为 `J-Link 设备`、`SWD kHz`（J-Link / OpenOCD）与 `波特率` 实现自研可编辑 ComboBox（`combo-wrap` + 毛玻璃悬浮 `.combo-menu`）；点击下拉箭头始终展示**全部预设**（不再只剩当前值 1 项），严格与输入框等宽对齐，靠近窗口底部自动向上翻转，支持键盘上下选择/回车/ESC 与输入实时筛选，完美适配 Dark / Light / Darcula / Nord 四套主题。
 - **v3.3.7 更新（FOC Vector 真实采样平滑播放头、可控渐变拖影与跨源 `θe` 误绑修复）**：
   - **零伪造平滑播放头 (`focVector.ts` / `pluginHost.ts`)**：`FOC Vector` 接入显示器原生刷新率连续渲染并新增 **`平滑 / 直通`** 开关；`平滑` 模式绝不伪造/插值中间值，仅增加约 1 个传输周期（~15–25 ms）缓冲并按时间轴顺序播放真实采样点，`直通` 模式为 0 ms 零附加延迟；
   - **时间窗方向性彗尾拖影**：新增 **`10ms / 15ms / 25ms / 50ms`** 下拉选择（默认 `15ms`，保留若隐若现的旋转方向渐变），高/低采样率下均呈现一致比例且自动降采样至 ≤240 顶点；

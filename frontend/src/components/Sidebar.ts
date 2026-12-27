@@ -19,6 +19,16 @@ const PROTO_TIPS:Record<string,string>={
 }
 const RTT_POLL_TIP='RTT 轮询间隔（ms）\n• 填 0 时自动适配探针带宽：\n  - CMSIS-DAP HID：25–50 ms\n  - Full-Speed DAPv2 / ST-Link：20–30 ms\n  - High-Speed 探针：2 ms\n• 间隔过小会占用 SWD 带宽，导致变量监视采样率下降'
 
+const SWD_SPEED_PRESETS=['1000','2000','4000','6000','8000','12000','15000','20000']
+const JLINK_DEVICE_PRESETS=['STM32F103C8','STM32F407VG','STM32F411CE','STM32G431CB','STM32G474RE','STM32H743VI','GD32F303CC','AT32F435CG','NRF52840_XXAA','RP2040_M0_0']
+const BAUD_PRESETS=['9600','115200','230400','460800','921600','1000000','1500000','2000000','3000000','4000000','4500000','6000000']
+const COMBO_PRESETS:Record<string,string[]>={
+ device:JLINK_DEVICE_PRESETS,
+ jlinkSpeed:SWD_SPEED_PRESETS,
+ speed:SWD_SPEED_PRESETS,
+ baud:BAUD_PRESETS,
+}
+
 interface Branch{text:string;children?:Branch[];spec?:Spec;hint?:string;inferred?:boolean}
 function symbol(c:SymbolNode):Branch{
  return {
@@ -40,7 +50,7 @@ function symbol(c:SymbolNode):Branch{
 }
 function tree(r:HTMLElement,svd:boolean){
  const id=svd?'svd':'elf'
- r.innerHTML=`${svd?`<div class="row"><select class="svd-quick"${tipAttr('从本机已发现的 CMSIS-SVD 文件中快速选择并解析外设寄存器。')}><option value="">选择本机 CMSIS-SVD 文件...</option></select></div>`:''}<div class="row"><input class="path" placeholder="${id.toUpperCase()} 本机路径" list="list-${id}">${btn('browse','FolderOpen','浏览')}<button data-id="parse" class="primary">解析</button></div><datalist id="list-${id}"></datalist><div class="row search">${icon('Search')}<input type="search" placeholder="搜索${svd?'外设、寄存器、位域':'符号、成员、数组'}"></div><div class="tree"></div>`
+ r.innerHTML=`${svd?`<div class="row"><select class="svd-quick"${tipAttr('从本机已发现的 CMSIS-SVD 文件中快速选择并解析外设寄存器。')}><option value="">选择本机 CMSIS-SVD 文件...</option></select></div>`:''}<div class="row"><input class="path" placeholder="${id.toUpperCase()} 本机路径">${btn('browse','FolderOpen','浏览')}<button data-id="parse" class="primary">解析</button></div><div class="row search">${icon('Search')}<input type="search" placeholder="搜索${svd?'外设、寄存器、位域':'符号、成员、数组'}"></div><div class="tree"></div>`
  const path=input('.path',r),search=input('[type=search]',r),view=q('.tree',r),expanded=new Set<Branch>()
  let roots:Branch[]=[]
  if(svd){
@@ -48,7 +58,6 @@ function tree(r:HTMLElement,svd:boolean){
   quick.onchange=()=>{if(quick.value){path.value=quick.value;send({cmd:'parse_svd',path:quick.value})}}
   on('env',()=>{
    const files=s.env!.svd_files
-   q('datalist',r).innerHTML=files.map(f=>`<option value="${esc(f.path)}">${esc(f.name)}</option>`).join('')
    quick.innerHTML='<option value="">选择本机 CMSIS-SVD 文件...</option>'+files.map(f=>`<option value="${esc(f.path)}">${esc(f.name)}</option>`).join('')
    quick.dataset.tip=`本机已自动发现 ${files.length} 个 SVD 文件。\n自动扫描：STM32CubeCLT、Keil ARM Packs、CORTEXSCOPE_SVD_DIR 与 ~/.cortexscope/svd/。`
   })
@@ -154,12 +163,89 @@ function targetRamDefaults(target:string):{start:string;size:string}|null{
 }
 
 function connection(r:HTMLElement){
+ let activeComboMenu:HTMLElement|null=null
+ let activeComboWrap:HTMLElement|null=null
+ let activeComboCleanup:(()=>void)|null=null
+ let comboHighlight=-1
+
+ function closeComboMenu(){
+  if(activeComboWrap){activeComboWrap.classList.remove('open');activeComboWrap=null}
+  if(activeComboMenu){activeComboMenu.remove();activeComboMenu=null}
+  if(activeComboCleanup){activeComboCleanup();activeComboCleanup=null}
+  comboHighlight=-1
+ }
+
+ function updateComboHighlight(items:HTMLButtonElement[]){
+  items.forEach((it,idx)=>it.classList.toggle('kbd-focus',idx===comboHighlight))
+  if(comboHighlight>=0&&items[comboHighlight])items[comboHighlight].scrollIntoView({block:'nearest'})
+ }
+
+ function openComboMenu(wrap:HTMLElement,inp:HTMLInputElement,key:string,filterText:string){
+  closeComboMenu()
+  const presets=COMBO_PRESETS[key]||[]
+  const needle=filterText.trim().toLowerCase()
+  const items=needle?presets.filter(o=>o.toLowerCase().includes(needle)):presets
+  if(!items.length)return
+  const curVal=inp.value.trim()
+  const menu=document.createElement('div')
+  menu.className='combo-menu'
+  menu.setAttribute('role','listbox')
+  menu.innerHTML=items.map(opt=>{
+   const active=opt===curVal
+   return `<button type="button" role="option" aria-selected="${active}" class="combo-item${active?' active':''}" data-val="${esc(opt)}"><span>${esc(opt)}</span><span class="combo-check">${active?icon('Check',12):''}</span></button>`
+  }).join('')
+  document.body.append(menu)
+  const rect=wrap.getBoundingClientRect()
+  const maxH=220
+  const menuH=Math.min(maxH,menu.scrollHeight||items.length*27+8)
+  const flipUp=rect.bottom+menuH+8>window.innerHeight&&rect.top>menuH+8
+  menu.style.left=Math.round(rect.left)+'px'
+  menu.style.width=Math.round(rect.width)+'px'
+  menu.style.top=Math.round(flipUp?Math.max(4,rect.top-menuH-4):rect.bottom+4)+'px'
+  wrap.classList.add('open')
+  const btns=Array.from(menu.querySelectorAll<HTMLButtonElement>('.combo-item'))
+  btns.forEach(b=>{
+   b.onpointerdown=ev=>{
+    ev.preventDefault()
+    ev.stopPropagation()
+    inp.value=b.dataset.val||''
+    inp.dispatchEvent(new Event('input',{bubbles:true}))
+    closeComboMenu()
+    inp.focus()
+   }
+  })
+  const activeIdx=btns.findIndex(b=>b.classList.contains('active'))
+  if(activeIdx>=0){
+   comboHighlight=activeIdx
+   btns[activeIdx].scrollIntoView({block:'nearest'})
+  }
+  const onDocDown=(ev:PointerEvent)=>{
+   const t=ev.target as Node
+   if(menu.contains(t)||wrap.contains(t))return
+   closeComboMenu()
+  }
+  const onClose=()=>closeComboMenu()
+  document.addEventListener('pointerdown',onDocDown,true)
+  window.addEventListener('resize',onClose)
+  r.addEventListener('scroll',onClose)
+  activeComboMenu=menu
+  activeComboWrap=wrap
+  activeComboCleanup=()=>{
+   document.removeEventListener('pointerdown',onDocDown,true)
+   window.removeEventListener('resize',onClose)
+   r.removeEventListener('scroll',onClose)
+  }
+ }
+
  function render(){
+  closeComboMenu()
   const cfg=s.settings
   const field=(label:string,key:string,def:string|number,opts?:string[],optLabels?:Record<string,string>,placeholder='',tip='')=>{
    const value=cfg[key]??def
    return `<label${tipAttr(tip)}>${label}${opts?`<select name="${key}">${opts.map(o=>`<option value="${esc(o)}" ${String(o)===String(value)?'selected':''}>${esc(optLabels?.[o]||o)}</option>`).join('')}</select>`:`<input name="${key}" value="${esc(value)}" ${placeholder?`placeholder="${esc(placeholder)}"`:''} ${typeof def==='number'?'type="number" min="0"':''}>`}</label>`
   }
+  const comboField=(label:string,key:string,def:string|number,attrs='',tip='')=>
+   `<label${tipAttr(tip)}>${label}<span class="combo-wrap" data-combo="${key}"><input name="${key}" autocomplete="off" ${attrs} value="${esc(cfg[key]??def)}"><button type="button" class="combo-btn" tabindex="-1" aria-label="展开预设">${icon('ChevronDown',12)}</button></span></label>`
   const targetList=s.env?.targets||[]
   const targets=s.env?.stm32_targets||[]
   const curTarget=String(cfg.target??'stm32f4x')
@@ -232,18 +318,14 @@ function connection(r:HTMLElement){
    :''
 
   r.innerHTML=`
-   <datalist id="swdSpeedPresets"><option value="1000"><option value="2000"><option value="4000"><option value="6000"><option value="8000"><option value="12000"><option value="15000"><option value="20000"></datalist>
-   <datalist id="jlinkDevices"><option value="STM32F103C8"><option value="STM32F407VG"><option value="STM32F411CE"><option value="STM32G431CB"><option value="STM32G474RE"><option value="STM32H743VI"><option value="GD32F303CC"><option value="AT32F435CG"><option value="NRF52840_XXAA"><option value="RP2040_M0_0"></datalist>
-   <datalist id="baudPresets"><option value="9600"><option value="115200"><option value="230400"><option value="460800"><option value="921600"><option value="1000000"><option value="1500000"><option value="2000000"><option value="3000000"><option value="4000000"><option value="4500000"><option value="6000000"></datalist>
-
    <div class="conn-card">
     <div class="conn-card-head">${icon('Cpu',13)}<h4>SWD 调试器</h4><i></i><span id="dbgBadge" class="conn-pill muted">未连接</span></div>
     ${field('会话模式','ownership','auto',['auto','managed','external','stream_only'],{auto:'自动识别',managed:'托管 Managed',external:'外部共存 External',stream_only:'仅数据流 Stream Only'},'','控制调试探针所有权：\n• 自动识别：本软件启动 OpenOCD 时为托管模式，接入外部 OpenOCD 时自动切为外部共存\n• 托管 (Managed)：允许复位、恢复运行与异常自愈\n• 外部共存 (External)：与 CLion / Keil 断点调试共存，严禁自动复位/恢复/改速\n• 仅数据流 (Stream Only)：禁用 SWD 读写与控制，仅接收 RTT / 串口数据流')}
     ${field('驱动','driver','openocd_tcl',['openocd_tcl','openocd_telnet','gdb_rsp','jlink'],undefined,'',DRIVER_TIPS[String(cfg.driver||'openocd_tcl')]||DRIVER_TIPS.openocd_tcl)}
     ${field('主机','host','127.0.0.1',undefined,undefined,'','调试服务主机地址，本地 OpenOCD 通常为 127.0.0.1。')}
     ${field('端口','port',6666,undefined,undefined,'','TCL 默认 6666，Telnet 默认 4444，GDB RSP 默认 3333。')}
-    <label${tipAttr('SEGGER J-Link DLL 模式使用的目标器件型号，支持下拉预设或手动输入。')}>J-Link 设备<input name="device" list="jlinkDevices" value="${esc(cfg.device??'STM32F407VG')}"></label>
-    <label${tipAttr('J-Link SWD 时钟频率（kHz）。\n• J-Link V9 最高实测 12000 kHz（可稳跑 20 kHz FOC RTT）\n• J-Link V11+/PRO 可选 15000–20000+ kHz')}>SWD kHz<input name="jlinkSpeed" type="number" min="100" list="swdSpeedPresets" value="${esc(cfg.jlinkSpeed??12000)}"></label>
+    ${comboField('J-Link 设备','device','STM32F407VG','','SEGGER J-Link DLL 模式使用的目标器件型号，支持下拉预设或手动输入。')}
+    ${comboField('SWD kHz','jlinkSpeed',12000,'type="number" min="100"','J-Link SWD 时钟频率（kHz）。\n• J-Link V9 最高实测 12000 kHz（可稳跑 20 kHz FOC RTT）\n• J-Link V11+/PRO 可选 15000–20000+ kHz')}
     <div id="jlinkDirectHint" class="conn-hint-pill" hidden>${icon('Zap',12)}<span>原生 DLL 直连 · 无需启动 OpenOCD</span></div>
     <button data-id="debug" class="conn-action"></button>
     <div class="dbg-recovery-row">
@@ -258,7 +340,7 @@ function connection(r:HTMLElement){
     <div class="conn-card-body">
      ${field('接口','iface','cmsis-dap',['cmsis-dap','stlink','jlink'],undefined,'','选择调试探针类型：DAPLink / CMSIS-DAP、ST-Link 或 J-Link。')}
      <label${tipAttr('选择 OpenOCD 目标配置文件。\n支持 STM32、GD32、AT32、APM32/MM32、RP2040/2350、nRF、NXP、SAM、TI、Infineon 等 Cortex-M 芯片。\n可将自定义 .cfg 放入 ~/.cortexscope/targets/ 后刷新环境。')}>目标${buildTargetSelect()}</label>
-     <label${tipAttr('OpenOCD SWD 时钟频率（kHz）。推荐 4000 kHz；线缆较长或干扰大时可降至 1000–2000 kHz。')}>SWD kHz<input name="speed" type="number" min="100" list="swdSpeedPresets" value="${esc(cfg.speed??4000)}"></label>
+     ${comboField('SWD kHz','speed',4000,'type="number" min="100"','OpenOCD SWD 时钟频率（kHz）。推荐 4000 kHz；线缆较长或干扰大时可降至 1000–2000 kHz。')}
      <button data-id="ocd" class="conn-action"></button>
     </div>
    </details>
@@ -294,7 +376,7 @@ function connection(r:HTMLElement){
    <div class="conn-card">
     <div class="conn-card-head"${tipAttr('独立串口通信模块，可与 OpenOCD / RTT 同时运行且互不打断。\n支持原始文本/HEX 透传与 FireWater / JustFloat 等波形协议解帧。')}>${icon('Cable',13)}<h4>串口 COM</h4>${comBadge}<i></i>${btn('refreshCom','RefreshCw','','','','重新扫描系统可用串口设备')}</div>
     ${field('串口','com',ports[0]||'',ports.length?ports:undefined,portLabels,'无可用串口','选择目标 USB-CDC 或 USB-TTL 串口设备。')}
-    <label${tipAttr('串口通信波特率，支持下拉预设或手动输入任意高速波特率（如 921600 / 2000000 / 4500000）。')}>波特率<input name="baud" type="number" min="300" list="baudPresets" value="${esc(cfg.baud??115200)}"></label>
+    ${comboField('波特率','baud',115200,'type="number" min="300"','串口通信波特率，支持下拉预设或手动输入任意高速波特率（如 921600 / 2000000 / 4500000）。')}
     ${field('协议','comProto','raw_text',['raw_text','firewater','justfloat','cortex_seq','custom_bin'],undefined,'',PROTO_TIPS[String(cfg.comProto||'raw_text')]||PROTO_TIPS.raw_text)}
     ${field('固定 Fs Hz','comFs',0,undefined,undefined,'','仅在波形协议下生效：填 0 使用主机接收时钟，填写固定采样率可锁定 FFT 频轴。')}
     ${field('子通道名','comLabels','',undefined,undefined,'留空自动识别 COM1..N','仅在波形协议下生效：留空自动识别并生成 COM1..N。')}
@@ -341,8 +423,10 @@ function connection(r:HTMLElement){
     tcpPort:rs!=='jlink_rtt_native',
     conPort:rs!=='jlink_rtt_native',
     tcp:rs!=='jlink_rtt_native',
-   }))
-    el(key).parentElement!.hidden=!show
+   })) {
+    const lbl=el(key).closest('label')
+    if(lbl)lbl.hidden=!show
+   }
    const jh=r.querySelector<HTMLElement>('#jlinkDirectHint')
    if(jh)jh.hidden=!isJLink
    const rh=r.querySelector<HTMLElement>('#rttScanHint')
@@ -380,6 +464,51 @@ function connection(r:HTMLElement){
    }
    visibility()
   }
+  r.querySelectorAll<HTMLElement>('.combo-wrap').forEach(wrap=>{
+   const key=wrap.dataset.combo||''
+   const inp=q<HTMLInputElement>('input',wrap)
+   const toggle=q<HTMLButtonElement>('.combo-btn',wrap)
+   toggle.onclick=ev=>{
+    ev.preventDefault()
+    ev.stopPropagation()
+    if(activeComboWrap===wrap){closeComboMenu();return}
+    openComboMenu(wrap,inp,key,'')
+    inp.focus()
+   }
+   inp.addEventListener('input',ev=>{
+    if(ev.isTrusted&&document.activeElement===inp){
+     openComboMenu(wrap,inp,key,inp.value)
+    }
+   })
+   inp.addEventListener('keydown',ev=>{
+    if(ev.key==='ArrowDown'){
+     ev.preventDefault()
+     if(activeComboWrap!==wrap){openComboMenu(wrap,inp,key,'');return}
+     const items=Array.from(activeComboMenu?.querySelectorAll<HTMLButtonElement>('.combo-item')||[])
+     if(!items.length)return
+     comboHighlight=(comboHighlight+1)%items.length
+     updateComboHighlight(items)
+    }else if(ev.key==='ArrowUp'&&activeComboWrap===wrap){
+     ev.preventDefault()
+     const items=Array.from(activeComboMenu?.querySelectorAll<HTMLButtonElement>('.combo-item')||[])
+     if(!items.length)return
+     comboHighlight=comboHighlight<=0?items.length-1:comboHighlight-1
+     updateComboHighlight(items)
+    }else if(ev.key==='Enter'&&activeComboWrap===wrap&&comboHighlight>=0){
+     const items=Array.from(activeComboMenu?.querySelectorAll<HTMLButtonElement>('.combo-item')||[])
+     const chosen=items[comboHighlight]
+     if(chosen){
+      ev.preventDefault()
+      inp.value=chosen.dataset.val||''
+      inp.dispatchEvent(new Event('input',{bubbles:true}))
+      closeComboMenu()
+     }
+    }else if(ev.key==='Escape'&&activeComboWrap===wrap){
+     ev.preventDefault()
+     closeComboMenu()
+    }
+   })
+  })
   const num=(key:string,fallback=0)=>{
    const i=el(key)
    if(!i.value)return fallback
