@@ -582,6 +582,70 @@ class TestDrivers(unittest.TestCase):
         o2 = ts2.stamp([[2.0]] * 100, [0] * 100, now_t=1.001)
         self.assertLess(o2[-1][0] - o1[-1][0], 0.05)
 
+    def test_chunk_timestamper_rtt_burst_wobble_suppressed(self):
+        fs_true = 5000.44
+        ts = _ChunkTimestamper(0.0, 0.0)
+        burst = [(51, 0.016), (51, 0.007), (35, 0.007), (24, 0.005), (20, 0.004), (16, 0.0032), (13, 0.0026), (11, 0.0022)]
+        scale = (221.0 / fs_true) / sum(b[1] for b in burst)
+
+        pts = []
+        t_wall = 1.0
+        idx = 0
+        while t_wall < 13.0:
+            for cnt, dt_w in burst:
+                t_wall += dt_w * scale
+                frs = [[3.0 * math.sin(2.0 * math.pi * 50.0 * (idx + i) / fs_true)] for i in range(cnt)]
+                idx += cnt
+                pts.extend(ts.stamp(frs, [0] * cnt, now_t=t_wall))
+
+        # Skip initial 2 s warmup
+        steady = pts[10000:]
+        for i in range(1, len(steady)):
+            self.assertGreater(steady[i][0], steady[i - 1][0])
+
+        zcs = []
+        for i in range(1, len(steady)):
+            v0, v1 = steady[i - 1][1][0], steady[i][1][0]
+            if v0 <= 0.0 < v1:
+                frac = -v0 / (v1 - v0)
+                zcs.append(steady[i - 1][0] + frac * (steady[i][0] - steady[i - 1][0]))
+
+        span2_ms = [(zcs[i] - zcs[i - 2]) * 1000.0 for i in range(2, len(zcs))]
+        self.assertGreater(len(span2_ms), 200)
+        self.assertLess(max(span2_ms) - min(span2_ms), 0.25)
+
+    def test_chunk_timestamper_fixed_fs_backlog_and_crystal_trim(self):
+        fs_true = 5000.44
+        ts_rtt = _ChunkTimestamper(5000.0, 0.0)
+        ts_ser = _ChunkTimestamper(0.0, 0.0)
+
+        # Simulate +40 ms startup RTT backlog (4 x 51 frames arriving within 3 ms)
+        r_pts = []
+        for k in range(4):
+            r_pts.extend(ts_rtt.stamp([[0.0]] * 51, [0] * 51, now_t=10.0 + k * 0.001))
+        s_pts = ts_ser.stamp([[0.0]] * 3, [0] * 3, now_t=10.003)
+
+        burst = [(51, 0.016), (51, 0.007), (35, 0.007), (24, 0.005), (20, 0.004), (16, 0.0032), (13, 0.0026), (11, 0.0022)]
+        scale = (221.0 / fs_true) / sum(b[1] for b in burst)
+
+        t_w = 10.003
+        while t_w < 40.003:
+            for cnt, dt_w in burst:
+                t_w += dt_w * scale
+                r_pts.extend(ts_rtt.stamp([[0.0]] * cnt, [0] * cnt, now_t=t_w))
+
+        t_ws = 10.003
+        while t_ws < t_w:
+            t_ws += 3.0 / fs_true
+            s_pts.extend(ts_ser.stamp([[0.0]] * 3, [0] * 3, now_t=t_ws))
+
+        for i in range(1, len(r_pts)):
+            self.assertGreater(r_pts[i][0], r_pts[i - 1][0])
+        for i in range(1, len(s_pts)):
+            self.assertGreater(s_pts[i][0], s_pts[i - 1][0])
+
+        self.assertLess(abs(r_pts[-1][0] - s_pts[-1][0]), 0.010)
+
 
 if __name__ == "__main__":
     unittest.main()

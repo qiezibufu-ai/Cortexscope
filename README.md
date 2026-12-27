@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.3.3
+# CortexScope Studio v3.3.4
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.3.3-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.3.3-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.3.3_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.3.3-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.3.4-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.3.4-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.3.4_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.3.4-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.3.3_amd64.deb
+  sudo dpkg -i cortexscope_3.3.4_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.3.3-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.3.4-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -91,6 +91,11 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.3.4 更新（RTT 晶振锁相环、固定 Fs 启动积压抑制、独占轮询修复与高速串口预设）**：
+  - **双窗口低通阻尼晶振 DPLL (`_ChunkTimestamper`)**：自动时钟模式（`Fs=0`）升级为 3.0 s 稳态测频 + 0.35 s 变速快捕 + `±0.15%` 稳态微调限幅（低通 `τ=0.6 s`），消除 OpenOCD RTT `15–45 ms` 突发引起的 2.59 ms 手风琴晃动；
+  - **固定 `Fs > 0` 启动积压回收与晶振微调**：在启动前 3 s 自动柔和回收片上 RTT/FIFO 预积压的 30–40 ms 偏移，并对晶振频差做 `±0.15%` 微调以紧贴主机时钟，避免与串口叠加时超前甩出视窗截断闪烁或相位持续漂移；
+  - **修复 RTT 独占轮询退化 Bug (`compute_rtt_poll_plan`)**：SWD 监视暂停时，即使填写 `固定 Fs > 0` 也按独占基准（`5 ms / 15 ms`）封顶，不再退化回 `30 ms / 50 ms`；
+  - **补齐高速串口波特率预设**：侧边栏下拉列表新增 `1500000 / 3000000 / 4000000 / 4500000 / 6000000` 常用高速档位。
 - **v3.3.3 更新（Live Tuner 类型感知范围/步进与 Toast 去重）**：
   - **Live Tuner 类型感知 (`frontend/src/core/tunerRange.ts`)**：自动识别 `uint8/16/32/64`、`int8/16/32/64`、`bool`、位域及 `float/double` 类型与合法边界，整数变量默认 `step=1` 并自动修正历史保存的浮点配置（如 `0,100,0.1`）；变量标题旁新增紧凑类型徽章与范围悬停提示；写入异常改为弹窗提示而非泄漏至全局错误处理器；
   - **弹窗去重与防刷屏 (`ModalToast.ts`)**：相同提示合并计数（`×N`）并重置计时，最多同时保留 5 条；`store.ts` 排队写入异常去掉重复 `"Error: "` 前缀。

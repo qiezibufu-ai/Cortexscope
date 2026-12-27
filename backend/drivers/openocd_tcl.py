@@ -61,19 +61,22 @@ def compute_rtt_poll_plan(
     if probe_ms >= 1.2:
         # CMSIS-DAP v1 HID probes (~2ms/read)
         base_ms = min(50, max(25, buf // 45))
+        excl_base_ms = min(base_ms, 15)
     elif probe_ms >= 0.25:
         # USB Full-Speed Bulk probes (WCH DAP v2, ST-Link V2: ~0.5-1.0ms/read)
         base_ms = min(30, max(20, buf // 80))
+        excl_base_ms = min(base_ms, 5)
     else:
         # USB High-Speed probes (J-Link / DAP-Link-HS: <0.25ms/read)
         base_ms = 2
+        excl_base_ms = 2
 
     if target_fs_hz > 0 and frame_bytes > 0:
         bytes_per_sec = float(target_fs_hz) * int(frame_bytes)
         fill_ms = (max(64, buf) / bytes_per_sec) * 1000.0
         safe_poll_ms = max(1, int(math.floor(fill_ms * 0.4)))
         if not watch_active:
-            chosen_ms = max(1, min(base_ms, safe_poll_ms))
+            chosen_ms = max(1, min(excl_base_ms, safe_poll_ms))
             warn: Optional[str] = None
             if probe_ms > 0 and fill_ms < probe_ms * 2.5:
                 warn = (
@@ -96,11 +99,7 @@ def compute_rtt_poll_plan(
         return chosen_ms, warn
 
     if not watch_active:
-        if probe_ms >= 1.2:
-            return min(base_ms, 15), None
-        if probe_ms >= 0.25:
-            return min(base_ms, 5), None
-        return 2, None
+        return excl_base_ms, None
     return base_ms, None
 
 

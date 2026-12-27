@@ -385,21 +385,23 @@ class FrameStreamDecoder:
 
 class _ChunkTimestamper:
     """Assigns strictly monotonic timestamps:
-    - Fixed Fs mode: exact `idx / Fs` (honoring sequence gaps).
-    - Auto clock mode: sliding-window rate estimator + gentle PLL phase lock
-      so ring-buffer wrap splits or USB polling jitter never squash/stretch waves."""
+    - Fixed Fs mode: `1 / Fs` step with gentle startup-backlog pull-back and
+      +/-0.15% crystal-ppm trim so fixed-Fs streams stay locked to wall time.
+    - Auto clock mode: dual-window (3.0 s steady / 0.35 s step-detect) rate
+      estimator + low-pass damped DPLL so OpenOCD RTT bursts never wobble."""
 
     def __init__(self, sample_rate_hz: float, t0: float):
         self.sample_rate_hz = float(sample_rate_hz) if sample_rate_hz and sample_rate_hz > 0 else 0.0
         self.t0 = t0
         self._initialized = False
-        self._start_t = 0.0
-        self._sample_idx = 0
+        self._fixed_init_t = 0.0
         self._cursor_t = 0.0
         self._last_recv_t = 0.0
         self._est_dt = 0.0
         self._last_step = 0.0
+        self._err_lpf = 0.0
         self._hist: Deque[Tuple[float, int]] = deque()
+        self._short_hist: Deque[Tuple[float, int]] = deque()
         self._hist_frames = 0
 
     def stamp(
@@ -413,71 +415,120 @@ class _ChunkTimestamper:
         if now_t is None:
             now_t = max(0.0, time.perf_counter() - self.t0)
         n = len(frames)
+        has_gaps = any(gaps)
+        total_slots = n + sum(g for g in gaps if g > 0) if has_gaps else n
 
         if self.sample_rate_hz > 0.0:
+            inv_fs = 1.0 / self.sample_rate_hz
             if not self._initialized:
                 self._initialized = True
-                self._start_t = max(0.0, now_t - n / self.sample_rate_hz)
-            inv_fs = 1.0 / self.sample_rate_hz
-            start_t = self._start_t
-            base_idx = self._sample_idx
-            if not any(gaps):
-                self._sample_idx = base_idx + n
-                return [(start_t + (base_idx + i) * inv_fs, frames[i]) for i in range(n)]
-            out: List[Tuple[float, List[float]]] = []
-            idx = base_idx
-            for vals, gap in zip(frames, gaps):
-                if gap > 0:
-                    idx += gap
-                out.append((start_t + idx * inv_fs, vals))
-                idx += 1
-            self._sample_idx = idx
-            return out
+                self._fixed_init_t = now_t
+                self._cursor_t = max(0.0, now_t - total_slots * inv_fs)
+                self._last_recv_t = now_t
+                self._err_lpf = 0.0
+                step = inv_fs
+            else:
+                chunk_elapsed = now_t - self._last_recv_t
+                if chunk_elapsed > 0.45:
+                    self._cursor_t = max(self._cursor_t, now_t - total_slots * inv_fs)
+                    self._err_lpf = 0.0
+                    step = inv_fs
+                else:
+                    err = now_t - (self._cursor_t + total_slots * inv_fs)
+                    ce = max(0.001, min(0.2, chunk_elapsed))
+                    alpha = min(0.25, ce / (0.5 + ce))
+                    self._err_lpf = (1.0 - alpha) * self._err_lpf + alpha * err
+                    if err > 0.25:
+                        self._cursor_t = max(self._cursor_t, now_t - total_slots * inv_fs)
+                        self._err_lpf = 0.0
+                        step = inv_fs
+                    elif (now_t - self._fixed_init_t) <= 3.0 and self._err_lpf < -0.012:
+                        adj = max(-0.025 * inv_fs, self._err_lpf * 0.04 / max(total_slots, 1))
+                        step = inv_fs + adj
+                    else:
+                        adj = max(-0.0015 * inv_fs, min(0.0015 * inv_fs, self._err_lpf * 0.015 / max(total_slots, 1)))
+                        step = inv_fs + adj
 
-        total_slots = n + sum(g for g in gaps if g > 0)
-        if not self._initialized:
-            self._initialized = True
-            step = max(1e-5, min(0.01, 0.01 / max(total_slots, 1)))
-            start_t = max(0.0, now_t - total_slots * step)
-            out = []
-            cursor = start_t
+            cursor = self._cursor_t
+            self._last_recv_t = now_t
+            if not has_gaps:
+                self._cursor_t = cursor + n * step
+                return [(cursor + (i + 1) * step, frames[i]) for i in range(n)]
+            out: List[Tuple[float, List[float]]] = []
             for vals, gap in zip(frames, gaps):
                 if gap > 0:
                     cursor += gap * step
                 cursor += step
                 out.append((cursor, vals))
             self._cursor_t = cursor
+            return out
+
+        if not self._initialized:
+            self._initialized = True
+            step = max(1e-5, min(0.01, 0.01 / max(total_slots, 1)))
+            start_t = max(0.0, now_t - total_slots * step)
+            cursor = start_t
+            if not has_gaps:
+                self._cursor_t = cursor + n * step
+                out = [(cursor + (i + 1) * step, frames[i]) for i in range(n)]
+            else:
+                out = []
+                for vals, gap in zip(frames, gaps):
+                    if gap > 0:
+                        cursor += gap * step
+                    cursor += step
+                    out.append((cursor, vals))
+                self._cursor_t = cursor
             self._last_step = step
             self._last_recv_t = now_t
+            self._err_lpf = 0.0
             self._hist.append((now_t, total_slots))
+            self._short_hist.append((now_t, total_slots))
             self._hist_frames = total_slots
             return out
 
         if (now_t - self._last_recv_t) > 0.45:
-            # Stream paused and resumed: reset window and jump cursor forward cleanly
+            # Stream paused and resumed: reset windows and jump cursor forward cleanly
             fallback_dt = self._est_dt if self._est_dt > 0.0 else (self._last_step or 0.001)
             self._hist.clear()
-            self._hist_frames = 0
+            self._short_hist.clear()
+            self._hist_frames = total_slots
+            self._err_lpf = 0.0
             self._cursor_t = max(self._cursor_t, now_t - total_slots * fallback_dt)
             self._hist.append((now_t, total_slots))
-            self._hist_frames = total_slots
+            self._short_hist.append((now_t, total_slots))
             step = fallback_dt
         else:
             self._hist_frames += total_slots
             self._hist.append((now_t, self._hist_frames))
-            while len(self._hist) > 2 and (now_t - self._hist[0][0]) > 0.8:
+            self._short_hist.append((now_t, self._hist_frames))
+            while len(self._hist) > 2 and (now_t - self._hist[0][0]) > 3.0:
                 self._hist.popleft()
+            while len(self._short_hist) > 2 and (now_t - self._short_hist[0][0]) > 0.35:
+                self._short_hist.popleft()
 
-            win_dt = now_t - self._hist[0][0]
-            win_slots = self._hist_frames - self._hist[0][1]
-            if win_dt >= 0.04 and win_slots > 0:
-                measured_dt = max(1e-6, min(1.0, win_dt / win_slots))
-                if self._est_dt <= 0.0:
-                    self._est_dt = measured_dt
-                elif abs(measured_dt - self._est_dt) / self._est_dt > 0.25:
-                    self._est_dt = 0.5 * self._est_dt + 0.5 * measured_dt
-                else:
-                    self._est_dt = 0.85 * self._est_dt + 0.15 * measured_dt
+            s_dt = now_t - self._short_hist[0][0]
+            s_slots = self._hist_frames - self._short_hist[0][1]
+            step_jumped = False
+            if s_dt >= 0.15 and s_slots > 0 and self._est_dt > 0.0:
+                short_meas = max(1e-6, min(1.0, s_dt / s_slots))
+                if abs(short_meas - self._est_dt) / self._est_dt > 0.18:
+                    self._est_dt = 0.5 * self._est_dt + 0.5 * short_meas
+                    self._hist = deque(self._short_hist)
+                    self._err_lpf = 0.0
+                    step_jumped = True
+
+            if not step_jumped:
+                win_dt = now_t - self._hist[0][0]
+                win_slots = self._hist_frames - self._hist[0][1]
+                if win_dt >= 0.04 and win_slots > 0:
+                    measured_dt = max(1e-6, min(1.0, win_dt / win_slots))
+                    if self._est_dt <= 0.0:
+                        self._est_dt = measured_dt
+                    elif win_dt < 0.6:
+                        self._est_dt = 0.85 * self._est_dt + 0.15 * measured_dt
+                    else:
+                        self._est_dt = 0.96 * self._est_dt + 0.04 * measured_dt
 
             if self._est_dt > 0.0:
                 dt = self._est_dt
@@ -487,20 +538,28 @@ class _ChunkTimestamper:
                 dt = max(1e-6, span_est / max(total_slots, 1))
 
             err = now_t - (self._cursor_t + total_slots * dt)
+            ce = max(0.001, min(0.2, now_t - self._last_recv_t))
+            alpha = min(0.25, ce / (0.6 + ce))
+            self._err_lpf = (1.0 - alpha) * self._err_lpf + alpha * err
+
             if err > 0.25:
                 self._cursor_t = max(self._cursor_t, now_t - total_slots * dt)
+                self._err_lpf = 0.0
                 step = dt
             elif err < -0.25:
                 step = dt * 0.85
+            elif abs(self._err_lpf) > 0.08:
+                adj = max(-0.025 * dt, min(0.025 * dt, self._err_lpf * 0.05 / max(total_slots, 1)))
+                step = dt + adj
             else:
-                adj = max(-0.03 * dt, min(0.03 * dt, err * 0.08 / max(total_slots, 1)))
+                adj = max(-0.0015 * dt, min(0.0015 * dt, self._err_lpf * 0.015 / max(total_slots, 1)))
                 step = dt + adj
 
         cursor = self._cursor_t
-        if not any(gaps):
+        self._last_step = step
+        self._last_recv_t = now_t
+        if not has_gaps:
             self._cursor_t = cursor + n * step
-            self._last_step = step
-            self._last_recv_t = now_t
             return [(cursor + (i + 1) * step, frames[i]) for i in range(n)]
         out = []
         for vals, gap in zip(frames, gaps):
@@ -509,8 +568,6 @@ class _ChunkTimestamper:
             cursor += step
             out.append((cursor, vals))
         self._cursor_t = cursor
-        self._last_step = step
-        self._last_recv_t = now_t
         return out
 
 

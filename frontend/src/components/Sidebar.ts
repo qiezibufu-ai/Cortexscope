@@ -273,8 +273,8 @@ function connection(r:HTMLElement){
    <button data-id="stream"></button>
    <h4${tipAttr('独立串口通信模块，可与 OpenOCD / RTT 同时运行且互不打断。\n支持原始文本/HEX 透传与 FireWater / JustFloat 等波形协议解帧。')}>串口 ${comBadge}${btn('refreshCom','RefreshCw','','','','重新扫描系统可用串口设备')}</h4>
    ${field('串口','com',ports[0]||'',ports.length?ports:undefined,portLabels,'无可用串口','选择目标 USB-CDC 或 USB-TTL 串口设备。')}
-   <label${tipAttr('串口通信波特率，支持下拉预设或手动输入任意高速波特率（如 921600 / 2000000）。')}>波特率<input name="baud" type="number" min="300" list="baudPresets" value="${esc(cfg.baud??115200)}"></label>
-   <datalist id="baudPresets"><option value="9600"><option value="115200"><option value="230400"><option value="460800"><option value="921600"><option value="1000000"><option value="2000000"></datalist>
+   <label${tipAttr('串口通信波特率，支持下拉预设或手动输入任意高速波特率（如 921600 / 2000000 / 4500000）。')}>波特率<input name="baud" type="number" min="300" list="baudPresets" value="${esc(cfg.baud??115200)}"></label>
+   <datalist id="baudPresets"><option value="9600"><option value="115200"><option value="230400"><option value="460800"><option value="921600"><option value="1000000"><option value="1500000"><option value="2000000"><option value="3000000"><option value="4000000"><option value="4500000"><option value="6000000"></datalist>
    ${field('协议','comProto','raw_text',['raw_text','firewater','justfloat','cortex_seq','custom_bin'],undefined,'',PROTO_TIPS[String(cfg.comProto||'raw_text')]||PROTO_TIPS.raw_text)}
    ${field('固定 Fs Hz','comFs',0,undefined,undefined,'','仅在波形协议下生效：填 0 使用主机接收时钟，填写固定采样率可锁定 FFT 频轴。')}
    ${field('子通道名','comLabels','',undefined,undefined,'留空自动识别 COM1..N','仅在波形协议下生效：留空自动识别并生成 COM1..N。')}

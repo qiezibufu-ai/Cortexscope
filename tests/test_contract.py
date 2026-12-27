@@ -305,6 +305,16 @@ class Phase0RegressionTests(unittest.TestCase):
         self.assertEqual(poll_ok, 30)
         self.assertIsNone(warn_ok)
 
+        # Exclusive mode with Fixed Fs must still cap at RTT-exclusive base (never degrade to 30/50 ms)
+        self.assertEqual(
+            compute_rtt_poll_plan(0.6, 4096, target_fs_hz=2000, frame_bytes=20, watch_active=False),
+            (5, None),
+        )
+        self.assertEqual(
+            compute_rtt_poll_plan(2.0, 4096, target_fs_hz=500, frame_bytes=20, watch_active=False),
+            (15, None),
+        )
+
     def test_serial_diag_and_queue_overflow_stats(self) -> None:
         server = CortexScopeServer(flush_interval_s=0.05)
         captured = {}
