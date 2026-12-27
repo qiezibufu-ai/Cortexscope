@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.3.8
+# CortexScope Studio v3.4.0
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.3.8-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.3.8-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.3.8_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.3.8-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.4.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.4.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.4.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.4.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.3.8_amd64.deb
+  sudo dpkg -i cortexscope_3.4.0_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.3.8-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.4.0-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -71,7 +71,7 @@
 
 ## 主要功能
 
-- **多调试器后端**：OpenOCD TCL (`6666`)、OpenOCD Telnet (`4444`)、GDB RSP (`3333/2331/61234`，修复 `QStartNoAckMode` 与 RLE 解码)、SEGGER J-Link 64 位原生 DLL。
+- **多调试器后端**：OpenOCD TCL (`6666`)、**CMSIS-DAP v2 原生直驱（跨平台 `libusb-1.0` 异步管线，免 OpenOCD）**、OpenOCD Telnet (`4444`)、GDB RSP (`3333/2331/61234`，修复 `QStartNoAckMode` 与 RLE 解码)、SEGGER J-Link 64 位原生 DLL。
 - **ELF / DWARF + 真 CMSIS-SVD**：修复跨 CU 类型引用与位域解析；自动发现本机 `STM32CubeCLT` 下 **196 个** STM32 `.svd` 文件，支持按外设/寄存器/位域搜索、添加监视及位域级读改写。
 - **二进制 WebSocket 遥测 (`0xC5`)**：60 Hz 批处理推送，Watch 帧携带精确 `uint64 raw_bits`（HEX/BIN/DEC/FLOAT 零误差展示），Stream 帧支持 `float32[K]` 零拷贝解包。
 - **6 个内置可视化插件**：Oscilloscope（Min-Max 降采样、边沿触发、A/B 游标、时间轴拖拽、PNG 快照）、FOC Vector（SVPWM 六边形扇区 + α-β 轨迹圆）、XY Phase Plot、FFT 频谱（Hann 窗 + 峰值与谐波）、Live Tuner（在线写参滑块/开关）、Gauge 指针仪表盘。
@@ -91,6 +91,10 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.4.0 更新（跨平台原生 `CMSIS-DAP v2` `libusb-1.0` 异步直驱与原生 RTT 引擎）**：
+  - **新增 `cmsis_dap_native` 原生直驱驱动 (`backend/drivers/cmsis_dap.py`)**：绕过 OpenOCD 直接通过 `libusb-1.0`（Windows 复用内置 OpenOCD 旁的 `libusb-1.0.dll`，Linux 自动加载系统 `libusb-1.0.so.0` 并启用 `auto_detach_kernel_driver`）以异步多包管线驱动所有标准 **CMSIS-DAP v2（WinUSB Bulk）** 探针（DAPLink v2 / Horco / CherryDAP / HSLink / RP2040 Debugprobe / WCH-Link 等）；自动适配 `64 B`（USB-FS）与 `512 B`（USB-HS）包长、1 KB TAR 边界切分、8/16/32 位 MMIO 访问、`read_memory_blocks` 批量打包、暂停态内核寄存器读取与 `AIRCR` 复位恢复；
+  - **新增 `dap_rtt_native` 高速 RTT 流引擎 (`backend/drivers/cmsis_dap_rtt.py`)**：扫描 RAM 控制块并将 `RdOff` 回写与下一轮 `WrOff` 预读合并进同一管线尾部，与 `WatchSampler` 通过 `io_lock` 公平交错；真机实测 **Horco CMSIS-DAP v2 + STM32F411CE @ 12 MHz SWD** 原始吞吐达 **`502.5 KB/s`**，`20 kHz` 4ch `justfloat` + `200 Hz` 并发 Watch 达到 **`0` 丢包、`0` 错帧**；
+  - **前端联动 (`Sidebar.ts` / `types.ts`)**：驱动下拉新增 `CMSIS-DAP 原生 (免 OpenOCD)`、自动探测探针列表与 `SWD kHz` 预设（默认 `12000`），切换后自动折叠 `OpenOCD 本地服务` 并联动切换 `RTT 模式` 为 `CMSIS-DAP 原生 RTT`。
 - **v3.3.8 更新（自研 JetBrains 风格 ComboBox 彻底替代 Chromium 原生 `<datalist>`）**：
   - **彻底根除原生 `<datalist>` 两大缺陷 (`Sidebar.ts` / `app.css`)**：移除全部 `<datalist>`，为 `J-Link 设备`、`SWD kHz`（J-Link / OpenOCD）与 `波特率` 实现自研可编辑 ComboBox（`combo-wrap` + 毛玻璃悬浮 `.combo-menu`）；点击下拉箭头始终展示**全部预设**（不再只剩当前值 1 项），严格与输入框等宽对齐，靠近窗口底部自动向上翻转，支持键盘上下选择/回车/ESC 与输入实时筛选，完美适配 Dark / Light / Darcula / Nord 四套主题。
 - **v3.3.7 更新（FOC Vector 真实采样平滑播放头、可控渐变拖影与跨源 `θe` 误绑修复）**：

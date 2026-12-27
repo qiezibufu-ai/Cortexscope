@@ -235,8 +235,12 @@ export function syncNativeChromeTheme(): void {
 export function applyTheme(id: ThemeId, persist = true): void {
   const meta = getThemeMeta(id)
   currentId = meta.id
-  document.documentElement.dataset.theme = meta.id
-  document.documentElement.style.colorScheme = meta.isDark ? 'dark' : 'light'
+  const root = document.documentElement
+  root.classList.add('theme-switching')
+  root.dataset.theme = meta.id
+  root.style.colorScheme = meta.isDark ? 'dark' : 'light'
+  void root.offsetWidth
+  root.classList.remove('theme-switching')
   if (persist) {
     try {
       localStorage.setItem(STORAGE_KEY, meta.id)

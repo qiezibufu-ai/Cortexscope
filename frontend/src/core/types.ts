@@ -123,9 +123,10 @@ export interface PluginManifest{
  create:(root:HTMLElement,cfg:Config,api?:PluginAPI)=>Partial<Instance>|Instance
 }
 export interface TargetInfo{id:string;vendor:string;label:string;source:'openocd'|'builtin'|'user'}
-export interface Env{stm32_targets:string[];targets?:TargetInfo[];targets_dir?:string;svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;openocd_source?:'bundled'|'env'|'system'|'missing';jlink_dll:string|null}
+export interface DapProbeInfo{selector:string;product:string;serial:string;interface_name?:string;max_packet_size:number;usb_speed:string}
+export interface Env{stm32_targets:string[];targets?:TargetInfo[];targets_dir?:string;svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;openocd_source?:'bundled'|'env'|'system'|'missing';jlink_dll:string|null;dap_probes?:DapProbeInfo[];libusb_path?:string|null}
 export type OwnershipMode='auto'|'managed'|'external'|'stream_only'
-export type Driver='openocd_tcl'|'openocd_telnet'|'gdb_rsp'|'jlink'
+export type Driver='openocd_tcl'|'cmsis_dap_native'|'jlink'|'openocd_telnet'|'gdb_rsp'
 export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text'
 export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'stop_serial'|'openocd_stop'|'read_registers'|'list_workspaces'|'list_plugins'|'open_plugins_dir'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'|'stop_recording'|'list_recordings'|'open_recordings_dir'|'stop_replay'}|
 {cmd:'start_recording';name?:string;path?:string;source?:'all'|'rtt'|'serial'|'watch'}|
@@ -140,8 +141,8 @@ export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_s
 {cmd:'connect_debugger';driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string;ownership_mode?:OwnershipMode}|
 {cmd:'openocd_launch';interface:string;target:string;speed_khz:number;enable_rtt?:boolean;rtt_ram_start?:string;rtt_ram_size?:string;rtt_port?:number;tcl_port?:number;telnet_port?:number;gdb_port?:number;rtt_channel?:number;rtt_polling_interval_ms?:number}|
 {cmd:'scan_rtt';ram_start:string;ram_size:string;polling_interval_ms:number}|
-{cmd:'start_rtt_console';source?:'rtt_tcp'|'jlink_rtt_tcp'|'jlink_rtt_native';host?:string;port:number;channel:number;ram_start?:string;ram_size?:string;polling_interval_ms?:number}|
-{cmd:'start_stream';source:'rtt_tcp'|'jlink_rtt_tcp'|'jlink_rtt_native'|'serial';channels:string[];protocol:Protocol;host?:string;port?:number;serial_port?:string;baudrate?:number;sample_rate_hz?:number;rtt_channel?:number;rtt_scan_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number};rtt_auto_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number}}|
+{cmd:'start_rtt_console';source?:'rtt_tcp'|'jlink_rtt_tcp'|'jlink_rtt_native'|'dap_rtt_native';host?:string;port:number;channel:number;ram_start?:string;ram_size?:string;polling_interval_ms?:number}|
+{cmd:'start_stream';source:'rtt_tcp'|'jlink_rtt_tcp'|'jlink_rtt_native'|'dap_rtt_native'|'serial';channels:string[];protocol:Protocol;host?:string;port?:number;serial_port?:string;baudrate?:number;sample_rate_hz?:number;rtt_channel?:number;rtt_scan_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number};rtt_auto_config?:{ram_start:string;ram_size:string;channel:number;polling_interval_ms:number}}|
 {cmd:'parse_elf';path?:string;b64data?:string;filename?:string}|{cmd:'parse_svd';path:string}|{cmd:'save_workspace';name:string;payload:WorkspaceState}|{cmd:'load_workspace';name:string}|{cmd:'delete_workspace';name:string}|{cmd:'rename_workspace';old_name:string;new_name:string}|{cmd:'export_workspace';name:string}|{cmd:'import_workspace';path?:string;filename?:string;content?:string;name?:string;overwrite?:boolean;auto_load?:boolean}
 export type ServerEvent=({error?:string})&(
 {type:'connection_status';driver:string;connected:boolean;mode:string;target_state?:string;ownership_mode?:OwnershipMode;session_state?:string;capabilities:{live_write:boolean;rtt:boolean;registers:boolean}}|

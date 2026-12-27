@@ -6,6 +6,7 @@
   scrollbar-color: var(--jb-scroll-thumb) transparent;
   scrollbar-width: thin;
 }
+html.theme-switching, html.theme-switching * { transition: none !important; }
 
 :root, [data-theme="dark"] {
   color-scheme: dark;
@@ -518,6 +519,7 @@ aside label input:not([type=checkbox]), aside select { width: 186px; color: var(
   border-radius: 7px;
   padding: 8px 10px;
   margin-bottom: 9px;
+  overflow: hidden;
 }
 .conn-card-head {
   display: flex;
@@ -528,15 +530,15 @@ aside label input:not([type=checkbox]), aside select { width: 186px; color: var(
 }
 .conn-card-head h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--jb-text); white-space: nowrap; }
 .conn-card-head > svg:first-child { color: var(--jb-blue-soft); flex: none; }
-.conn-card-head > i { flex: 1; }
+.conn-card-head > i { flex: 1; min-width: 0; }
 .conn-card-head button { width: 22px; height: 22px; padding: 0; flex: none; }
-.conn-ocd-card summary.conn-card-head { cursor: pointer; list-style: none; margin-bottom: 0; user-select: none; }
+.conn-ocd-card summary.conn-card-head { cursor: pointer; list-style: none; margin-bottom: 0; user-select: none; min-width: 0; overflow: hidden; }
 .conn-ocd-card summary.conn-card-head::-webkit-details-marker { display: none; }
 .conn-ocd-card[open] > summary.conn-card-head { margin-bottom: 6px; }
 .conn-ocd-card[open] > .conn-card-body { animation: advReveal .16s cubic-bezier(.22, 1, .36, 1); }
-.conn-chev { display: inline-flex; color: var(--jb-text-muted); transition: transform .16s ease; }
+.conn-chev { display: inline-flex; color: var(--jb-text-muted); transition: transform .16s ease; flex: none; }
 .conn-ocd-card[open] .conn-chev { transform: rotate(180deg); }
-.conn-summary-hint { font-size: 10px; color: var(--jb-text-muted); margin-left: 2px; white-space: nowrap; }
+.conn-summary-hint { font-size: 10px; color: var(--jb-text-muted); margin-left: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 .conn-pill {
   flex: none;
   font: 600 10px var(--jb-mono);
@@ -561,9 +563,10 @@ aside label input:not([type=checkbox]), aside select { width: 186px; color: var(
   border: 1px solid var(--jb-border-strong);
 }
 .conn-hint-pill svg { flex: none; }
-.conn-card label input:not([type=checkbox]), .conn-card select { width: 168px; color: var(--jb-text); }
-.combo-wrap { position: relative; display: inline-flex; align-items: center; width: 168px; flex: none; }
-.combo-wrap input { width: 100% !important; padding-right: 26px; }
+.conn-card label { gap: 8px; }
+.conn-card label input:not([type=checkbox]), .conn-card select { width: 162px; max-width: 66%; flex: 0 1 162px; min-width: 0; color: var(--jb-text); }
+.combo-wrap { position: relative; display: inline-flex; align-items: center; width: 162px; max-width: 66%; flex: 0 1 162px; min-width: 0; }
+.combo-wrap input { width: 100% !important; max-width: 100% !important; padding-right: 26px; }
 .combo-wrap input[type=number]::-webkit-inner-spin-button,
 .combo-wrap input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .combo-btn {
@@ -722,7 +725,7 @@ aside section > button:hover { background: var(--jb-blue); border-color: var(--j
 .rtt-console-btn:hover { background: var(--jb-bg-hover); }
 .rtt-console-btn.active { background: var(--jb-tint-green-bg) !important; border-color: var(--jb-tint-green-bd) !important; color: var(--jb-green-text) !important; }
 .rtt-adv { margin: 6px 0 4px; border: 1px solid var(--jb-border); border-radius: 5px; padding: 4px 8px; background: var(--jb-bg-panel); overflow: hidden; }
-.rtt-adv label input:not([type=checkbox]), .rtt-adv select { width: 152px; }
+.rtt-adv label input:not([type=checkbox]), .rtt-adv select { width: 146px; max-width: 64%; flex: 0 1 146px; min-width: 0; }
 .rtt-adv summary { cursor: pointer; font-size: 11px; color: var(--jb-text-muted); padding: 2px 0; transition: color .14s; }
 .rtt-adv summary:hover { color: var(--jb-text); }
 .rtt-adv[open] summary { margin-bottom: 4px; }
@@ -1560,6 +1563,8 @@ dialog input, dialog select { width: 210px; }
 
 .ocd-src-badge {
   margin-left: auto;
+  flex: none;
+  white-space: nowrap;
   font: 600 10px var(--jb-mono);
   line-height: 1;
   padding: 2px 5px;

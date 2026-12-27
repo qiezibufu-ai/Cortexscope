@@ -6,6 +6,7 @@ import {AGENT_PLUGIN_PROMPT} from '../core/pluginSdk'
 
 const DRIVER_TIPS:Record<string,string>={
  openocd_tcl:'当前：openocd_tcl（推荐 · 运行时无扰）\n• 通过 OpenOCD TCL 端口 6666 直接读写内存与扫描 RTT，不暂停 CPU\n• 可与 CLion / VSCode GDB（3333）同时共存\n• 支持在线修改变量并回读校验',
+ cmsis_dap_native:'当前：cmsis_dap_native（高速直连 · 免 OpenOCD）\n• 通过 libusb-1.0 / WinUSB 异步多包管线直驱标准 CMSIS-DAP v2（DAPLink v2 / Horco / CherryDAP / HSLink / Pico Debugprobe）\n• 无需启动 OpenOCD，USB-FS 实测达 500 KB/s（20 kHz RTT + 200 Hz Watch 0 丢包），USB-HS 探针可达 1–3 MB/s\n• 老式纯 HID v1 探针请使用 OpenOCD 模式',
  openocd_telnet:'当前：openocd_telnet\n• 通过 OpenOCD Telnet 端口 4444 执行 mdw/mww 读写\n• 兼容性好，但解析文本开销略高于 TCL，吞吐较低',
  gdb_rsp:'当前：gdb_rsp\n• 标准 GDB Remote Serial Protocol（3333 / 2331）\n• 部分探针或固件下读写内存可能短暂暂停 MCU，慎用于运行中电机控制',
  jlink:'当前：jlink\n• 直接调用本机 SEGGER J-Link 64 位原生 DLL\n• 支持 SWD 在线读写、暂停态内核寄存器读取与原生 RTT 高速流\n• 无需启动 OpenOCD',
@@ -19,12 +20,13 @@ const PROTO_TIPS:Record<string,string>={
 }
 const RTT_POLL_TIP='RTT 轮询间隔（ms）\n• 填 0 时自动适配探针带宽：\n  - CMSIS-DAP HID：25–50 ms\n  - Full-Speed DAPv2 / ST-Link：20–30 ms\n  - High-Speed 探针：2 ms\n• 间隔过小会占用 SWD 带宽，导致变量监视采样率下降'
 
-const SWD_SPEED_PRESETS=['1000','2000','4000','6000','8000','12000','15000','20000']
+const SWD_SPEED_PRESETS=['1000','2000','4000','6000','8000','12000','15000','20000','24000','30000']
 const JLINK_DEVICE_PRESETS=['STM32F103C8','STM32F407VG','STM32F411CE','STM32G431CB','STM32G474RE','STM32H743VI','GD32F303CC','AT32F435CG','NRF52840_XXAA','RP2040_M0_0']
 const BAUD_PRESETS=['9600','115200','230400','460800','921600','1000000','1500000','2000000','3000000','4000000','4500000','6000000']
 const COMBO_PRESETS:Record<string,string[]>={
  device:JLINK_DEVICE_PRESETS,
  jlinkSpeed:SWD_SPEED_PRESETS,
+ dapSpeed:SWD_SPEED_PRESETS,
  speed:SWD_SPEED_PRESETS,
  baud:BAUD_PRESETS,
 }
@@ -270,10 +272,16 @@ function connection(r:HTMLElement){
   const serialEntries=s.env?.serial_ports||[]
   const ports=serialEntries.map(p=>p.device)
   const portLabels=Object.fromEntries(serialEntries.map(p=>[p.device,p.description&&p.description!==p.device?`${p.device} — ${p.description}`:p.device]))
+  const dapProbes=s.env?.dap_probes||[]
+  const dapProbeOpts=['',...dapProbes.map(p=>p.selector)]
+  const dapProbeLabels:Record<string,string>={'':dapProbes.length?'自动识别 (首个 v2)':'自动识别 (未检测到)'}
+  for(const dp of dapProbes){
+   dapProbeLabels[dp.selector]=`${dp.product} · ${dp.max_packet_size}B ${dp.usb_speed}${dp.serial?` [${dp.serial}]`:''}`
+  }
   const comBadge=`<span id="comBadge" class="ocd-src-badge live" hidden>已连接</span>`
   const scan=s.rttScan
-  const isJLinkInit=String(cfg.driver||'openocd_tcl')==='jlink'
-  const rttScanHint=isJLinkInit?'连接 J-Link 后点击扫描 RTT 通道':'连接 OpenOCD 后点击扫描 RTT 通道'
+  const initDrv=String(cfg.driver||'openocd_tcl')
+  const rttScanHint=initDrv==='jlink'?'连接 J-Link 后点击扫描 RTT 通道':(initDrv==='cmsis_dap_native'?'连接 CMSIS-DAP 原生后点击扫描 RTT 通道':'连接 OpenOCD 后点击扫描 RTT 通道')
   const rttBadge=scan
    ?(scan.found
     ?`<small class="live"${tipAttr(`控制块地址：${scan.cb_address||'未知'}\n共发现 ${scan.up_channels.length} 个上行通道与 ${scan.down_channels.length} 个下行通道。`)}>✓ 运行时发现 ${scan.up_channels.length} 个通道${scan.cb_address?` @ ${esc(scan.cb_address)}`:''}</small>`
@@ -321,12 +329,14 @@ function connection(r:HTMLElement){
    <div class="conn-card">
     <div class="conn-card-head">${icon('Cpu',13)}<h4>SWD 调试器</h4><i></i><span id="dbgBadge" class="conn-pill muted">未连接</span></div>
     ${field('会话模式','ownership','auto',['auto','managed','external','stream_only'],{auto:'自动识别',managed:'托管 Managed',external:'外部共存 External',stream_only:'仅数据流 Stream Only'},'','控制调试探针所有权：\n• 自动识别：本软件启动 OpenOCD 时为托管模式，接入外部 OpenOCD 时自动切为外部共存\n• 托管 (Managed)：允许复位、恢复运行与异常自愈\n• 外部共存 (External)：与 CLion / Keil 断点调试共存，严禁自动复位/恢复/改速\n• 仅数据流 (Stream Only)：禁用 SWD 读写与控制，仅接收 RTT / 串口数据流')}
-    ${field('驱动','driver','openocd_tcl',['openocd_tcl','openocd_telnet','gdb_rsp','jlink'],undefined,'',DRIVER_TIPS[String(cfg.driver||'openocd_tcl')]||DRIVER_TIPS.openocd_tcl)}
+    ${field('驱动','driver','openocd_tcl',['openocd_tcl','cmsis_dap_native','jlink','openocd_telnet','gdb_rsp'],{openocd_tcl:'OpenOCD TCL (6666)',cmsis_dap_native:'CMSIS-DAP 原生',jlink:'J-Link 原生 DLL',openocd_telnet:'OpenOCD Telnet (4444)',gdb_rsp:'GDB RSP (3333)'},'',DRIVER_TIPS[String(cfg.driver||'openocd_tcl')]||DRIVER_TIPS.openocd_tcl)}
     ${field('主机','host','127.0.0.1',undefined,undefined,'','调试服务主机地址，本地 OpenOCD 通常为 127.0.0.1。')}
     ${field('端口','port',6666,undefined,undefined,'','TCL 默认 6666，Telnet 默认 4444，GDB RSP 默认 3333。')}
+    ${field('DAP 探针','dapProbe','',dapProbeOpts,dapProbeLabels,'','选择要直连的 CMSIS-DAP v2（WinUSB Bulk）探针；支持 DAPLink v2 / Horco / CherryDAP / HSLink / Pico Debugprobe。')}
+    ${comboField('SWD kHz','dapSpeed',12000,'type="number" min="100"','CMSIS-DAP v2 原生直连 SWD 时钟频率（kHz）。\n• 推荐 12000–20000 kHz（USB-FS 探针如 Horco V208 实测 12000 kHz 即达 500 KB/s 满速）\n• USB-HS 探针（HSLink / CherryDAP HS）可拉至 20000–30000 kHz')}
     ${comboField('J-Link 设备','device','STM32F407VG','','SEGGER J-Link DLL 模式使用的目标器件型号，支持下拉预设或手动输入。')}
     ${comboField('SWD kHz','jlinkSpeed',12000,'type="number" min="100"','J-Link SWD 时钟频率（kHz）。\n• J-Link V9 最高实测 12000 kHz（可稳跑 20 kHz FOC RTT）\n• J-Link V11+/PRO 可选 15000–20000+ kHz')}
-    <div id="jlinkDirectHint" class="conn-hint-pill" hidden>${icon('Zap',12)}<span>原生 DLL 直连 · 无需启动 OpenOCD</span></div>
+    <div id="jlinkDirectHint" class="conn-hint-pill" hidden>${icon('Zap',12)}<span id="directHintText">原生 DLL 直连 · 无需启动 OpenOCD</span></div>
     <button data-id="debug" class="conn-action"></button>
     <div class="dbg-recovery-row">
      <button type="button" data-id="resetTgt"${tipAttr('向 OpenOCD / J-Link 发送复位并立即全速运行目标 MCU。')}>${icon('RotateCcw',12)}复位运行</button>
@@ -348,7 +358,7 @@ function connection(r:HTMLElement){
    <div class="conn-card">
     <div class="conn-card-head"${tipAttr('通过 SWD 运行时读取 SEGGER RTT 环形缓冲区，无需外接串口线，也不暂停 CPU。\n支持 OpenOCD RTT、J-Link 19021 共存 TCP 与 J-Link 原生 DLL 三种模式。')}>${icon('Radio',13)}<h4>RTT 实时传输</h4><i></i><span id="rttLiveBadge" class="conn-pill muted" hidden></span></div>
     <div data-sec="rtt">
-     ${field('RTT 模式','rttSrc','rtt_tcp',['rtt_tcp','jlink_rtt_tcp','jlink_rtt_native'],{rtt_tcp:'OpenOCD RTT (9090)',jlink_rtt_tcp:'J-Link 共存 (19021)',jlink_rtt_native:'J-Link 原生 DLL'},'','选择 RTT 传输方式：\n• OpenOCD RTT：配合 OpenOCD 运行时扫描与 TCP 拉流\n• J-Link 共存 (19021)：直连 SEGGER RTT Telnet 通道，可与 Keil / CLion / Ozone 共存（无需本软件连接调试器）\n• J-Link 原生 DLL：通过 jlink 驱动直调 RTTERMINAL API，与 SWD 监视串行防竞态')}
+     ${field('RTT 模式','rttSrc','rtt_tcp',['rtt_tcp','dap_rtt_native','jlink_rtt_tcp','jlink_rtt_native'],{rtt_tcp:'OpenOCD RTT (9090)',dap_rtt_native:'CMSIS-DAP 原生 RTT',jlink_rtt_tcp:'J-Link 共存 (19021)',jlink_rtt_native:'J-Link 原生 DLL'},'','选择 RTT 传输方式：\n• OpenOCD RTT：配合 OpenOCD 运行时扫描与 TCP 拉流\n• CMSIS-DAP 原生 RTT：配合 cmsis_dap_native 驱动异步直读环形缓冲（USB-FS 实测 20 kHz + 200 Hz Watch 0 丢包）\n• J-Link 共存 (19021)：直连 SEGGER RTT Telnet 通道，可与 Keil / CLion / Ozone 共存（无需本软件连接调试器）\n• J-Link 原生 DLL：通过 jlink 驱动直调 RTTERMINAL API，与 SWD 监视串行防竞态')}
      <button type="button" data-id="scanRtt" class="rtt-scan-btn"${tipAttr('连接 OpenOCD 或 J-Link 调试器后扫描 RTT 控制块，自动发现终端与高速波形通道。')}>${icon('Search',13)}扫描 RTT 通道</button>
      <div class="rtt-badge-row">${rttBadge}</div>
      ${rttCards?`<div class="rtt-ch-list">${rttCards}</div>`:''}
@@ -391,10 +401,11 @@ function connection(r:HTMLElement){
   envBtn.addEventListener('click',e=>e.stopPropagation(),true)
   ocdCard.ontoggle=()=>{if(ocdCard.matches(':hover'))ocdUserToggled=true}
   function syncOcdCard(){
-   const isJLink=v('driver')==='jlink'
-   ocdHint.textContent=s.ocd?'运行中':(isJLink?'J-Link 无需启动':'')
+   const drv=v('driver')
+   const isDirect=drv==='jlink'||drv==='cmsis_dap_native'
+   ocdHint.textContent=s.ocd?'运行中':(isDirect?'无需启动':'')
    if(!ocdUserToggled){
-    ocdCard.open=!isJLink||s.ocd
+    ocdCard.open=!isDirect||s.ocd
    }
   }
   function syncTips(){
@@ -409,28 +420,35 @@ function connection(r:HTMLElement){
    const d=v('driver'),cp=v('comProto'),rs=v('rttSrc')
    const comWave=cp!=='raw_text'
    const isJLink=d==='jlink'
+   const isDap=d==='cmsis_dap_native'
+   const isDirect=isJLink||isDap
+   const isNativeRtt=rs==='jlink_rtt_native'||rs==='dap_rtt_native'
    for(const [key,show] of Object.entries({
     comFs:comWave,
     comLabels:comWave,
+    dapProbe:isDap,
+    dapSpeed:isDap,
     device:isJLink,
     jlinkSpeed:isJLink,
-    host:!isJLink,
-    port:!isJLink,
-    ram:rs==='rtt_tcp'||rs==='jlink_rtt_native',
-    size:rs==='rtt_tcp'||rs==='jlink_rtt_native',
+    host:!isDirect,
+    port:!isDirect,
+    ram:rs==='rtt_tcp'||isNativeRtt,
+    size:rs==='rtt_tcp'||isNativeRtt,
     rttPoll:rs==='rtt_tcp',
     rttCh:true,
-    tcpPort:rs!=='jlink_rtt_native',
-    conPort:rs!=='jlink_rtt_native',
-    tcp:rs!=='jlink_rtt_native',
+    tcpPort:!isNativeRtt,
+    conPort:!isNativeRtt,
+    tcp:!isNativeRtt,
    })) {
     const lbl=el(key).closest('label')
     if(lbl)lbl.hidden=!show
    }
    const jh=r.querySelector<HTMLElement>('#jlinkDirectHint')
-   if(jh)jh.hidden=!isJLink
+   if(jh)jh.hidden=!isDirect
+   const dht=r.querySelector<HTMLElement>('#directHintText')
+   if(dht)dht.textContent=isDap?'WinUSB 原生异步直连 · 无需启动 OpenOCD':'原生 DLL 直连 · 无需启动 OpenOCD'
    const rh=r.querySelector<HTMLElement>('#rttScanHint')
-   if(rh)rh.textContent=isJLink?'连接 J-Link 后点击扫描 RTT 通道':'连接 OpenOCD 后点击扫描 RTT 通道'
+   if(rh)rh.textContent=isJLink?'连接 J-Link 后点击扫描 RTT 通道':(isDap?'连接 CMSIS-DAP 原生后点击扫描 RTT 通道':'连接 OpenOCD 后点击扫描 RTT 通道')
    const jc=r.querySelector<HTMLElement>('#jlinkConCard')
    if(jc)jc.hidden=(rs!=='jlink_rtt_tcp'||!!scan?.found)
    syncOcdCard()
@@ -443,9 +461,11 @@ function connection(r:HTMLElement){
    if(a.name==='driver'){
     ocdUserToggled=false
     el('port').value=cfg.port=({openocd_telnet:'4444',gdb_rsp:'3333'} as Record<string,string>)[a.value]||'6666'
-    if(a.value==='jlink'&&v('rttSrc')==='rtt_tcp'){
+    if(a.value==='jlink'&&(v('rttSrc')==='rtt_tcp'||v('rttSrc')==='dap_rtt_native')){
      el('rttSrc').value=cfg.rttSrc='jlink_rtt_native'
-    }else if(a.value!=='jlink'&&v('rttSrc')==='jlink_rtt_native'){
+    }else if(a.value==='cmsis_dap_native'&&(v('rttSrc')==='rtt_tcp'||v('rttSrc')==='jlink_rtt_native')){
+     el('rttSrc').value=cfg.rttSrc='dap_rtt_native'
+    }else if(a.value!=='jlink'&&a.value!=='cmsis_dap_native'&&(v('rttSrc')==='jlink_rtt_native'||v('rttSrc')==='dap_rtt_native')){
      el('rttSrc').value=cfg.rttSrc='rtt_tcp'
     }
    }
@@ -534,7 +554,7 @@ function connection(r:HTMLElement){
     if(s.rttConsole.running&&s.rttConsole.channel===idx){
      send({cmd:'stop_rtt_console'})
     }else{
-     const rttSrc=(v('rttSrc')||'rtt_tcp') as 'rtt_tcp'|'jlink_rtt_tcp'|'jlink_rtt_native'
+     const rttSrc=(v('rttSrc')||'rtt_tcp') as 'rtt_tcp'|'jlink_rtt_tcp'|'jlink_rtt_native'|'dap_rtt_native'
      send({
       cmd:'start_rtt_console',
       source:rttSrc,
@@ -562,8 +582,8 @@ function connection(r:HTMLElement){
     driver:v('driver') as Driver,
     host:v('host'),
     port:num('port',6666),
-    device:v('device'),
-    speed_khz:v('driver')==='jlink'?num('jlinkSpeed',12000):num('speed',4000),
+    device:v('driver')==='cmsis_dap_native'?v('dapProbe'):v('device'),
+    speed_khz:v('driver')==='cmsis_dap_native'?num('dapSpeed',12000):(v('driver')==='jlink'?num('jlinkSpeed',12000):num('speed',4000)),
     ownership_mode:(v('ownership')||'auto') as OwnershipMode,
    }),
    resetTgt:()=>send({cmd:'reset_target'}),
@@ -571,7 +591,7 @@ function connection(r:HTMLElement){
    reconnect:()=>send({
     cmd:'reconnect_all',
     ocd:{interface:v('iface'),target:v('target'),speed_khz:num('speed',4000)},
-    conn:{driver:v('driver') as Driver,host:v('host'),port:num('port',6666),device:v('device'),speed_khz:v('driver')==='jlink'?num('jlinkSpeed',12000):num('speed',4000),ownership_mode:(v('ownership')||'auto') as OwnershipMode},
+    conn:{driver:v('driver') as Driver,host:v('host'),port:num('port',6666),device:v('driver')==='cmsis_dap_native'?v('dapProbe'):v('device'),speed_khz:v('driver')==='cmsis_dap_native'?num('dapSpeed',12000):(v('driver')==='jlink'?num('jlinkSpeed',12000):num('speed',4000)),ownership_mode:(v('ownership')||'auto') as OwnershipMode},
     was_sampling:s.sampling,
    }),
    scanRtt:()=>send({
@@ -648,7 +668,7 @@ function connection(r:HTMLElement){
   }
   const ocdHint=r.querySelector<HTMLElement>('#ocdSummaryHint')
   const drvEl=r.querySelector<HTMLSelectElement>('select[name=driver]')
-  if(ocdHint)ocdHint.textContent=s.ocd?'运行中':(drvEl?.value==='jlink'?'J-Link 无需启动':'')
+  if(ocdHint)ocdHint.textContent=s.ocd?'运行中':(drvEl?.value==='jlink'||drvEl?.value==='cmsis_dap_native'?'无需启动':'')
   const sb=q('[data-id=serialBtn]',r)
   sb.dataset.tip=s.serial?`当前已连接串口 ${s.serial}，波特率 ${s.serialBaud}。\n点击断开串口。`:'使用上方配置的串口与波特率建立独立通信连接。'
   const rstBtn=q<HTMLButtonElement>('[data-id=resetTgt]',r)

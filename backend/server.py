@@ -14,6 +14,8 @@ from backend.drivers import (
     RTTStreamSource,
     SerialStreamSource,
     discover_jlink_dll,
+    discover_libusb,
+    list_cmsis_dap_v2_probes,
     list_serial_ports,
 )
 from backend.elf_parser import ELFDwarfParser, ELFParseCancelled, is_elf_cached, parse_elf_cached
@@ -465,6 +467,8 @@ class CortexScopeServer:
                 "svd_files": discover_svd_files(),
                 "serial_ports": list_serial_ports(),
                 "jlink_dll": discover_jlink_dll(),
+                "dap_probes": list_cmsis_dap_v2_probes(),
+                "libusb_path": discover_libusb(),
             })
             await self._send_json(ws, payload)
 

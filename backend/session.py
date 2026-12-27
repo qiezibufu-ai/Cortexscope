@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Optional
 
 from backend.drivers import (
     BaseDebuggerClient,
+    CMSISDAPv2Client,
     GDBRSPClient,
     JLinkDLLClient,
     OpenOCDTCLClient,
@@ -315,6 +316,9 @@ class DebugSessionManager:
             elif driver == "jlink":
                 client = JLinkDLLClient(device=device, speed_khz=speed_khz)
                 label = f"J-Link DLL ({device})"
+            elif driver == "cmsis_dap_native":
+                client = CMSISDAPv2Client(device=device, speed_khz=speed_khz)
+                label = "CMSIS-DAP v2"
             else:
                 self.session_state = STATE_DISCONNECTED
                 return {
@@ -331,6 +335,8 @@ class DebugSessionManager:
 
             ok = client.connect()
             if ok:
+                if driver == "cmsis_dap_native":
+                    label = client.name
                 self.active_client = client
                 self.active_driver_id = driver
                 self.active_host = str(host)
@@ -415,8 +421,8 @@ class DebugSessionManager:
                 return {"ok": False, "error": "当前处于仅数据流模式 (Stream Only)，不支持目标复位/恢复。"}
             with self.io_lock:
                 client = self.active_client
-                if not isinstance(client, (OpenOCDTCLClient, JLinkDLLClient)) or not client.connected:
-                    return {"ok": False, "error": "请先连接 OpenOCD TCL 或 J-Link 调试器。"}
+                if not isinstance(client, (OpenOCDTCLClient, JLinkDLLClient, CMSISDAPv2Client)) or not client.connected:
+                    return {"ok": False, "error": "请先连接 OpenOCD TCL、CMSIS-DAP 原生或 J-Link 调试器。"}
                 ok, state, logs = client.reset_run()
                 for line in logs:
                     self.on_openocd_log("info" if ok else "warn", f"[Reset] {line}")
@@ -440,8 +446,8 @@ class DebugSessionManager:
                 return {"ok": False, "error": "当前处于仅数据流模式 (Stream Only)，不支持目标复位/恢复。"}
             with self.io_lock:
                 client = self.active_client
-                if not isinstance(client, (OpenOCDTCLClient, JLinkDLLClient)) or not client.connected:
-                    return {"ok": False, "error": "请先连接 OpenOCD TCL 或 J-Link 调试器。"}
+                if not isinstance(client, (OpenOCDTCLClient, JLinkDLLClient, CMSISDAPv2Client)) or not client.connected:
+                    return {"ok": False, "error": "请先连接 OpenOCD TCL、CMSIS-DAP 原生或 J-Link 调试器。"}
                 ok, state, logs = client.resume_target()
                 for line in logs:
                     self.on_openocd_log("info" if ok else "warn", f"[Resume] {line}")

@@ -9,6 +9,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.drivers import (
     BaseStreamSource,
+    CMSISDAPNativeRTTStreamSource,
+    CMSISDAPv2Client,
     JLinkDLLClient,
     JLinkNativeRTTStreamSource,
     JLinkRttTcpStreamSource,
@@ -112,7 +114,13 @@ class StreamSessionManager:
         rtt_cls = self._rtt_cls()
         return bool(
             (self.active_console is not None and self.active_console.running)
-            or (isinstance(self.active_stream, (rtt_cls, JLinkRttTcpStreamSource, JLinkNativeRTTStreamSource)) and self.active_stream.running)
+            or (
+                isinstance(
+                    self.active_stream,
+                    (rtt_cls, JLinkRttTcpStreamSource, JLinkNativeRTTStreamSource, CMSISDAPNativeRTTStreamSource),
+                )
+                and self.active_stream.running
+            )
         )
 
     def clear_rtt_state(self) -> None:
@@ -122,7 +130,10 @@ class StreamSessionManager:
 
     def stop_rtt_consumers(self, stop_rtt_stream: bool = True) -> None:
         self.stop_rtt_console()
-        if stop_rtt_stream and isinstance(self.active_stream, (self._rtt_cls(), JLinkRttTcpStreamSource, JLinkNativeRTTStreamSource)):
+        if stop_rtt_stream and isinstance(
+            self.active_stream,
+            (self._rtt_cls(), JLinkRttTcpStreamSource, JLinkNativeRTTStreamSource, CMSISDAPNativeRTTStreamSource),
+        ):
             self.stop_stream()
 
     def _lookup_rtt_buf_size(self, channel: int, fallback: int = 2048) -> int:
@@ -160,6 +171,11 @@ class StreamSessionManager:
         poll_ms = max(0, int(data.get("polling_interval_ms", 0)))
         with self.session.io_lock:
             client = self.session.active_client
+            if isinstance(client, CMSISDAPv2Client) and client.connected:
+                res = client.scan_rtt(ram_start=ram_start, ram_size=ram_size)
+                self.rtt_running = bool(self.has_active_rtt_consumer() and res.get("found"))
+                self.rtt_scan_result = dict(res)
+                return self.rtt_scan_result
             if isinstance(client, JLinkDLLClient) and client.connected:
                 keep_running = self.has_active_rtt_consumer()
                 res = client.scan_rtt(ram_start=ram_start, ram_size=ram_size, keep_running=keep_running)
@@ -175,7 +191,7 @@ class StreamSessionManager:
                     "polling_interval_ms": poll_ms,
                     "up_channels": [],
                     "down_channels": [],
-                    "error": "请先连接 OpenOCD TCL 或 J-Link 调试器。",
+                    "error": "请先连接 OpenOCD TCL、CMSIS-DAP 原生或 J-Link 调试器。",
                 }
             keep_running = self.has_active_rtt_consumer()
             res = client.scan_rtt(
@@ -225,6 +241,37 @@ class StreamSessionManager:
                 channel_count=1,
                 sample_rate_hz=0,
                 t0=self._session_t0,
+            )
+        elif source_type == "dap_rtt_native":
+            client = self.session.active_client
+            if not isinstance(client, CMSISDAPv2Client) or not client.connected:
+                return {**self.rtt_console_status_payload(), "error": "请先使用 cmsis_dap_native 驱动连接 CMSIS-DAP v2 探针。"}
+            ram_start, ram_size = self._resolve_rtt_range(data)
+            src = CMSISDAPNativeRTTStreamSource(
+                client,
+                self.session.io_lock,
+                channel=channel,
+                protocol="raw_text",
+                channel_count=1,
+                sample_rate_hz=0,
+                t0=self._session_t0,
+                ram_start=ram_start,
+                ram_size=ram_size,
+                discard_backlog=False,
+            )
+        elif isinstance(self.session.active_client, CMSISDAPv2Client) and self.session.active_client.connected:
+            ram_start, ram_size = self._resolve_rtt_range(data)
+            src = CMSISDAPNativeRTTStreamSource(
+                self.session.active_client,
+                self.session.io_lock,
+                channel=channel,
+                protocol="raw_text",
+                channel_count=1,
+                sample_rate_hz=0,
+                t0=self._session_t0,
+                ram_start=ram_start,
+                ram_size=ram_size,
+                discard_backlog=False,
             )
         elif isinstance(self.session.active_client, JLinkDLLClient) and self.session.active_client.connected:
             src = JLinkNativeRTTStreamSource(
@@ -321,7 +368,7 @@ class StreamSessionManager:
                     self.rtt_running = False
             return self.rtt_console_status_payload()
         self.active_console = src
-        if isinstance(src, JLinkNativeRTTStreamSource):
+        if isinstance(src, (JLinkNativeRTTStreamSource, CMSISDAPNativeRTTStreamSource)):
             self.rtt_running = True
         self.last_console_cfg = dict(data)
         return self.rtt_console_status_payload()
@@ -345,6 +392,8 @@ class StreamSessionManager:
                 if self.rtt_running and not self.has_active_rtt_consumer():
                     self.session.active_client.rtt_stop()
                     self.rtt_running = False
+            elif isinstance(src, CMSISDAPNativeRTTStreamSource) and not self.has_active_rtt_consumer():
+                self.rtt_running = False
 
     def start_stream(self, data: Dict[str, Any]) -> Dict[str, Any]:
         with self._activity_lock:
@@ -531,6 +580,31 @@ class StreamSessionManager:
                 sample_rate_hz=sample_rate_hz,
                 t0=self._session_t0,
             )
+        elif source_type == "dap_rtt_native":
+            client = self.session.active_client
+            if not isinstance(client, CMSISDAPv2Client) or not client.connected:
+                return {
+                    "type": "stream_status",
+                    "running": False,
+                    "source": "",
+                    "protocol": protocol,
+                    "sample_rate_hz": 0,
+                    "channels": [],
+                    "error": "请先使用 cmsis_dap_native 驱动连接 CMSIS-DAP v2 探针。",
+                }
+            rtt_scan_cfg = data.get("rtt_scan_config") if isinstance(data.get("rtt_scan_config"), dict) else data
+            ram_start, ram_size = self._resolve_rtt_range(rtt_scan_cfg)
+            src = CMSISDAPNativeRTTStreamSource(
+                client,
+                self.session.io_lock,
+                channel=int(data.get("rtt_channel", 1)),
+                protocol=protocol,
+                channel_count=0 if auto_channels else len(channels),
+                sample_rate_hz=sample_rate_hz,
+                t0=self._session_t0,
+                ram_start=ram_start,
+                ram_size=ram_size,
+            )
         elif source_type == "serial":
             src = self._serial_cls()(
                 port=str(data.get("serial_port", "")),
@@ -576,7 +650,7 @@ class StreamSessionManager:
                     self._release_rtt_port_async(rb_port, my_stream_gen)
 
         def on_diag(diag: Dict[str, Any]) -> None:
-            self.hub.push_event({"type": "stream_diag", "source": "rtt" if source_type == "rtt_tcp" else "serial", **diag})
+            self.hub.push_event({"type": "stream_diag", "source": "serial" if source_type == "serial" else "rtt", **diag})
 
         self.stream_gen += 1
         my_stream_gen = self.stream_gen
@@ -627,7 +701,7 @@ class StreamSessionManager:
                             self.session.active_client.stop_rtt()
                             self.rtt_running = False
             return self.stream_status_payload()
-        if isinstance(src, JLinkNativeRTTStreamSource):
+        if isinstance(src, (JLinkNativeRTTStreamSource, CMSISDAPNativeRTTStreamSource)):
             self.rtt_running = True
         self.last_stream_cfg = dict(data)
         _LOG.info("Stream started: source=%s protocol=%s fs=%.1f ch=%d", src.name, protocol, sample_rate_hz, len(channels))
@@ -654,6 +728,9 @@ class StreamSessionManager:
                     if not self.has_active_rtt_consumer():
                         self.session.active_client.rtt_stop()
                         self.rtt_running = False
+        elif isinstance(src, CMSISDAPNativeRTTStreamSource):
+            if not self.has_active_rtt_consumer():
+                self.rtt_running = False
 
     def start_serial(self, data: Dict[str, Any]) -> Dict[str, Any]:
         with self._activity_lock:
@@ -823,7 +900,7 @@ class StreamSessionManager:
 
     def restore_after_reset(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
-        if self.last_stream_cfg and self.last_stream_cfg.get("source", "rtt_tcp") in ("rtt_tcp", "jlink_rtt_native"):
+        if self.last_stream_cfg and self.last_stream_cfg.get("source", "rtt_tcp") in ("rtt_tcp", "jlink_rtt_native", "dap_rtt_native"):
             self.rtt_scan_result = None
             self.rtt_running = False
             out["stream_status"] = self.start_stream(dict(self.last_stream_cfg))
