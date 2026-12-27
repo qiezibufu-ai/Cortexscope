@@ -28,6 +28,20 @@ export const scope:PluginManifest={
   p.edge??='Rising';p.level??='0';p.hyst??='0';p.pre??='30';p.holdoff??='0';p.ymode??='Shared'
   let traces:StreamChannel[]=[],frozen:StreamChannel[]|undefined,singleLocked=false,windowStart=0,span=.05,range=1,mid=0,lastActMid=0,hold=false,statusEl:HTMLElement|null=null
   let playheadT:number|undefined=undefined,lastRawLast=-Infinity,lastAdvanceWall=0,lastFrameWall=0,burstPeriodS=.02
+  let lastStripLeft='',lastStripWidth='',lastStatusKey=''
+  function setStrip(lPct:string,wPct:string){
+   if(lPct!==lastStripLeft){lastStripLeft=lPct;strip.style.left=lPct}
+   if(wPct!==lastStripWidth){lastStripWidth=wPct;strip.style.width=wPct}
+  }
+  function setStatus(txt:string,clickable:boolean,amber:boolean,tip:string){
+   const key=`${txt}|${clickable?1:0}|${amber?1:0}|${tip}`
+   if(!statusEl||key===lastStatusKey)return
+   lastStatusKey=key
+   statusEl.textContent=txt
+   statusEl.classList.toggle('clickable',clickable)
+   statusEl.classList.toggle('amber',amber)
+   statusEl.title=tip
+  }
   const cursors=[.25,.7,.35,.75],timeline=document.createElement('div')
   timeline.className='timeline';timeline.title='拖拽查看历史 · 拖回最右端或双击恢复实时跟随';timeline.innerHTML='<div><b></b><b></b><b></b></div>';root.append(timeline)
   const strip=q('div',timeline)
@@ -123,6 +137,7 @@ export const scope:PluginManifest={
    const paused=hold||!!frozen
    tools.innerHTML=`<div class="row scope-ch-row"><div class="chip-strip">${all.map(c=>`<button class="chip ${traces.includes(c)?'lit':''}" style="--ch:${c.color}" title="${c.chId} · ${esc(c.name)}" data-ch="${esc(chKey(c))}">${c.chId} ${esc(c.name.replace(/^foc\./,''))}</button>`).join('')}</div><div class="scope-acts">${select('span',spanChoices)}${select('ymode',['Shared','Stacked'])}${btn('hold',paused?'Play':'Radio',paused?'波形已暂停，点击恢复实时跟随':'正在实时跟随最新波形（点击暂停/冻结）',paused?'恢复跟随':'跟随中',paused?'follow-btn paused':'follow-btn live')}${btn('auto','Expand','自动 Y 轴并居中触发电平','AutoSet')}${btn('cursor','Crosshair','A/B 游标','',p.cursor==='1'?'active':'')}${btn('snap','Camera','导出 PNG')}</div></div><div class="row trig-row"><small>MODE</small>${select('mode',['Roll','Auto','Normal','Single'])}${select('edge',['Rising','Falling'])}${pick('src')}${field('level','电平',0)}${field('hyst','迟滞',0)}${field('pre','前置%',30)}${field('holdoff','Holdoff ms',0)}${btn('arm','RefreshCw','重置触发并返回实时跟随','Rearm')}<small class="status"></small></div>`
    statusEl=q('.status',tools)
+   lastStatusKey=''
    statusEl.onclick=()=>{if(statusEl!.classList.contains('clickable'))switchToAutoLock()}
    const spanSel=tools.querySelector<HTMLSelectElement>('select[name="span"]')
    if(spanSel)spanSel.addEventListener('change',()=>maybeAutoMode(parseSpan(spanSel.value)))
@@ -282,8 +297,8 @@ export const scope:PluginManifest={
    const status=statusEl
    const activeTraces=traces.filter(a=>a.buf.count>0)
    if(!traces.length||!activeTraces.length){
-    strip.style.left='0%';strip.style.width='0%'
-    if(status){status.textContent='';status.classList.remove('clickable','amber');status.title=''}
+    setStrip('0%','0%')
+    setStatus('',false,false,'')
     text(c,'选择通道 · 等待采样',w/2,h/2,undefined,'center')
     return
    }
@@ -334,11 +349,7 @@ export const scope:PluginManifest={
       tr.state=p.mode==='Auto'?'AUTO':'ARMED'
      }
      if(hit===undefined&&p.mode!=='Auto'){
-      if(status){
-       status.textContent=tbValid?tr.state:'等待触发源数据'
-       status.classList.remove('clickable','amber')
-       status.title=''
-      }
+      setStatus(tbValid?tr.state:'等待触发源数据',false,false,'')
       return
      }
      windowStart=hit===undefined?last-span:hit-span*pre
@@ -351,17 +362,12 @@ export const scope:PluginManifest={
    }
    const data=frozen||traces,end=windowStart+span
    const left=Math.max(0,(windowStart-first)/duration)
-   strip.style.left=left*100+'%'
-   strip.style.width=Math.max(0,Math.min(1,(end-first)/duration)-left)*100+'%'
+   setStrip((left*100).toFixed(1)+'%',(Math.max(0,Math.min(1,(end-first)/duration)-left)*100).toFixed(1)+'%')
    if(status){
     if(!hold&&!frozen&&p.mode==='Roll'&&span<=0.1){
-     status.textContent='Roll 过快 · 切 Auto'
-     status.classList.add('clickable','amber')
-     status.title='点击切换为 Auto 触发锁定波形，消除高速滚动模糊'
+     setStatus('Roll 过快 · 切 Auto',true,true,'点击切换为 Auto 触发锁定波形，消除高速滚动模糊')
     }else{
-     status.textContent=hold?'HOLD':frozen?'SINGLE':(p.mode==='Roll'?'LIVE':tr.state)
-     status.classList.remove('clickable','amber')
-     status.title=''
+     setStatus(hold?'HOLD':frozen?'SINGLE':(p.mode==='Roll'?'LIVE':tr.state),false,false,'')
     }
    }
 
@@ -424,8 +430,9 @@ export const scope:PluginManifest={
    }
    c.font='11px "JetBrains Mono", Consolas, monospace'
    const singleLine=hud2?hud1+'   '+hud2:hud1
-   if(c.measureText(singleLine).width+16<=w-10){
-    const bw=c.measureText(singleLine).width+14,bx=Math.max(4,w-bw-4)
+   const singleW=c.measureText(singleLine).width
+   if(singleW+16<=w-10){
+    const bw=singleW+14,bx=Math.max(4,w-bw-4)
     c.fillStyle=themeColors.hudBg;c.fillRect(bx,3,bw,18);c.strokeStyle=themeColors.borderStrong;c.lineWidth=1;c.strokeRect(bx+.5,3.5,bw-1,17)
     text(c,singleLine,bx+bw-7,16,active.color,'right')
    }else{
