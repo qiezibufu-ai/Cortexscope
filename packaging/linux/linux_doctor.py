@@ -113,8 +113,18 @@ def main() -> int:
         print(f"[FAIL] backend import failed: {exc}")
         return 1
 
-    # 2. GTK / WebKit2GTK / pywebview desktop shell (non-fatal: --browser works)
+    # 2. Chromium --app shell (preferred on Linux) & GTK / WebKit2GTK fallback
     if os.name != "nt":
+        try:
+            from backend.main import discover_linux_chromium
+
+            chrome = discover_linux_chromium()
+            if chrome:
+                print(f"[PASS] Chromium --app shell available: {chrome} (preferred for 60-90 FPS hardware Canvas)")
+            else:
+                print("[INFO] No Chromium/Chrome binary found; will use GTK/WebKit2GTK shell")
+        except Exception as exc:
+            print(f"[WARN] Could not probe Chromium binary: {exc}")
         try:
             import gi
 

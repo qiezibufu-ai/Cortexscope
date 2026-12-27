@@ -605,6 +605,88 @@ class CMSISDAPv2Tests(unittest.TestCase):
             with patch.object(Path, "exists", fake_exists_with_nv):
                 self.assertFalse(_should_disable_webkit_dmabuf())
 
+    def test_pipeline_exchange_reuses_libusb_transfer_pool(self):
+        fake = _FakeLibusb(pkt_size=64, pkt_cnt=12)
+        alloc_calls = 0
+        free_calls = 0
+        orig_alloc = fake.libusb_alloc_transfer
+        orig_free = fake.libusb_free_transfer
+
+        def counting_alloc(iso_packets):
+            nonlocal alloc_calls
+            alloc_calls += 1
+            return orig_alloc(iso_packets)
+
+        def counting_free(tp):
+            nonlocal free_calls
+            free_calls += 1
+            return orig_free(tp)
+
+        fake.libusb_alloc_transfer = counting_alloc
+        fake.libusb_free_transfer = counting_free
+
+        client = CMSISDAPv2Client(
+            speed_khz=12000,
+            lib_override=fake,
+            probe_override={"vid": 0xFAED, "pid": 0x4873, "max_packet_size": 64, "product": "Horco"},
+        )
+        self.assertTrue(client.connect(), client.last_error)
+        try:
+            for i in range(8):
+                data = client.read_memory(0x20000000 + i * 16, 1024)
+                self.assertEqual(len(data), 1024)
+            self.assertGreater(alloc_calls, 0)
+            self.assertLessEqual(alloc_calls, 2 * client.pipeline_depth)
+        finally:
+            client.close()
+        self.assertEqual(free_calls, alloc_calls)
+
+    def test_raw_preview_toggle_gates_buffering_but_keeps_byte_counts(self):
+        from backend.publisher import TelemetryHub
+
+        hub = TelemetryHub()
+        hub.set_raw_preview(False)
+        hub.tap_raw_rx("rtt_stream", b"\x01\x02\x03\x04")
+        batch_off = hub.drain(0, 0, 0.0)
+        self.assertEqual(batch_off["raw_chunks"], [])
+        self.assertEqual(hub.raw_stats["rtt_stream"]["rx_bytes"], 4)
+
+        hub.set_raw_preview(True)
+        hub.tap_raw_rx("rtt_stream", b"\x05\x06")
+        batch_on = hub.drain(0, 0, 0.0)
+        self.assertEqual(len(batch_on["raw_chunks"]), 1)
+        self.assertEqual(batch_on["raw_chunks"][0]["total_rx"], 6)
+
+    def test_linux_chromium_app_discovery_and_cmd_args(self):
+        import sys
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend.main import _build_linux_chromium_app_cmd, discover_linux_chromium
+
+        def fake_which(name):
+            if name == "chromium":
+                return "/usr/bin/chromium"
+            if name == "brave-browser":
+                return "/usr/bin/brave-browser"
+            return None
+
+        with patch.object(sys, "platform", "linux"), \
+             patch("backend.main.shutil.which", side_effect=fake_which):
+            self.assertEqual(discover_linux_chromium(), "/usr/bin/chromium")
+
+        cmd = _build_linux_chromium_app_cmd(
+            "/usr/bin/google-chrome-stable",
+            "http://127.0.0.1:18080/?ws_port=18765&token=abc",
+            Path("/tmp/cs-profile"),
+            1440,
+            900,
+        )
+        self.assertEqual(cmd[0], "/usr/bin/google-chrome-stable")
+        self.assertIn("--app=http://127.0.0.1:18080/?ws_port=18765&token=abc", cmd)
+        self.assertTrue(any(a.startswith("--user-data-dir=") for a in cmd))
+        self.assertIn("--class=CortexScope", cmd)
+        self.assertIn("--ozone-platform-hint=auto", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

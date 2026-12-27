@@ -494,6 +494,10 @@ class CMSISDAPv2Client(BaseDebuggerClient):
         self._csw_16 = 0x23000011
         self._csw_8 = 0x23000010
         self._rtt_cb: Optional[Dict[str, Any]] = None
+        self._xfer_pool: List[Dict[str, Any]] = []
+        self._xfer_pool_pkt_size: int = 0
+        self._sync_rx_buf: Optional[ctypes.Array] = None
+        self._sync_rx_size: int = 0
 
     def _match_probe(self, probes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if not probes:
@@ -623,6 +627,90 @@ class CMSISDAPv2Client(BaseDebuggerClient):
             self.close()
             return False
 
+    def _free_xfer_pool(self) -> None:
+        pool = self._xfer_pool
+        self._xfer_pool = []
+        self._xfer_pool_pkt_size = 0
+        if not pool or self._lib is None:
+            return
+        for slot in pool:
+            for key in ("tx_xfer", "rx_xfer"):
+                xfer = slot.get(key)
+                if xfer:
+                    try:
+                        self._lib.libusb_free_transfer(xfer)
+                    except Exception:
+                        pass
+
+    def _ensure_xfer_pool(self, depth: int) -> List[Dict[str, Any]]:
+        if self._xfer_pool_pkt_size != self.pkt_size:
+            self._free_xfer_pool()
+        while len(self._xfer_pool) < depth:
+            rx_buf = ctypes.create_string_buffer(self.pkt_size)
+            tx_buf = ctypes.create_string_buffer(self.pkt_size)
+            rx_ptr = ctypes.cast(rx_buf, ctypes.c_void_p)
+            tx_ptr = ctypes.cast(tx_buf, ctypes.c_void_p)
+            rx_xfer = self._lib.libusb_alloc_transfer(0)
+            if not rx_xfer:
+                raise RuntimeError("libusb_alloc_transfer(IN) failed")
+            tx_xfer = self._lib.libusb_alloc_transfer(0)
+            if not tx_xfer:
+                self._lib.libusb_free_transfer(rx_xfer)
+                raise RuntimeError("libusb_alloc_transfer(OUT) failed")
+            slot: Dict[str, Any] = {
+                "rx_buf": rx_buf,
+                "tx_buf": tx_buf,
+                "rx_ptr": rx_ptr,
+                "tx_ptr": tx_ptr,
+                "rx_xfer": rx_xfer,
+                "tx_xfer": tx_xfer,
+                "in_done": False,
+                "in_status": 0,
+                "in_actual": 0,
+                "out_done": False,
+                "out_status": 0,
+            }
+
+            def _on_in(tp: Any, _s: Dict[str, Any] = slot) -> None:
+                t = ctypes.cast(tp, ctypes.POINTER(LibusbTransfer)).contents
+                _s["in_status"] = t.status
+                _s["in_actual"] = t.actual_length
+                _s["in_done"] = True
+
+            def _on_out(tp: Any, _s: Dict[str, Any] = slot) -> None:
+                t = ctypes.cast(tp, ctypes.POINTER(LibusbTransfer)).contents
+                _s["out_status"] = t.status
+                _s["out_done"] = True
+
+            cb_in = _LIBUSB_TRANSFER_CB(_on_in)
+            cb_out = _LIBUSB_TRANSFER_CB(_on_out)
+            slot["cb_in"] = cb_in
+            slot["cb_out"] = cb_out
+
+            rc = rx_xfer.contents
+            rc.dev_handle = self._handle
+            rc.flags = 0
+            rc.endpoint = self.ep_in
+            rc.type = _USB_TRANSFER_TYPE_BULK
+            rc.callback = cb_in
+            rc.user_data = None
+            rc.buffer = rx_ptr
+            rc.num_iso_packets = 0
+
+            tc = tx_xfer.contents
+            tc.dev_handle = self._handle
+            tc.flags = 0
+            tc.endpoint = self.ep_out
+            tc.type = _USB_TRANSFER_TYPE_BULK
+            tc.callback = cb_out
+            tc.user_data = None
+            tc.buffer = tx_ptr
+            tc.num_iso_packets = 0
+
+            self._xfer_pool.append(slot)
+        self._xfer_pool_pkt_size = self.pkt_size
+        return self._xfer_pool
+
     def close(self) -> None:
         if self._swd_connected and self._handle and self._lib is not None:
             try:
@@ -630,6 +718,9 @@ class CMSISDAPv2Client(BaseDebuggerClient):
             except Exception:
                 pass
         self._swd_connected = False
+        self._free_xfer_pool()
+        self._sync_rx_buf = None
+        self._sync_rx_size = 0
         if self._claimed and self._handle and self._lib is not None and self._probe_override is None:
             try:
                 self._lib.libusb_release_interface(self._handle, self.if_num)
@@ -657,7 +748,10 @@ class CMSISDAPv2Client(BaseDebuggerClient):
 
     def _sync_cmd(self, payload: bytes, timeout_ms: int = 500) -> bytes:
         tx_buf = ctypes.create_string_buffer(payload, len(payload))
-        rx_buf = ctypes.create_string_buffer(self.pkt_size)
+        if self._sync_rx_buf is None or self._sync_rx_size != self.pkt_size:
+            self._sync_rx_buf = ctypes.create_string_buffer(self.pkt_size)
+            self._sync_rx_size = self.pkt_size
+        rx_buf = self._sync_rx_buf
         transferred = ctypes.c_int(0)
         rc = int(self._lib.libusb_bulk_transfer(
             self._handle, self.ep_out, tx_buf, len(payload), ctypes.byref(transferred), timeout_ms
@@ -795,80 +889,53 @@ class CMSISDAPv2Client(BaseDebuggerClient):
         if eff_depth == 1:
             return [self._sync_cmd(cmd, timeout_ms=timeout_ms) for cmd in commands]
 
+        pool = self._ensure_xfer_pool(eff_depth)
         responses: List[Optional[bytes]] = [None] * total
-        in_done = [False] * total
-        in_status = [0] * total
-        in_actual = [0] * total
-        out_done = [False] * total
-        out_status = [0] * total
-
-        keepalive: List[object] = []
-        in_xfers: List[Tuple[int, Any, ctypes.Array]] = []
-        out_xfers: List[Tuple[int, Any]] = []
+        in_flight: List[Dict[str, Any]] = []
         tv = Timeval(0, 20000)
 
         def submit_pair(idx: int) -> None:
-            rx_buf = ctypes.create_string_buffer(self.pkt_size)
-            rx_xfer = self._lib.libusb_alloc_transfer(0)
-            if not rx_xfer:
-                raise RuntimeError("libusb_alloc_transfer(IN) failed")
-
-            def _on_in(tp: Any, _idx: int = idx) -> None:
-                t = ctypes.cast(tp, ctypes.POINTER(LibusbTransfer)).contents
-                in_status[_idx] = t.status
-                in_actual[_idx] = t.actual_length
-                in_done[_idx] = True
-
-            cb_in = _LIBUSB_TRANSFER_CB(_on_in)
-            rx_xfer.contents.dev_handle = self._handle
-            rx_xfer.contents.flags = 0
-            rx_xfer.contents.endpoint = self.ep_in
-            rx_xfer.contents.type = _USB_TRANSFER_TYPE_BULK
-            rx_xfer.contents.timeout = timeout_ms
-            rx_xfer.contents.status = 0
-            rx_xfer.contents.length = self.pkt_size
-            rx_xfer.contents.actual_length = 0
-            rx_xfer.contents.callback = cb_in
-            rx_xfer.contents.user_data = None
-            rx_xfer.contents.buffer = ctypes.cast(rx_buf, ctypes.c_void_p)
-            rx_xfer.contents.num_iso_packets = 0
-
+            slot = pool[idx % eff_depth]
             tx_data = commands[idx]
-            tx_buf = ctypes.create_string_buffer(tx_data, len(tx_data))
-            tx_xfer = self._lib.libusb_alloc_transfer(0)
-            if not tx_xfer:
-                self._lib.libusb_free_transfer(rx_xfer)
-                raise RuntimeError("libusb_alloc_transfer(OUT) failed")
+            n_tx = len(tx_data)
+            if n_tx > self.pkt_size:
+                raise ValueError(f"CMSIS-DAP command length {n_tx} exceeds packet size {self.pkt_size}")
+            ctypes.memmove(slot["tx_ptr"], tx_data, n_tx)
+            slot["in_done"] = False
+            slot["out_done"] = False
+            slot["in_status"] = 0
+            slot["in_actual"] = 0
+            slot["out_status"] = 0
 
-            def _on_out(tp: Any, _idx: int = idx) -> None:
-                t = ctypes.cast(tp, ctypes.POINTER(LibusbTransfer)).contents
-                out_status[_idx] = t.status
-                out_done[_idx] = True
+            rx_xfer = slot["rx_xfer"]
+            rc_s = rx_xfer.contents
+            rc_s.dev_handle = self._handle
+            rc_s.endpoint = self.ep_in
+            rc_s.timeout = timeout_ms
+            rc_s.status = 0
+            rc_s.actual_length = 0
+            rc_s.length = self.pkt_size
 
-            cb_out = _LIBUSB_TRANSFER_CB(_on_out)
-            tx_xfer.contents.dev_handle = self._handle
-            tx_xfer.contents.flags = 0
-            tx_xfer.contents.endpoint = self.ep_out
-            tx_xfer.contents.type = _USB_TRANSFER_TYPE_BULK
-            tx_xfer.contents.timeout = timeout_ms
-            tx_xfer.contents.status = 0
-            tx_xfer.contents.length = len(tx_data)
-            tx_xfer.contents.actual_length = 0
-            tx_xfer.contents.callback = cb_out
-            tx_xfer.contents.user_data = None
-            tx_xfer.contents.buffer = ctypes.cast(tx_buf, ctypes.c_void_p)
-            tx_xfer.contents.num_iso_packets = 0
+            tx_xfer = slot["tx_xfer"]
+            tc_s = tx_xfer.contents
+            tc_s.dev_handle = self._handle
+            tc_s.endpoint = self.ep_out
+            tc_s.timeout = timeout_ms
+            tc_s.status = 0
+            tc_s.actual_length = 0
+            tc_s.length = n_tx
 
-            keepalive.extend((rx_buf, cb_in, tx_buf, cb_out))
-            in_xfers.append((idx, rx_xfer, rx_buf))
-            out_xfers.append((idx, tx_xfer))
-
+            in_flight.append(slot)
             rc_in = int(self._lib.libusb_submit_transfer(rx_xfer))
             if rc_in != 0:
+                slot["in_done"] = True
+                slot["out_done"] = True
+                in_flight.pop()
                 self._handle_usb_error(rc_in)
                 raise RuntimeError(f"submit IN[{idx}] failed rc={rc_in}")
             rc_out = int(self._lib.libusb_submit_transfer(tx_xfer))
             if rc_out != 0:
+                slot["out_done"] = True
                 self._lib.libusb_cancel_transfer(rx_xfer)
                 self._handle_usb_error(rc_out)
                 raise RuntimeError(f"submit OUT[{idx}] failed rc={rc_out}")
@@ -876,7 +943,6 @@ class CMSISDAPv2Client(BaseDebuggerClient):
         next_submit = 0
         next_retire = 0
         deadline = time.monotonic() + (timeout_ms / 1000.0) * 3.0 + 1.0
-        error: Optional[Exception] = None
         try:
             while next_submit < eff_depth:
                 submit_pair(next_submit)
@@ -889,42 +955,40 @@ class CMSISDAPv2Client(BaseDebuggerClient):
                 if rc < 0:
                     self._handle_usb_error(rc)
                     raise RuntimeError(f"libusb_handle_events failed rc={rc}")
-                while next_retire < total and in_done[next_retire] and out_done[next_retire]:
-                    if out_status[next_retire] != _LIBUSB_TRANSFER_COMPLETED:
-                        if out_status[next_retire] == _LIBUSB_TRANSFER_NO_DEVICE:
+                while next_retire < total:
+                    slot = pool[next_retire % eff_depth]
+                    if not (slot["in_done"] and slot["out_done"]):
+                        break
+                    if slot["out_status"] != _LIBUSB_TRANSFER_COMPLETED:
+                        if slot["out_status"] == _LIBUSB_TRANSFER_NO_DEVICE:
                             self.connected = False
-                        raise RuntimeError(f"OUT[{next_retire}] transfer status={out_status[next_retire]}")
-                    if in_status[next_retire] != _LIBUSB_TRANSFER_COMPLETED:
-                        if in_status[next_retire] == _LIBUSB_TRANSFER_NO_DEVICE:
+                        raise RuntimeError(f"OUT[{next_retire}] transfer status={slot['out_status']}")
+                    if slot["in_status"] != _LIBUSB_TRANSFER_COMPLETED:
+                        if slot["in_status"] == _LIBUSB_TRANSFER_NO_DEVICE:
                             self.connected = False
-                        raise RuntimeError(f"IN[{next_retire}] transfer status={in_status[next_retire]}")
-                    _, _, rx_buf = in_xfers[next_retire]
-                    responses[next_retire] = rx_buf.raw[: in_actual[next_retire]]
+                        raise RuntimeError(f"IN[{next_retire}] transfer status={slot['in_status']}")
+                    responses[next_retire] = slot["rx_buf"].raw[: slot["in_actual"]]
+                    in_flight.remove(slot)
                     next_retire += 1
                     if next_submit < total:
                         submit_pair(next_submit)
                         next_submit += 1
-        except Exception as exc:
-            error = exc
-            for idx, tx_xfer in out_xfers:
-                if not out_done[idx]:
-                    self._lib.libusb_cancel_transfer(tx_xfer)
-            for idx, rx_xfer, _ in in_xfers:
-                if not in_done[idx]:
-                    self._lib.libusb_cancel_transfer(rx_xfer)
+        except Exception:
+            for slot in in_flight:
+                if not slot["out_done"]:
+                    self._lib.libusb_cancel_transfer(slot["tx_xfer"])
+                if not slot["in_done"]:
+                    self._lib.libusb_cancel_transfer(slot["rx_xfer"])
             t_cancel = time.monotonic() + 0.5
             while time.monotonic() < t_cancel:
-                if all(out_done[i] for i, _ in out_xfers) and all(in_done[i] for i, _, _ in in_xfers):
+                if all(slot["out_done"] and slot["in_done"] for slot in in_flight):
                     break
                 self._lib.libusb_handle_events_timeout_completed(self._ctx, ctypes.byref(tv), None)
+            if any(not (slot["out_done"] and slot["in_done"]) for slot in in_flight):
+                # Drop references without freeing still-live transfers to prevent use-after-free
+                self._xfer_pool = []
+                self._xfer_pool_pkt_size = 0
             raise
-        finally:
-            for idx, tx_xfer in out_xfers:
-                if out_done[idx] or error is None:
-                    self._lib.libusb_free_transfer(tx_xfer)
-            for idx, rx_xfer, _ in in_xfers:
-                if in_done[idx] or error is None:
-                    self._lib.libusb_free_transfer(rx_xfer)
 
         return responses  # type: ignore[return-value]
 

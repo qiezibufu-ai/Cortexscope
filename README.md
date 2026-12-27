@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.4.5
+# CortexScope Studio v3.4.6
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.4.5-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.4.5-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.4.5_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.4.5-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.4.6-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.4.6-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.4.6_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.4.6-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.4.5_amd64.deb
+  sudo dpkg -i cortexscope_3.4.6_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.4.5-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.4.6-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/Horco/ST-Link/J-Link/WCH 调试器与串口：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -100,7 +100,12 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **103 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **106 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.4.6 更新（`libusb_transfer` 池化、按需原始流预览、GPU 窗口拖动与 Linux Chromium `--app` 独立桌面窗口）**：
+  - **后端采集减负与抗溢出 (`cmsis_dap.py` / `cmsis_dap_rtt.py`)**：`pipeline_exchange()` 池化复用 `libusb_transfer`、`ctypes` 缓冲与回调闭包（异常取消未完成时安全丢弃池引用防 UAF），`_sync_cmd()` 复用 RX 缓冲；RTT 单次读块调优至 `4096 B`（缩短 `RdOff` 提交间隔），降低 20 kHz `justfloat` 偶发断层错位概率；
+  - **原始数据预览按需开启 (`publisher.py` / `server.py` / `store.ts` / `pluginHost.ts`)**：仅在「原始数据看板」可见时向前端发送 `raw_data` Base64 分片（字节统计始终保持精确），消除平时每秒 60 次无谓编解码与 GC；
+  - **前端零公式快路径、GPU 拖动与 WebKit2GTK 降载 (`store.ts` / `pluginHost.ts` / `common.ts` / `app.css`)**：全通道为原始 `x` 时跳过双轮求值状态机；插件窗口拖动改用 `rAF` + `transform: translate3d()` 并缓存吸附区坐标消灭强制同步回流，`ResizeObserver` 按 `rAF` 合批，移除 `.snap-preview::before` 高开销毛玻璃；Canvas 使用 `alpha: false`，Linux WebKit2GTK 回退模式下将画布 DPR 限制为 `1`（正式带上 `oscilloscope.ts` DOM 缓存补丁）；
+  - **Linux Chromium `--app` 独立窗口模式 (`backend/main.py` / `linux_doctor.py`)**：自动探测 Chrome / Chromium / Edge / Brave 以无地址栏独立应用窗口启动（V8 + Skia GPU 满帧 60–90 FPS），支持 `--webkit` / `--chromium` 与 `CORTEXSCOPE_SHELL=webkit|chromium|auto` 切换，缺失或早退自动回退 GTK/WebKit2GTK。
 - **v3.4.5 更新（修复 Intel/AMD Mesa Wayland 下 WebKit2GTK 10 FPS 性能瓶颈与示波器热路径优化）**：
   - **恢复 Intel/AMD Mesa Wayland 原生 GPU DMA-BUF 合成 (`backend/main.py`)**：仅在检测到 NVIDIA 闭源驱动（`/proc/driver/nvidia/version`）且处于 Wayland 会话时默认设置 `WEBKIT_DISABLE_DMABUF_RENDERER=1`（仍可由环境变量手动覆盖），消除高分屏（如 `3200x2000 @ 90 Hz`）下强制软件渲染与 CPU `wl_shm` 拷贝导致 `WebKitWebProcess` 满载掉帧至 10 FPS 的问题；若个别老旧 GPU 驱动出现白屏，可手动加 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 启动；
   - **Canvas 与 DOM 热路径优化 (`common.ts` / `Oscilloscope.ts` / `app.css`)**：`grid()` 合并为 2 次 `stroke()` 绘制，HiDPI 画布 `devicePixelRatio` 上限为 `2` 并启用 `transform: translateZ(0)` GPU 合成层，缓存示波器时间轴 `left/width` 与触发状态文本避免每帧触发 DOM 重排，消除重复 `measureText()`。

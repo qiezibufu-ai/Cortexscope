@@ -72,6 +72,7 @@ class TelemetryHub:
             "serial": 16384,
         }
         self.raw_events: Deque[Dict[str, Any]] = deque(maxlen=256)
+        self.raw_preview_enabled: bool = True
 
     def add_sink(self, sink: Any) -> None:
         with self._sinks_lock:
@@ -163,6 +164,14 @@ class TelemetryHub:
         with self.queue_lock:
             self.event_queue.append(ev)
 
+    def set_raw_preview(self, enabled: bool) -> None:
+        with self.queue_lock:
+            self.raw_preview_enabled = bool(enabled)
+            if not self.raw_preview_enabled:
+                for buf in self.raw_rx_bufs.values():
+                    buf.clear()
+                self.raw_events.clear()
+
     def tap_raw_rx(self, source: str, chunk: bytes) -> None:
         if not chunk:
             return
@@ -170,6 +179,8 @@ class TelemetryHub:
         with self.queue_lock:
             st = self.raw_stats[source]
             st["rx_bytes"] += len(chunk)
+            if not self.raw_preview_enabled:
+                return
             buf = self.raw_rx_bufs[source]
             avail = cap - len(buf)
             if avail >= len(chunk):

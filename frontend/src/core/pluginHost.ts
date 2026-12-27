@@ -1,4 +1,4 @@
-import {state as s,on,emit,log} from './store'
+import {state as s,on,emit,log,syncRawPreview} from './store'
 import {btn,bind,q,icon,pluginIcon,esc,toast} from '../components/ModalToast'
 import {brandLogo} from '../components/BrandLogo'
 import {createPluginApi} from './pluginSdk'
@@ -67,6 +67,29 @@ let flyoutOwner:Layout|null=null
 let flyoutOpenTimer=0
 let flyoutCloseTimer=0
 let snapBarOpen=false
+let snapBarRectCache:DOMRect|null=null
+let snapBarRefreshTimer=0
+let snapZoneCache:{el:HTMLElement;rect:DOMRect;presetId:string;slotIndex:number}[]=[]
+
+function updateRawPreview(){
+ let visible=false
+ mounted.forEach((_,l)=>{if(l.kind==='monitor'&&!l.fold)visible=true})
+ syncRawPreview(visible)
+}
+
+function refreshSnapBarCache(){
+ if(!snapBarEl)return
+ snapBarRectCache=snapBarEl.getBoundingClientRect()
+ snapZoneCache=[]
+ snapBarEl.querySelectorAll<HTMLElement>('.snap-zone').forEach(zEl=>{
+  snapZoneCache.push({
+   el:zEl,
+   rect:zEl.getBoundingClientRect(),
+   presetId:zEl.dataset.preset!,
+   slotIndex:Number(zEl.dataset.slot),
+  })
+ })
+}
 
 export function markDirty(){dirty=true}
 
@@ -219,27 +242,35 @@ function renderPresetGrid(container:HTMLElement,forBar:boolean){
 }
 
 function setSnapBarVisible(visible:boolean){
+ if(visible===snapBarOpen)return
  snapBarOpen=visible
  snapBarEl.classList.toggle('visible',visible)
- if(!visible)clearPresetHover(snapBarEl)
+ clearTimeout(snapBarRefreshTimer)
+ if(visible){
+  refreshSnapBarCache()
+  // Refresh once after the 180ms slide-in transition finishes so cached rects match final coordinates
+  snapBarRefreshTimer=window.setTimeout(()=>{if(snapBarOpen)refreshSnapBarCache()},210)
+ }else{
+  clearPresetHover(snapBarEl)
+  snapBarRectCache=null
+  snapZoneCache=[]
+ }
 }
 
 function hitTestSnapBar(clientX:number,clientY:number):EdgeSnapResult|null{
- const zones=snapBarEl.querySelectorAll<HTMLElement>('.snap-zone')
+ if(!snapZoneCache.length)refreshSnapBarCache()
  let hit:EdgeSnapResult|null=null
- zones.forEach(zEl=>{
-  const r=zEl.getBoundingClientRect()
+ for(const item of snapZoneCache){
+  const r=item.rect
   const inside=clientX>=r.left&&clientX<=r.right&&clientY>=r.top&&clientY<=r.bottom
-  zEl.classList.toggle('hovered',inside)
+  item.el.classList.toggle('hovered',inside)
   if(inside&&!hit){
-   const pid=zEl.dataset.preset!
-   const idx=Number(zEl.dataset.slot)
-   const preset=SNAP_PRESETS.find(p=>p.id===pid)
-   if(preset&&preset.slots[idx]){
-    hit={rect:preset.slots[idx],presetId:pid,slotIndex:idx}
+   const preset=SNAP_PRESETS.find(p=>p.id===item.presetId)
+   if(preset&&preset.slots[item.slotIndex]){
+    hit={rect:preset.slots[item.slotIndex],presetId:item.presetId,slotIndex:item.slotIndex}
    }
   }
- })
+ }
  return hit
 }
 
@@ -563,19 +594,30 @@ function mount(l:Layout){
  const instance=m
   ?(m.builtin?m.create(contentEl,l.cfg,pluginApi) as Instance:safeWrapInstance(l.kind,contentEl,()=>m.create(contentEl,l.cfg,pluginApi)))
   :missingInstance(l.kind,contentEl)
- const observer=new ResizeObserver(()=>{instance.onResize();dirty=true})
+ let resizeRaf=0
+ const observer=new ResizeObserver(()=>{
+  if(resizeRaf)return
+  resizeRaf=requestAnimationFrame(()=>{
+   resizeRaf=0
+   instance.onResize()
+   dirty=true
+  })
+ })
  function destroy(){
+  if(resizeRaf){cancelAnimationFrame(resizeRaf);resizeRaf=0}
   observer.disconnect()
   instance.onDestroy()
   box.remove()
   tab.remove()
   mounted.delete(l)
+  updateRawPreview()
   dirty=true
  }
  mounted.set(l,{instance,box,tab,destroy})
  instance.onInit()
  instance.onChannelsChanged()
  observer.observe(box)
+ updateRawPreview()
 
  const front=()=>bringFront(l)
  function fold(){
@@ -585,6 +627,7 @@ function mount(l:Layout){
   place(l)
   front()
   rebuildSeams()
+  updateRawPreview()
  }
  function max(){
   dismissAssist()
@@ -649,12 +692,17 @@ function mount(l:Layout){
   let dragging=false
   let startX=l.x
   let startY=l.y
+  let originX=l.x
+  let originY=l.y
+  let lastClientX=startClientX
+  let lastClientY=startClientY
+  let dragRaf=0
   let snapTarget:EdgeSnapResult|null=null
 
-  bar.setPointerCapture(e.pointerId)
-  bar.onpointermove=ev=>{
-   const dxPx=ev.clientX-startClientX
-   const dyPx=ev.clientY-startClientY
+  const applyDragFrame=()=>{
+   dragRaf=0
+   const dxPx=lastClientX-startClientX
+   const dyPx=lastClientY-startClientY
    if(!dragging){
     if(Math.hypot(dxPx,dyPx)<DRAG_THRESHOLD)return
     dragging=true
@@ -671,32 +719,39 @@ function mount(l:Layout){
      startY=clamp((startClientY-stageRect.top)*100/stageRect.height-grabOffsetYPct,0,100-h)
      l.x=startX
      l.y=startY
+     place(l)
     }
+    originX=l.x
+    originY=l.y
    }
 
    const dxPct=dxPx*100/stageRect.width
    const dyPct=dyPx*100/stageRect.height
-   const relX=ev.clientX-stageRect.left
-   const relY=ev.clientY-stageRect.top
-   l.x=clamp(startX+dxPct,-l.w+15,85)
-   l.y=clamp(startY+dyPct,0,94)
-   place(l)
+   const relX=lastClientX-stageRect.left
+   const relY=lastClientY-stageRect.top
+   const nextX=clamp(startX+dxPct,-l.w+15,85)
+   const nextY=clamp(startY+dyPct,0,94)
+   l.x=nextX
+   l.y=nextY
+   // Move via GPU-composited translate3d to avoid per-frame layout/canvas reflow
+   const tx=(nextX-originX)*stageRect.width/100
+   const ty=(nextY-originY)*stageRect.height/100
+   box.style.transform=`translate3d(${tx}px,${ty}px,0)`
 
-   // Top-center Win11 Snap Layout Bar reveal/keep-open logic
-   const barRect=snapBarEl.getBoundingClientRect()
    const inCenterX=relX>=stageRect.width*0.2&&relX<=stageRect.width*0.8
    const inCenterTrigger=relY<=44&&inCenterX
-   const keepBarOpen=snapBarOpen&&relY<=108&&ev.clientX>=barRect.left-36&&ev.clientX<=barRect.right+36
+   const barRect=snapBarRectCache
+   const keepBarOpen=snapBarOpen&&relY<=108&&(!barRect||(lastClientX>=barRect.left-36&&lastClientX<=barRect.right+36))
    setSnapBarVisible(inCenterTrigger||keepBarOpen)
 
-   // Give the 0..14px top strip unconditional maximize priority (immune to snap-bar slide animation)
    if(relY<=14){
     clearPresetHover(snapBarEl)
     snapTarget=detectEdgeSnap(relX,relY,stageRect.width,stageRect.height,false)
    }else{
-    snapTarget=snapBarOpen?hitTestSnapBar(ev.clientX,ev.clientY):null
+    snapTarget=snapBarOpen?hitTestSnapBar(lastClientX,lastClientY):null
     if(!snapTarget){
-     const pointerInsideSnapBar=snapBarOpen&&ev.clientX>=barRect.left&&ev.clientX<=barRect.right&&ev.clientY>=barRect.top&&ev.clientY<=barRect.bottom
+     const curBar=snapBarRectCache
+     const pointerInsideSnapBar=snapBarOpen&&!!curBar&&lastClientX>=curBar.left&&lastClientX<=curBar.right&&lastClientY>=curBar.top&&lastClientY<=curBar.bottom
      snapTarget=detectEdgeSnap(relX,relY,stageRect.width,stageRect.height,pointerInsideSnapBar)
     }
    }
@@ -705,11 +760,20 @@ function mount(l:Layout){
    box.classList.toggle('snap-ready',!!snapTarget)
   }
 
+  bar.setPointerCapture(e.pointerId)
+  bar.onpointermove=ev=>{
+   lastClientX=ev.clientX
+   lastClientY=ev.clientY
+   if(!dragRaf)dragRaf=requestAnimationFrame(applyDragFrame)
+  }
+
   const finish=(commit:boolean)=>{
+   if(dragRaf){cancelAnimationFrame(dragRaf);dragRaf=0}
    bar.onpointermove=null
    bar.onpointerup=null
    bar.onpointercancel=null
    bar.onlostpointercapture=null
+   box.style.transform=''
    box.classList.remove('dragging','snap-ready')
    setSnapBarVisible(false)
    showPreview(null)
@@ -874,7 +938,7 @@ function clearPlugins(){
 export function host(){
  pluginApi=createPluginApi(markDirty)
  stage.innerHTML=`
-  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v3.4.5</small><h2>开始调试</h2><p>连接 CMSIS-DAP 原生、OpenOCD、J-Link 原生 DLL（20 kHz+ RTT）或高速串口并导入 ELF / SVD，开始实时变量监视与 FOC 波形分析</p>${btn('connect','PlugZap','','连接调试器','primary','支持 CMSIS-DAP v2 原生直驱（免 OpenOCD，20 kHz+ RTT）、ST-Link / OpenOCD、J-Link 原生 DLL 与高速串口')}<div class="row">${btn('elf','FileCode2','','导入 ELF 镜像','','解析 ELF / AXF 符号表与 DWARF 结构体类型')}${btn('scope','Plus','','添加示波器','','在工作区新增一个多通道实时示波器窗口')}</div></div>
+  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v3.4.6</small><h2>开始调试</h2><p>连接 CMSIS-DAP 原生、OpenOCD、J-Link 原生 DLL（20 kHz+ RTT）或高速串口并导入 ELF / SVD，开始实时变量监视与 FOC 波形分析</p>${btn('connect','PlugZap','','连接调试器','primary','支持 CMSIS-DAP v2 原生直驱（免 OpenOCD，20 kHz+ RTT）、ST-Link / OpenOCD、J-Link 原生 DLL 与高速串口')}<div class="row">${btn('elf','FileCode2','','导入 ELF 镜像','','解析 ELF / AXF 符号表与 DWARF 结构体类型')}${btn('scope','Plus','','添加示波器','','在工作区新增一个多通道实时示波器窗口')}</div></div>
   <div class="stage-seams"></div>
   <div class="snap-preview" hidden></div>
   <div class="snap-bar"></div>
@@ -896,6 +960,7 @@ export function host(){
  bind(stage,{connect:()=>emit('connect'),elf:()=>emit('open-elf'),scope:()=>openPlugin('scope')})
  on('tile',tile)
  on('clear-plugins',clearPlugins)
+ on('sync-raw-preview',updateRawPreview)
  on('channels',()=>{mounted.forEach(x=>x.instance.onChannelsChanged());dirty=true})
  on('plugins-files',()=>{void syncExternalPlugins(s.userPlugins)})
  on('restore',()=>{
@@ -917,6 +982,7 @@ export function host(){
   })
   empty()
   rebuildSeams()
+  updateRawPreview()
  })
  on('status',()=>{dirty=true})
  on('theme',()=>{dirty=true})

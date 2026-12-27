@@ -611,6 +611,9 @@ class CortexScopeServer:
                 payload["warning"] = warning
             await self._send_json(ws, payload)
 
+        elif cmd == "set_raw_preview":
+            self.hub.set_raw_preview(bool(data.get("enabled", False)))
+
         elif cmd == "start_stream":
             await self.broadcast_json(await loop.run_in_executor(None, self.streams.start_stream, data))
 

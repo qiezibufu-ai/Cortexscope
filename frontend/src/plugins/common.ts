@@ -17,11 +17,13 @@ export function grid(c:Ctx,w:number,h:number){
  c.stroke()
  line(c,themeColors.gridMid,0,Math.round(h/2)+.5,w,Math.round(h/2)+.5)
 }
+const IS_LINUX_WEBKIT=typeof navigator!=='undefined'&&/Linux/.test(navigator.userAgent)&&/AppleWebKit/.test(navigator.userAgent)&&!/Chrome|Chromium|Edg/.test(navigator.userAgent)
+const targetDpr=()=>IS_LINUX_WEBKIT?1:Math.min(devicePixelRatio||1,2)
 export function chart(root:HTMLElement,cfg:Config){
  root.innerHTML='<div class="tools"></div><canvas></canvas>'
- const tools=q('.tools',root),canvas=q<HTMLCanvasElement>('canvas',root),c=canvas.getContext('2d')!
+ const tools=q('.tools',root),canvas=q<HTMLCanvasElement>('canvas',root),c=(canvas.getContext('2d',{alpha:false})||canvas.getContext('2d'))!
  let w=0,h=0,ratio=0
- function resize(){w=canvas.clientWidth;h=canvas.clientHeight;ratio=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);c.setTransform(ratio,0,0,ratio,0,0)}
+ function resize(){w=canvas.clientWidth;h=canvas.clientHeight;ratio=targetDpr();canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);c.setTransform(ratio,0,0,ratio,0,0)}
  function pick(key:string,index=0,label='',optional=false){
  const all=channels()
  if(!cfg[key]&&(!optional||cfg[key]===undefined)&&all[index])cfg[key]=all[index].chId
@@ -31,7 +33,7 @@ export function chart(root:HTMLElement,cfg:Config){
  const field=(key:string,label:string,value:number|string)=>`<label>${label}<input title="${label}" name="${key}" type="${typeof value==='number'?'number':'text'}" step="any" value="${esc(cfg[key]??value)}"></label>`
  function life(setup:()=>void,draw:(c:Ctx,w:number,h:number)=>void,change:(key:string)=>void=()=>{}):Instance{
  tools.onchange=e=>{const a=e.target as HTMLInputElement;if(a.name){cfg[a.name]=a.value;change(a.name)}}
- return {onInit:resize,onChannelsChanged:setup,onResize:resize,onRender(){if(ratio!==Math.min(devicePixelRatio||1,2))resize();if(!w||!h)return
+ return {onInit:resize,onChannelsChanged:setup,onResize:resize,onRender(){if(ratio!==targetDpr())resize();if(!w||!h)return
  c.fillStyle=themeColors.bg;c.fillRect(0,0,w,h);c.save();draw(c,w,h);c.restore()
  },onDestroy(){root.replaceChildren()}}
  }

@@ -26,7 +26,7 @@ class CMSISDAPNativeRTTStreamSource(BaseStreamSource):
         ram_start: int = 0x20000000,
         ram_size: int = 0x20000,
         poll_idle_s: float = 0.0005,
-        read_chunk_bytes: int = 8192,
+        read_chunk_bytes: int = 4096,
         discard_backlog: bool = True,
     ):
         super().__init__(f"CMSIS-DAP Native RTT (Ch{int(channel)})")

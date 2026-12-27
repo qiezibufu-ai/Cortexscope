@@ -983,9 +983,9 @@ p { color: var(--jb-text-muted); margin: 0 0 20px; line-height: 1.5; }
 .window.snapping {
   transition: left .16s cubic-bezier(.2,.8,.2,1), top .16s cubic-bezier(.2,.8,.2,1), width .16s cubic-bezier(.2,.8,.2,1), height .16s cubic-bezier(.2,.8,.2,1);
 }
-.window.dragging { z-index: 9100 !important; }
+.window.dragging { z-index: 9100 !important; will-change: transform; }
 .window.dragging .frame {
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.42);
   border-color: var(--jb-border-strong);
 }
 .window.snap-ready { opacity: .88; }
@@ -1066,7 +1066,6 @@ p { color: var(--jb-text-muted); margin: 0 0 20px; line-height: 1.5; }
   border-radius: 8px;
   background: rgba(53, 116, 240, 0.18);
   border: 1.5px solid rgba(84, 138, 247, 0.78);
-  backdrop-filter: blur(8px);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 

@@ -10,8 +10,11 @@ import json
 import multiprocessing
 import os
 import secrets
+import shutil
 import signal
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -467,6 +470,116 @@ def _should_disable_webkit_dmabuf() -> bool:
     )
 
 
+def discover_linux_chromium() -> Optional[str]:
+    """Return the first installed Chromium-family browser binary on Linux for `--app` mode."""
+    if not sys.platform.startswith("linux"):
+        return None
+    for name in (
+        "google-chrome-stable",
+        "google-chrome",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge-stable",
+        "microsoft-edge",
+        "brave-browser",
+    ):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _build_linux_chromium_app_cmd(
+    chromium_bin: str,
+    url: str,
+    profile_dir: Path,
+    width: int,
+    height: int,
+) -> list[str]:
+    return [
+        chromium_bin,
+        f"--app={url}",
+        f"--user-data-dir={profile_dir}",
+        f"--window-size={width},{height}",
+        "--class=CortexScope",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-background-timer-throttling",
+        "--ozone-platform-hint=auto",
+    ]
+
+
+def _run_linux_chromium_app(
+    chromium_bin: str,
+    url: str,
+    win_state: dict,
+    stop_event: threading.Event,
+    httpd: ThreadingHTTPServer,
+    server: CortexScopeServer,
+) -> bool:
+    """Launch a standalone frameless-tab Chromium `--app` window (V8 + Skia GPU).
+
+    Returns True when the app window ran normally and closed cleanly; returns False
+    if Chromium exited non-zero rapidly so caller can fall back to WebKit2GTK.
+    """
+    base_profile = Path.home() / ".cortexscope" / "chromium_app_profile"
+    tmp_ctx: Optional[tempfile.TemporaryDirectory[str]] = None
+    try:
+        base_profile.mkdir(parents=True, exist_ok=True)
+        if (base_profile / "SingletonLock").exists():
+            tmp_ctx = tempfile.TemporaryDirectory(prefix="cortexscope-chrome-")
+            profile_dir = Path(tmp_ctx.name)
+        else:
+            profile_dir = base_profile
+    except OSError:
+        tmp_ctx = tempfile.TemporaryDirectory(prefix="cortexscope-chrome-")
+        profile_dir = Path(tmp_ctx.name)
+
+    cmd = _build_linux_chromium_app_cmd(
+        chromium_bin,
+        url,
+        profile_dir,
+        int(win_state.get("width", 1440)),
+        int(win_state.get("height", 900)),
+    )
+    t_start = time.monotonic()
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()
+        return False
+
+    def _forward_sig(_signum, _frame) -> None:
+        stop_event.set()
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+    prev_int = signal.signal(signal.SIGINT, _forward_sig)
+    prev_term = signal.signal(signal.SIGTERM, _forward_sig)
+    try:
+        rc = proc.wait()
+    finally:
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+        if tmp_ctx is not None:
+            try:
+                tmp_ctx.cleanup()
+            except OSError:
+                pass
+
+    if rc != 0 and (time.monotonic() - t_start) < 2.0:
+        return False
+    stop_event.set()
+    httpd.shutdown()
+    server.shutdown()
+    return True
+
+
 def _sanitize_frozen_linux_gtk_env() -> None:
     """Strip PyInstaller GTK/GIO runtime-hook overrides when host runtime data is used."""
     if os.name == "nt" or not getattr(sys, "frozen", False):
@@ -501,10 +614,10 @@ def _sanitize_frozen_linux_gtk_env() -> None:
 def main() -> int:
     _sanitize_frozen_linux_gtk_env()
     try:
-        setup_logging(version="3.4.5")
+        setup_logging(version="3.4.6")
     except OSError:
         pass
-    parser = argparse.ArgumentParser(description="CortexScope Studio v3.4.5")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v3.4.6")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--browser", action="store_true", help="Serve UI locally and open it in the default web browser")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
@@ -512,6 +625,8 @@ def main() -> int:
     parser.add_argument("--elf", type=str, default="", help="ELF/AXF file to auto-parse on startup")
     parser.add_argument("--workspace", type=str, default="", help="Workspace name to auto-load on startup")
     parser.add_argument("--self-test", action="store_true", help="Verify startup/imports/ports and exit 0")
+    parser.add_argument("--webkit", action="store_true", help="Force GTK/WebKit2GTK desktop shell on Linux")
+    parser.add_argument("--chromium", action="store_true", help="Force Chromium --app standalone desktop window on Linux")
     args = parser.parse_args()
 
     web_dir = _get_web_dir()
@@ -534,7 +649,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v3.4.5] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v3.4.6] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -548,14 +663,14 @@ def main() -> int:
     if use_win_chrome:
         params["chrome"] = "win"
     url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
-    print(f"[CortexScope v3.4.5] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    print(f"[CortexScope v3.4.6] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v3.4.5] SELF-TEST OK", flush=True)
+        print("[CortexScope v3.4.6] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
@@ -570,13 +685,30 @@ def main() -> int:
     if not sys.platform.startswith("win") and sys.platform != "darwin":
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             print(
-                "[CortexScope v3.4.5] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
+                "[CortexScope v3.4.6] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
                 flush=True,
             )
             _serve_until_interrupt(stop_event, httpd, server)
             return 0
 
     is_linux_wayland = sys.platform.startswith("linux") and bool(os.environ.get("WAYLAND_DISPLAY"))
+    win_state = _load_window_state()
+    if sys.platform.startswith("linux"):
+        shell_pref = os.environ.get("CORTEXSCOPE_SHELL", "auto").strip().lower()
+        use_chromium = not args.webkit and shell_pref != "webkit" and (
+            args.chromium or shell_pref in ("", "auto", "chromium")
+        )
+        if use_chromium:
+            chromium_bin = discover_linux_chromium()
+            if chromium_bin:
+                print(f"[CortexScope v3.4.6] Desktop shell: chromium-app ({chromium_bin})", flush=True)
+                if _run_linux_chromium_app(chromium_bin, url, win_state, stop_event, httpd, server):
+                    return 0
+                print(
+                    "[CortexScope v3.4.6] Chromium --app exited early; falling back to GTK/WebKit2GTK.",
+                    flush=True,
+                )
+
     if _should_disable_webkit_dmabuf():
         # Avoid WebKit2GTK 4.1 blank-window / GBM buffer bugs on proprietary NVIDIA Wayland
         os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
@@ -586,7 +718,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v3.4.5] Desktop shell unavailable ({exc}); falling back to browser mode.",
+                f"[CortexScope v3.4.6] Desktop shell unavailable ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)
@@ -597,10 +729,9 @@ def main() -> int:
         server.shutdown()
         raise
 
-    win_state = _load_window_state()
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v3.4.5",
+        title="CortexScope Studio v3.4.6",
         url=url,
         width=win_state["width"],
         height=win_state["height"],
@@ -683,7 +814,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v3.4.5] pywebview failed to start ({exc}); falling back to browser mode.",
+                f"[CortexScope v3.4.6] pywebview failed to start ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)

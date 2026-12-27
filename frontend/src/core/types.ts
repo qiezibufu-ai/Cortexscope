@@ -135,6 +135,7 @@ export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_s
 {cmd:'set_ownership_mode';mode:OwnershipMode}|
 {cmd:'start_serial';serial_port:string;baudrate:number;protocol:Protocol;channels?:string[];sample_rate_hz?:number}|
 {cmd:'send_raw';target:RawSource;data:string;is_hex?:boolean;append_crlf?:boolean}|
+{cmd:'set_raw_preview';enabled:boolean}|
 {cmd:'import_plugin';path?:string;filename?:string;content?:string}|{cmd:'delete_plugin';filename:string}|
 {cmd:'reconnect_all';ocd?:{interface:string;target:string;speed_khz:number};conn?:{driver:Driver;host?:string;port?:number;speed_khz?:number;device?:string;ownership_mode?:OwnershipMode};was_sampling?:boolean}|
 {cmd:'set_watch';vars:Spec[]}|{cmd:'start_sampling';rate:number}|({cmd:'write_var';value:number;reqId?:number}&Spec)|

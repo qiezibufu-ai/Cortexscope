@@ -132,6 +132,12 @@ function resetRawDecoders(source:RawSource|'all'='all'){
  rawDecoders.delete(`${source}:rx`)
  rawDecoders.delete(`${source}:tx`)
 }
+let lastRawPreview:boolean|null=null
+export function syncRawPreview(enabled:boolean){
+ if(!s.online||lastRawPreview===enabled)return
+ lastRawPreview=enabled
+ send({cmd:'set_raw_preview',enabled})
+}
 let rawChunkSeq=1
 let rawFeedBytes=0
 const RAW_FEED_MAX_CHUNKS=1500
@@ -506,6 +512,41 @@ function sampleRow(kind:1|2|3,t:number,vals:Float64Array,raws:BigUint64Array|nul
  else s.watchSampleCount++
  s.dataVersion++
 
+ // Zero-formula fast path: skip 2-pass peer evaluation state machine when every channel is raw `x`
+ let allIdentity=true
+ for(let i=0;i<n;i++){
+  if(list[i].formula!=='x'){allIdentity=false;break}
+ }
+ if(allIdentity){
+  if(kind===1){
+   for(let i=0;i<n;i++){
+    const w=list[i] as WatchVar
+    const y=vals[i]
+    w.value=y
+    w.lastCalc=y
+    w.rawBits=(raws&&!(Number.isNaN(y)&&raws[i]===0n))?raws[i]:undefined
+    w.buf.push(t,y)
+    if(Number.isFinite(y)){
+     if(y<w.min)w.min=y
+     if(y>w.max)w.max=y
+    }
+   }
+  }else{
+   for(let i=0;i<n;i++){
+    const c=list[i]
+    const y=vals[i]
+    c.value=y
+    c.lastCalc=y
+    c.buf.push(t,y)
+    if(Number.isFinite(y)){
+     if(y<c.min)c.min=y
+     if(y>c.max)c.max=y
+    }
+   }
+  }
+  return
+ }
+
  if(!rowEvalState||rowEvalState.length<n)rowEvalState=new Uint8Array(n)
  else rowEvalState.fill(0,0,n)
  rowEvalActive=true;rowEvalKind=kind;rowEvalT=t;rowEvalRaw=vals;rowEvalCount=n
@@ -850,10 +891,12 @@ export function start(){
  let startupDone=false
  client.addEventListener('open',()=>{
   s.online=true
+  lastRawPreview=null
   send({cmd:'get_env'})
   send({cmd:'list_workspaces'})
   send({cmd:'list_plugins'})
   send({cmd:'list_recordings'})
+  emit('sync-raw-preview')
   if(s.watch.length)watch(specs())
   if(!startupDone){
    startupDone=true
@@ -864,6 +907,7 @@ export function start(){
  })
  client.addEventListener('close',()=>{
   resetRawDecoders('all')
+  lastRawPreview=null
   if(s.online)fail('本地服务已断开，正在重连')
   s.online=s.live=s.ocd=s.sampling=false
   s.actualWatchHz=0;s.actualStreamHz=0;s.actualSerialHz=0;s.streamReqFs=0;s.serialReqFs=0
