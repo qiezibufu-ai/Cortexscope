@@ -3,6 +3,7 @@ import {csv} from '../core/exportCsv'
 import {btn,bind,q,icon,options,modal,input,tipAttr} from './ModalToast'
 import {brandLogo} from './BrandLogo'
 import {openSaveWorkspaceModal,openWorkspaceManager,initWorkspaceExport} from './WorkspaceModal'
+import {THEMES,applyTheme,getThemeId,syncNativeChromeTheme,type ThemeId} from '../core/theme'
 
 export function titleBar(){
  const h=q('header')
@@ -10,7 +11,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v2.9.2</small>
+   <small>v2.10.0</small>
   </div>
   <button id="conn" class="tb-chip"${tipAttr('点击展开调试器连接与高速数据流设置。')}></button>
   <i></i>
@@ -27,6 +28,7 @@ export function titleBar(){
   ${btn('csv','Download','','CSV','','导出采样记录为带 UTF-8 BOM 的 CSV 文件')}
   ${btn('save','Save','','','','保存当前变量监视表、插件布局与连接参数为工作区')}
   ${btn('load','FolderOpen','','','','工作区管理：加载、重命名、导入、导出或删除已保存的工作区')}
+  ${btn('themeBtn','Palette','','','','切换界面主题：JetBrains Dark / Light / Classic Darcula / Arctic Nord')}
   <div id="win" hidden>
    ${btn('min','Minus','最小化')}
    ${btn('max','Maximize2','最大化')}
@@ -97,7 +99,45 @@ export function titleBar(){
   csv:()=>modal('导出 CSV',`<select name="type"${tipAttr('导出前会自动冻结当前环形缓冲区快照，防止采样线程覆盖正在写入的行。')}><option value="watch">Watch · SWD</option><option value="stream">RTT 高速流</option><option value="serial">串口 COM</option></select>`,d=>csv(d.type as 'watch'|'stream'|'serial'),'导出'),
   save:()=>openSaveWorkspaceModal(),
   load:()=>openWorkspaceManager(),
+  themeBtn:()=>toggleThemeMenu(),
  })
+
+ let themeMenu:HTMLElement|null=null
+ function closeThemeMenu(){
+  if(themeMenu){themeMenu.remove();themeMenu=null}
+  document.removeEventListener('pointerdown',onDocPointerDown,true)
+  document.removeEventListener('keydown',onDocKeyDown)
+ }
+ function onDocPointerDown(e:PointerEvent){
+  if(!themeMenu)return
+  const tb=q('[data-id="themeBtn"]',h)
+  if(themeMenu.contains(e.target as Node)||tb.contains(e.target as Node))return
+  closeThemeMenu()
+ }
+ function onDocKeyDown(e:KeyboardEvent){
+  if(e.key==='Escape')closeThemeMenu()
+ }
+ function toggleThemeMenu(){
+  if(themeMenu){closeThemeMenu();return}
+  const cur=getThemeId()
+  const tb=q('[data-id="themeBtn"]',h)
+  const rect=tb.getBoundingClientRect()
+  const m=document.createElement('div')
+  m.className='theme-menu'
+  m.innerHTML=THEMES.map(t=>`<button type="button" class="theme-item${t.id===cur?' active':''}" data-theme-id="${t.id}"><span class="theme-swatches">${t.swatches.map(c=>`<i style="background:${c}"></i>`).join('')}</span><span class="theme-meta"><strong>${t.label}</strong><small>${t.desc}</small></span><span class="theme-check">${t.id===cur?icon('Check',13):''}</span></button>`).join('')
+  m.style.top=Math.round(rect.bottom+6)+'px'
+  m.style.right=Math.max(8,Math.round(window.innerWidth-rect.right))+'px'
+  document.body.append(m)
+  m.querySelectorAll<HTMLButtonElement>('[data-theme-id]').forEach(b=>{
+   b.onclick=()=>{
+    applyTheme(b.dataset.themeId as ThemeId)
+    closeThemeMenu()
+   }
+  })
+  themeMenu=m
+  document.addEventListener('pointerdown',onDocPointerDown,true)
+  document.addEventListener('keydown',onDocKeyDown)
+ }
 
  initWorkspaceExport()
 
@@ -116,6 +156,7 @@ export function titleBar(){
   q('#win').hidden=true
   window.__onWindowState=applyMaxState
   api.is_maximized().then(applyMaxState)
+  syncNativeChromeTheme()
  }
 
  if(window.pywebview)desktop()

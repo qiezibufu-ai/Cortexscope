@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v2.9.2
+# CortexScope Studio v2.10.0
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v2.9.2-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v2.9.2-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_2.9.2_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v2.9.2-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v2.10.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v2.10.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_2.10.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v2.10.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_2.9.2_amd64.deb
+  sudo dpkg -i cortexscope_2.10.0_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v2.9.2-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v2.10.0-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -90,7 +90,10 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `backend/`：异步 WebSocket 调度器、硬件驱动抽象层、智能内存合包、ELF/SVD 解析、OpenOCD 启动器与 `pywebview` 无边框窗口壳。
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
-- **45 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.10.0 更新（多厂商 Cortex-M 芯片支持与 4 套原生联动主题）**：
+  - **多厂商 ARM Cortex-M 支持**：新增 `backend/targets/`（`cortex_m_generic`、`gd32f1x`、`gd32f3x`、`gd32f4x`、`gd32e5x`、`at32f4xx`、`apm32_mm32` 7 个内置 OpenOCD 目标脚本并随发行包分发），扩展 `openocd_launcher.py` 自动扫描并按 11+ 厂商分组展示 OpenOCD 内置的 Cortex-M 目标（GD32 / AT32 / RP2040 / RP2350 / nRF / NXP / SAM / TI / Infineon 等）与 `~/.cortexscope/targets/` 自定义 `.cfg`（排除非 Cortex-M 脚本）；同步扩展 `svd_parser.py` 自动扫描 Keil MDK / ARM CMSIS Packs 及扩展各芯片默认 SRAM 范围。
+  - **4 套主题切换与原生标题栏/Canvas 全量联动**：新增 `frontend/src/core/theme.ts` 与标题栏主题选择器（**JetBrains Dark / JetBrains Light / Classic Darcula / Arctic Nord**，自动记忆并持久化），完整 Token 化 `app.css` 语义色板；所有内置 Canvas 插件、曲线调色板及外部插件 SDK `api.theme` 实时响应主题切换；`WinChrome.cs` 新增 `SetTheme(...)` 同步 Windows 原生 DWM 深浅色与右上角自绘控制按钮。
 - **v2.9.2 更新（侧边栏收放动效、悬停详细提示与一键清空工作区插件）**：
   - **全量侧边栏/抽屉收放动效**：左侧工具窗口 `<aside>`（`inert` + 宽度/透明度滑入滑出）、顶部监视表 `#watch`（拖动分隔条自动禁用过渡防拖影）、CPU 内核寄存器栏 `#cpu`、底部日志抽屉 `<footer>`、右侧折叠停靠栏 `#dock` 与高级 RTT `<details>` 均加入 JetBrains 风格平滑过渡动画与图标旋转指示，并适配 `prefers-reduced-motion`；
   - **界面去括号化与悬停详述卡片**：新增全局 Popover 工具提示组件 `#jb-tip`（位于 `<dialog>` top-layer 之上、自动贴边防遮挡），移除 `openocd_tcl`、协议下拉、`轮询 ms`、标题栏与欢迎页等处的括号说明，改为鼠标悬停显示详细多行说明（下拉框切换后提示内容实时更新）；

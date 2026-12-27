@@ -40,7 +40,7 @@ function symbol(c:SymbolNode):Branch{
 }
 function tree(r:HTMLElement,svd:boolean){
  const id=svd?'svd':'elf'
- r.innerHTML=`${svd?`<div class="row"><select class="svd-quick"${tipAttr('从本机已发现的 CMSIS-SVD 文件中快速选择并解析外设寄存器。')}><option value="">选择本机 STM32CubeCLT SVD...</option></select></div>`:''}<div class="row"><input class="path" placeholder="${id.toUpperCase()} 本机路径" list="list-${id}">${btn('browse','FolderOpen','浏览')}<button data-id="parse" class="primary">解析</button></div><datalist id="list-${id}"></datalist><div class="row search">${icon('Search')}<input type="search" placeholder="搜索${svd?'外设、寄存器、位域':'符号、成员、数组'}"></div><div class="tree"></div>`
+ r.innerHTML=`${svd?`<div class="row"><select class="svd-quick"${tipAttr('从本机已发现的 CMSIS-SVD 文件中快速选择并解析外设寄存器。')}><option value="">选择本机 CMSIS-SVD 文件...</option></select></div>`:''}<div class="row"><input class="path" placeholder="${id.toUpperCase()} 本机路径" list="list-${id}">${btn('browse','FolderOpen','浏览')}<button data-id="parse" class="primary">解析</button></div><datalist id="list-${id}"></datalist><div class="row search">${icon('Search')}<input type="search" placeholder="搜索${svd?'外设、寄存器、位域':'符号、成员、数组'}"></div><div class="tree"></div>`
  const path=input('.path',r),search=input('[type=search]',r),view=q('.tree',r),expanded=new Set<Branch>()
  let roots:Branch[]=[]
  if(svd){
@@ -49,8 +49,8 @@ function tree(r:HTMLElement,svd:boolean){
   on('env',()=>{
    const files=s.env!.svd_files
    q('datalist',r).innerHTML=files.map(f=>`<option value="${esc(f.path)}">${esc(f.name)}</option>`).join('')
-   quick.innerHTML='<option value="">选择本机 STM32CubeCLT SVD...</option>'+files.map(f=>`<option value="${esc(f.path)}">${esc(f.name)}</option>`).join('')
-   quick.dataset.tip=`本机已自动发现 ${files.length} 个 SVD 文件。\n支持环境变量 CORTEXSCOPE_SVD_DIR 与 ~/.cortexscope/svd/ 目录。`
+   quick.innerHTML='<option value="">选择本机 CMSIS-SVD 文件...</option>'+files.map(f=>`<option value="${esc(f.path)}">${esc(f.name)}</option>`).join('')
+   quick.dataset.tip=`本机已自动发现 ${files.length} 个 SVD 文件。\n自动扫描：STM32CubeCLT、Keil ARM Packs、CORTEXSCOPE_SVD_DIR 与 ~/.cortexscope/svd/。`
   })
  }
  bind(r,{
@@ -140,7 +140,14 @@ function targetRamDefaults(target:string):{start:string;size:string}|null{
  const t=target.toLowerCase()
  if(t.includes('stm32h7'))return {start:'0x24000000',size:'0x80000'}
  if(t.includes('stm32g4'))return {start:'0x20000000',size:'0x8000'}
- if(t.includes('stm32f1'))return {start:'0x20000000',size:'0x5000'}
+ if(t.includes('stm32f1')||t.includes('gd32f1'))return {start:'0x20000000',size:'0x5000'}
+ if(t.includes('gd32e23'))return {start:'0x20000000',size:'0x2000'}
+ if(t.includes('gd32f3')||t.includes('gd32f4')||t.includes('gd32e5'))return {start:'0x20000000',size:'0x20000'}
+ if(t.includes('at32'))return {start:'0x20000000',size:'0x18000'}
+ if(t.includes('rp2040')||t.includes('rp2350'))return {start:'0x20000000',size:'0x40000'}
+ if(t.includes('nrf52')||t.includes('nrf53')||t.includes('nrf91'))return {start:'0x20000000',size:'0x10000'}
+ if(t.includes('lpc17')||t.includes('lpc40'))return {start:'0x10000000',size:'0x8000'}
+ if(t.includes('cortex_m_generic')||t.includes('apm32')||t.includes('mm32'))return {start:'0x20000000',size:'0x8000'}
  if(t.includes('stm32f4'))return {start:'0x20000000',size:'0x20000'}
  if(t.includes('stm32f0')||t.includes('stm32g0'))return {start:'0x20000000',size:'0x2000'}
  return null
@@ -153,7 +160,27 @@ function connection(r:HTMLElement){
    const value=cfg[key]??def
    return `<label${tipAttr(tip)}>${label}${opts?`<select name="${key}">${opts.map(o=>`<option value="${esc(o)}" ${String(o)===String(value)?'selected':''}>${esc(optLabels?.[o]||o)}</option>`).join('')}</select>`:`<input name="${key}" value="${esc(value)}" ${placeholder?`placeholder="${esc(placeholder)}"`:''} ${typeof def==='number'?'type="number" min="0"':''}>`}</label>`
   }
+  const targetList=s.env?.targets||[]
   const targets=s.env?.stm32_targets||[]
+  const curTarget=String(cfg.target??'stm32f4x')
+  const buildTargetSelect=()=>{
+   if(targetList.length){
+    const groups=new Map<string,{id:string;label:string}[]>()
+    let hasCur=false
+    for(const t of targetList){
+     if(t.id===curTarget)hasCur=true
+     let arr=groups.get(t.vendor)
+     if(!arr){arr=[];groups.set(t.vendor,arr)}
+     arr.push({id:t.id,label:t.label})
+    }
+    const extra=!hasCur&&curTarget?`<option value="${esc(curTarget)}" selected>${esc(curTarget)}</option>`:''
+    return `<select name="target">${extra}${Array.from(groups.entries()).map(([vendor,items])=>`<optgroup label="${esc(vendor)}">${items.map(it=>`<option value="${esc(it.id)}" ${it.id===curTarget?'selected':''}>${esc(it.label)}</option>`).join('')}</optgroup>`).join('')}</select>`
+   }
+   if(targets.length){
+    return `<select name="target">${targets.map(o=>`<option value="${esc(o)}" ${o===curTarget?'selected':''}>${esc(o)}</option>`).join('')}</select>`
+   }
+   return `<input name="target" value="${esc(curTarget)}">`
+  }
   const serialEntries=s.env?.serial_ports||[]
   const ports=serialEntries.map(p=>p.device)
   const portLabels=Object.fromEntries(serialEntries.map(p=>[p.device,p.description&&p.description!==p.device?`${p.device} — ${p.description}`:p.device]))
@@ -204,7 +231,7 @@ function connection(r:HTMLElement){
 
   r.innerHTML=`<h4${tipAttr('管理本地 OpenOCD 进程生命周期，默认优先使用安装包内置的 xPack OpenOCD v0.12.0-7。')}>OpenOCD 调试器 ${ocdSrcBadge}${btn('env','RefreshCw','','','','重新扫描本机 OpenOCD、SVD、串口与目标脚本')}</h4>
    ${field('接口','iface','cmsis-dap',['cmsis-dap','stlink','jlink'],undefined,'','选择调试探针类型：DAPLink / CMSIS-DAP、ST-Link 或 J-Link。')}
-   ${field('目标','target','stm32f4x',targets.length?targets:undefined,undefined,'','选择 OpenOCD 目标配置文件（自动扫描 scripts/target 下 stm32*.cfg）。')}
+   <label${tipAttr('选择 OpenOCD 目标配置文件。\n支持 STM32、GD32、AT32、APM32/MM32、RP2040/2350、nRF、NXP、SAM、TI、Infineon 等 Cortex-M 芯片。\n可将自定义 .cfg 放入 ~/.cortexscope/targets/ 后刷新环境。')}>目标${buildTargetSelect()}</label>
    ${field('SWD kHz','speed',4000,undefined,undefined,'','SWD 时钟频率（kHz）。推荐 4000 kHz；线缆较长或干扰大时可降至 1000–2000 kHz。')}
    <button data-id="ocd"></button>
    <h4>SWD 调试器</h4>

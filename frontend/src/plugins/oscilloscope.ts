@@ -1,5 +1,6 @@
 import type {PluginManifest,StreamChannel} from '../core/types'
 import {find,channels} from '../core/store'
+import {themeColors} from '../core/theme'
 import {Trigger} from '../core/trigger'
 import {snapshot} from '../core/exportCsv'
 import {btn,bind,q,drag,fmt,esc,icon} from '../components/ModalToast'
@@ -374,13 +375,13 @@ export const scope:PluginManifest={
    const actSt=statsByTrace[activeIdx]
    if(Number.isFinite(actSt.min)&&Number.isFinite(actSt.max))lastActMid=(actSt.min+actSt.max)/2
    const stacked=p.ymode==='Stacked'&&data.length>1
-   const amber='#e09953'
+   const amber=themeColors.orange
 
    if(stacked){
     const laneH=h/data.length
     data.forEach((a,idx)=>{
      const st=statsByTrace[idx],top=idx*laneH
-     if(idx>0)line(c,'#393b40',0,top+.5,w,top+.5)
+     if(idx>0)line(c,themeColors.border,0,top+.5,w,top+.5)
      const lRange=Math.max((st.max-st.min)*.65,1e-6),lMid=(st.max+st.min)/2
      const y=(v:number)=>top+laneH/2-(v-lMid)*(laneH-6)/(2*lRange)
      c.save();c.beginPath();c.rect(0,top,w,laneH);c.clip()
@@ -415,7 +416,7 @@ export const scope:PluginManifest={
    let hud2=''
    if(p.cursor==='1'){
     c.setLineDash([5,4])
-    cursors.forEach((a,i)=>{const col=i%2?amber:'#46a2b8';if(i<2){line(c,col,a*w,0,a*w,h);text(c,i?'B':'A',a*w+3,h-6,col)}else line(c,col,0,a*h,w,a*h)})
+    cursors.forEach((a,i)=>{const col=i%2?amber:themeColors.cyan;if(i<2){line(c,col,a*w,0,a*w,h);text(c,i?'B':'A',a*w+3,h-6,col)}else line(c,col,0,a*h,w,a*h)})
     c.setLineDash([])
     const dt=Math.abs(cursors[0]-cursors[1])*span
     const vScale=stacked?(2*range*data.length):2*range
@@ -425,12 +426,12 @@ export const scope:PluginManifest={
    const singleLine=hud2?hud1+'   '+hud2:hud1
    if(c.measureText(singleLine).width+16<=w-10){
     const bw=c.measureText(singleLine).width+14,bx=Math.max(4,w-bw-4)
-    c.fillStyle='#2b2d30f0';c.fillRect(bx,3,bw,18);c.strokeStyle='#4e5157';c.lineWidth=1;c.strokeRect(bx+.5,3.5,bw-1,17)
+    c.fillStyle=themeColors.hudBg;c.fillRect(bx,3,bw,18);c.strokeStyle=themeColors.borderStrong;c.lineWidth=1;c.strokeRect(bx+.5,3.5,bw-1,17)
     text(c,singleLine,bx+bw-7,16,active.color,'right')
    }else{
     const lines=hud2?[hud1,hud2]:[hud1]
     const maxW=Math.max(...lines.map(l=>c.measureText(l).width))+14,bx=Math.max(4,w-maxW-4)
-    c.fillStyle='#2b2d30f0';c.fillRect(bx,3,maxW,lines.length*15+6);c.strokeStyle='#4e5157';c.lineWidth=1;c.strokeRect(bx+.5,3.5,maxW-1,lines.length*15+5)
+    c.fillStyle=themeColors.hudBg;c.fillRect(bx,3,maxW,lines.length*15+6);c.strokeStyle=themeColors.borderStrong;c.lineWidth=1;c.strokeRect(bx+.5,3.5,maxW-1,lines.length*15+5)
     lines.forEach((l,i)=>text(c,l,bx+maxW-7,16+i*15,i?amber:active.color,'right'))
    }
   },()=>reset())

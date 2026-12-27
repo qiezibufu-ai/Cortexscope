@@ -1,4 +1,5 @@
 import {channels,find} from '../core/store'
+import {themeColors} from '../core/theme'
 import type {Config,Instance} from '../core/types'
 import {q,esc,options} from '../components/ModalToast'
 export const tau=Math.PI*2
@@ -6,12 +7,12 @@ export type Ctx=CanvasRenderingContext2D
 export function line(c:Ctx,color:string,x:number,y:number,X:number,Y:number,width=1){
  c.beginPath();c.strokeStyle=color;c.lineWidth=width;c.moveTo(x,y);c.lineTo(X,Y);c.stroke()
 }
-export function text(c:Ctx,t:string,x:number,y:number,color='#868a91',align:CanvasTextAlign='left',size=11){
+export function text(c:Ctx,t:string,x:number,y:number,color=themeColors.textMuted,align:CanvasTextAlign='left',size=11){
  c.fillStyle=color;c.textAlign=align;c.font=size+'px "JetBrains Mono", Consolas, monospace';c.fillText(t,x,y)
 }
 export function grid(c:Ctx,w:number,h:number){
- for(let i=1;i<10;i++)line(c,'#2b2d30',Math.round(w*i/10)+.5,0,Math.round(w*i/10)+.5,h)
- for(let i=1;i<8;i++)line(c,i===4?'#3c3f41':'#2b2d30',0,Math.round(h*i/8)+.5,w,Math.round(h*i/8)+.5)
+ for(let i=1;i<10;i++)line(c,themeColors.grid,Math.round(w*i/10)+.5,0,Math.round(w*i/10)+.5,h)
+ for(let i=1;i<8;i++)line(c,i===4?themeColors.gridMid:themeColors.grid,0,Math.round(h*i/8)+.5,w,Math.round(h*i/8)+.5)
 }
 export function chart(root:HTMLElement,cfg:Config){
  root.innerHTML='<div class="tools"></div><canvas></canvas>'
@@ -28,7 +29,7 @@ export function chart(root:HTMLElement,cfg:Config){
  function life(setup:()=>void,draw:(c:Ctx,w:number,h:number)=>void,change:(key:string)=>void=()=>{}):Instance{
  tools.onchange=e=>{const a=e.target as HTMLInputElement;if(a.name){cfg[a.name]=a.value;change(a.name)}}
  return {onInit:resize,onChannelsChanged:setup,onResize:resize,onRender(){if(ratio!==devicePixelRatio)resize();if(!w||!h)return
- c.fillStyle='#1e1f22';c.fillRect(0,0,w,h);c.save();draw(c,w,h);c.restore()
+ c.fillStyle=themeColors.bg;c.fillRect(0,0,w,h);c.save();draw(c,w,h);c.restore()
  },onDestroy(){root.replaceChildren()}}
  }
  return {tools,canvas,pick,field,select,life}

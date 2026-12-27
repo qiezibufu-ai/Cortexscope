@@ -1,6 +1,7 @@
 import {channels, find, state as s, log, writeCoalesced} from './store'
 import {chart, line, text, grid, trail} from '../plugins/common'
 import {fmt, esc, toast} from '../components/ModalToast'
+import {themeColors} from './theme'
 import type {ChannelSnapshot, PluginAPI, WatchVar} from './types'
 
 export const PLUGIN_SDK_VERSION = '2.8.0'
@@ -47,24 +48,7 @@ function toSnapshot(c: ReturnType<typeof channels>[number]): ChannelSnapshot {
   }
 }
 
-export const PLUGIN_THEME = {
-  bg: '#1e1f22',
-  panel: '#2b2d30',
-  elevated: '#26282e',
-  border: '#393b40',
-  borderStrong: '#4e5157',
-  text: '#dfe1e5',
-  textSecondary: '#bcbec4',
-  textMuted: '#868a91',
-  blue: '#3574f0',
-  blueSoft: '#548af7',
-  green: '#6aab73',
-  orange: '#e09953',
-  cyan: '#2aacb8',
-  red: '#db5c5c',
-  purple: '#c77dbb',
-  palette: ['#56a8f5', '#6aab73', '#e09953', '#db5c5c', '#c77dbb', '#2aacb8', '#d5b778', '#86a5ff'],
-}
+export const PLUGIN_THEME = themeColors
 
 export function createPluginApi(markDirty: () => void): PluginAPI {
   const api: PluginAPI = {

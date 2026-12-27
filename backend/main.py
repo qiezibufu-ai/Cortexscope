@@ -286,6 +286,29 @@ class WindowAPI:
         if self._window:
             self._window.destroy()
 
+    def set_theme(
+        self,
+        is_dark: bool,
+        bg_rgb: int,
+        border_rgb: int,
+        hover_rgb: int,
+        pressed_rgb: int,
+        glyph_rgb: int,
+        glyph_inactive_rgb: int,
+    ) -> bool:
+        if self._chrome is None or not hasattr(self._chrome, "SetTheme"):
+            return False
+        self._chrome.SetTheme(
+            bool(is_dark),
+            int(bg_rgb),
+            int(border_rgb),
+            int(hover_rgb),
+            int(pressed_rgb),
+            int(glyph_rgb),
+            int(glyph_inactive_rgb),
+        )
+        return True
+
     ELF_FILE_TYPES = ("ELF AXF Firmware (*.elf;*.axf)", "All files (*.*)")
     SVD_FILE_TYPES = ("CMSIS SVD Files (*.svd)", "All files (*.*)")
     WORKSPACE_FILE_TYPES = ("CortexScope Workspace (*.json)", "All files (*.*)")
@@ -413,7 +436,7 @@ def _serve_until_interrupt(stop_event: threading.Event, httpd: ThreadingHTTPServ
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CortexScope Studio v2.9.2")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v2.10.0")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--browser", action="store_true", help="Serve UI locally and open it in the default web browser")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
@@ -443,7 +466,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2.9.2] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v2.10.0] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -457,14 +480,14 @@ def main() -> int:
     if use_win_chrome:
         params["chrome"] = "win"
     url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
-    print(f"[CortexScope v2.9.2] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    print(f"[CortexScope v2.10.0] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v2.9.2] SELF-TEST OK", flush=True)
+        print("[CortexScope v2.10.0] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
@@ -479,7 +502,7 @@ def main() -> int:
     if not sys.platform.startswith("win") and sys.platform != "darwin":
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             print(
-                "[CortexScope v2.9.2] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
+                "[CortexScope v2.10.0] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
                 flush=True,
             )
             _serve_until_interrupt(stop_event, httpd, server)
@@ -490,7 +513,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v2.9.2] Desktop shell unavailable ({exc}); falling back to browser mode.",
+                f"[CortexScope v2.10.0] Desktop shell unavailable ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)
@@ -504,7 +527,7 @@ def main() -> int:
     win_state = _load_window_state()
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v2.9.2",
+        title="CortexScope Studio v2.10.0",
         url=url,
         width=win_state["width"],
         height=win_state["height"],
@@ -580,7 +603,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v2.9.2] pywebview failed to start ({exc}); falling back to browser mode.",
+                f"[CortexScope v2.10.0] pywebview failed to start ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)

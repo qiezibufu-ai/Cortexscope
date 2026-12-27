@@ -245,6 +245,7 @@ def build_exe() -> None:
         "--paths", str(ROOT),
         "--add-data", f"{WEB_DIST}{sep}web_dist",
         "--add-data", f"{ROOT / 'firmware_snippets'}{sep}firmware_snippets",
+        "--add-data", f"{ROOT / 'backend' / 'targets'}{sep}targets",
         "--collect-all", "webview",
         "--collect-all", "elftools",
         "--hidden-import", "serial.tools.list_ports",

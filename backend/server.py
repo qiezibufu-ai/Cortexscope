@@ -39,7 +39,7 @@ from backend.memory_packer import (
     MemoryPacker,
     WatchItemSpec,
 )
-from backend.openocd_launcher import OpenOCDLauncher, _is_port_open, discover_openocd_with_source, list_stm32_targets
+from backend.openocd_launcher import OpenOCDLauncher, USER_TARGETS_DIR, _is_port_open, discover_openocd_with_source, list_stm32_targets, list_targets
 from backend.protocol import FRAME_TYPE_SERIAL_STREAM, encode_stream_batch, encode_watch_batch
 from backend.svd_parser import SVDParser, discover_svd_files
 
@@ -850,6 +850,8 @@ class CortexScopeServer:
                 "openocd_path": ocd,
                 "openocd_source": ocd_source,
                 "stm32_targets": list_stm32_targets(ocd),
+                "targets": list_targets(ocd),
+                "targets_dir": str(USER_TARGETS_DIR),
                 "svd_files": discover_svd_files(),
                 "serial_ports": list_serial_ports(),
                 "jlink_dll": discover_jlink_dll(),

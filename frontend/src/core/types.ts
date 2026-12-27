@@ -119,7 +119,8 @@ export interface PluginManifest{
  sourceUrl?:string
  create:(root:HTMLElement,cfg:Config,api?:PluginAPI)=>Partial<Instance>|Instance
 }
-export interface Env{stm32_targets:string[];svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;openocd_source?:'bundled'|'env'|'system'|'missing';jlink_dll:string|null}
+export interface TargetInfo{id:string;vendor:string;label:string;source:'openocd'|'builtin'|'user'}
+export interface Env{stm32_targets:string[];targets?:TargetInfo[];targets_dir?:string;svd_files:{name:string;path:string}[];serial_ports:{device:string;description:string}[];openocd_path:string|null;openocd_source?:'bundled'|'env'|'system'|'missing';jlink_dll:string|null}
 export type Driver='openocd_tcl'|'openocd_telnet'|'gdb_rsp'|'jlink'
 export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text'
 export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'stop_serial'|'openocd_stop'|'read_registers'|'list_workspaces'|'list_plugins'|'open_plugins_dir'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'}|
@@ -165,6 +166,7 @@ declare global{
     is_maximized():Promise<boolean>
     minimize():Promise<void>
     close():Promise<void>
+    set_theme?(isDark:boolean,bg:number,border:number,hover:number,pressed:number,glyph:number,glyphInactive:number):Promise<boolean>
     pick_elf_file():Promise<string>
     pick_svd_file():Promise<string>
     pick_workspace_file():Promise<string>

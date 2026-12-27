@@ -1,5 +1,6 @@
 import type {PluginManifest} from '../core/types'
 import {find} from '../core/store'
+import {themeColors} from '../core/theme'
 import {markDirty} from '../core/pluginHost'
 import {chart,tau,grid,line,text} from './common'
 import {fmt} from '../components/ModalToast'
@@ -115,7 +116,7 @@ export const fft:PluginManifest={
       }
      }
     }
-    if(cachedBad||!cachedMag){text(c,cachedBad||'等待数据',10,20,'#e09953');return}
+    if(cachedBad||!cachedMag){text(c,cachedBad||'等待数据',10,20,themeColors.orange);return}
     const m=cachedMag,rate=cachedRate,hz=rate/n,k=cachedK
     const db=p.scale!=='Linear'
     const amp=(a:number)=>db?20*Math.log10(Math.max(a,1e-10)):a
@@ -133,8 +134,8 @@ export const fft:PluginManifest={
        const fx=fe*mult
        if(fx<rate/2){
         const x=w*(fx/(rate/2))
-        line(c,mult===1?'#6aab7388':'#e0995366',x,42,x,h-18)
-        text(c,`${mult}×fe`,x+2,52,mult===1?'#6aab73':'#e09953')
+        line(c,mult===1?themeColors.greenSoft:themeColors.orangeSoft,x,42,x,h-18)
+        text(c,`${mult}×fe`,x+2,52,mult===1?themeColors.green:themeColors.orange)
        }
       }
       c.restore()
@@ -145,8 +146,8 @@ export const fft:PluginManifest={
     for(let i=0;i<m.length;i++){
      c.lineTo(w*i/m.length,h-(h-47)*Math.max(0,(amp(m[i])-bottom)/(top-bottom||1)))
     }
-    c.lineTo(w,h);c.strokeStyle='#3574f0';c.lineWidth=1.6;c.stroke();c.fillStyle='#3574f02b';c.fill()
-    text(c,`Peak ${fmt(cachedPeakFreq,2)} Hz  ${fmt(cachedTop,2)} ${db?'dB':''}   Δf ${fmt(hz,2)} Hz   Fs ${fmt(rate,1)} Hz`,9,17,'#56a8f5','left',12)
+    c.lineTo(w,h);c.strokeStyle=themeColors.blue;c.lineWidth=1.6;c.stroke();c.fillStyle=themeColors.blueFill;c.fill()
+    text(c,`Peak ${fmt(cachedPeakFreq,2)} Hz  ${fmt(cachedTop,2)} ${db?'dB':''}   Δf ${fmt(hz,2)} Hz   Fs ${fmt(rate,1)} Hz`,9,17,themeColors.palette[0],'left',12)
     const hText=[2,3,4,5,6,7,8].filter(i=>k&&k*i<m.length).sort((a,b)=>m[k*b]-m[k*a]).slice(0,3)
      .map(i=>`H${i} ${fmt(i*k*hz,1)}Hz (${db?fmt(amp(m[k*i])-top,1)+' dBc':fmt(m[k*i],3)})`).join('   ')
     text(c,hText,9,35)

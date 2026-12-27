@@ -7,7 +7,9 @@ import {watchTable} from './components/WatchTable'
 import {logs} from './components/LogDrawer'
 import {statusBar} from './components/StatusBar'
 import {initTooltips} from './components/ModalToast'
+import {initTheme} from './core/theme'
 
+initTheme()
 initTooltips()
 titleBar()
 sidebar()

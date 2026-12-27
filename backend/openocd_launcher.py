@@ -14,7 +14,9 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Callable, Deque, List, Optional
+from typing import Callable, Deque, Dict, List, Optional
+
+USER_TARGETS_DIR = Path.home() / ".cortexscope" / "targets"
 
 _PROBE_LOST_SUBSTRINGS = (
     "libusb_error_no_device",
@@ -126,6 +128,119 @@ def discover_openocd_scripts(openocd_exe: Optional[str]) -> Optional[Path]:
     return None
 
 
+def discover_builtin_targets_dir() -> Optional[Path]:
+    """Return path to built-in multi-vendor Cortex-M OpenOCD target configs."""
+    candidates: List[Path] = []
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "targets")
+        candidates.append(Path(sys.executable).resolve().parent / "targets")
+    candidates.append(Path(__file__).resolve().parent / "targets")
+    for c in candidates:
+        if c.is_dir():
+            return c
+    return None
+
+
+def _classify_openocd_target(rel_posix: str) -> Optional[str]:
+    """Classify an OpenOCD target/*.cfg relative path into a Cortex-M vendor group, or None to exclude."""
+    stem = rel_posix[:-4] if rel_posix.lower().endswith(".cfg") else rel_posix
+    low = stem.lower()
+    base = low.rsplit("/", 1)[-1]
+    if base.endswith("_common") or base in ("swj-dp", "vd_cortex_m", "gd32vf103", "at32ap7000"):
+        return None
+    if base.startswith("stm32"):
+        return "STMicroelectronics (STM32)"
+    if base.startswith("gd32"):
+        return "GigaDevice (GD32)"
+    if low.startswith("artery/") or base.startswith("at32"):
+        return "Artery (AT32)"
+    if base.startswith(("nrf51", "nrf52", "nrf53", "nrf91")):
+        return "Nordic (nRF)"
+    if base in ("rp2040", "rp2350"):
+        return "Raspberry Pi (RP2xxx)"
+    if base.startswith(("lpc8", "lpc11", "lpc12", "lpc13", "lpc17", "lpc18", "lpc40", "lpc43")) or base in ("klx", "kx", "ke0x", "imxrt"):
+        return "NXP (LPC / Kinetis / i.MX RT)"
+    if base.startswith(("at91sam3", "at91sam4", "at91samd", "at91samg", "atsame5", "atsaml1", "atsamv")):
+        return "Microchip / Atmel (SAM)"
+    if base.startswith(("ti_mspm0", "ti_msp432", "ti_cc13", "ti_cc26", "ti_cc32")):
+        return "TI (MSPM0 / MSP432 / CC)"
+    if base.startswith(("xmc1", "xmc4", "psoc4", "psoc5lp", "psoc6")):
+        return "Infineon / Cypress"
+    if base in ("efm32", "numicro", "numicro_m4") or base.startswith("max326"):
+        return "其他 Cortex-M"
+    return None
+
+
+_VENDOR_ORDER = (
+    "STMicroelectronics (STM32)",
+    "GigaDevice (GD32)",
+    "Artery (AT32)",
+    "国产 / 通用 Cortex-M",
+    "Nordic (nRF)",
+    "Raspberry Pi (RP2xxx)",
+    "NXP (LPC / Kinetis / i.MX RT)",
+    "Microchip / Atmel (SAM)",
+    "TI (MSPM0 / MSP432 / CC)",
+    "Infineon / Cypress",
+    "其他 Cortex-M",
+    "自定义目标",
+)
+
+_BUILTIN_TARGET_META: Dict[str, tuple[str, str]] = {
+    "gd32f1x": ("GigaDevice (GD32)", "gd32f1x · F10x / F20x"),
+    "gd32f3x": ("GigaDevice (GD32)", "gd32f3x · F30x / F3x0"),
+    "gd32f4x": ("GigaDevice (GD32)", "gd32f4x · F4xx"),
+    "gd32e5x": ("GigaDevice (GD32)", "gd32e5x · E5xx / G5xx"),
+    "at32f4xx": ("Artery (AT32)", "at32f4xx · F403A–F437"),
+    "cortex_m_generic": ("国产 / 通用 Cortex-M", "cortex_m_generic · 通用 RAM/RTT"),
+    "apm32_mm32": ("国产 / 通用 Cortex-M", "apm32_mm32 · APM32 / MM32 / HK32 / HC32"),
+}
+
+
+def list_targets(openocd_exe: Optional[str] = None) -> List[Dict[str, str]]:
+    """List multi-vendor Cortex-M targets grouped cleanly for UI selection."""
+    entries: Dict[str, Dict[str, str]] = {}
+
+    builtin_dir = discover_builtin_targets_dir()
+    if builtin_dir is not None:
+        for p in sorted(builtin_dir.glob("*.cfg")):
+            tid = p.stem
+            vendor, label = _BUILTIN_TARGET_META.get(tid, ("国产 / 通用 Cortex-M", tid))
+            entries[tid] = {"id": tid, "vendor": vendor, "label": label, "source": "builtin"}
+
+    exe = openocd_exe or discover_openocd()
+    scripts = discover_openocd_scripts(exe)
+    if scripts is not None and (scripts / "target").is_dir():
+        target_root = scripts / "target"
+        for p in sorted(target_root.rglob("*.cfg")):
+            rel = p.relative_to(target_root).as_posix()
+            vendor = _classify_openocd_target(rel)
+            if not vendor:
+                continue
+            tid = rel[:-4]
+            if tid not in entries:
+                label = tid.rsplit("/", 1)[-1] if "/" in tid else tid
+                entries[tid] = {"id": tid, "vendor": vendor, "label": label, "source": "openocd"}
+    else:
+        for tid in ("stm32f1x", "stm32f4x", "stm32g4x", "stm32h7x"):
+            entries.setdefault(tid, {"id": tid, "vendor": "STMicroelectronics (STM32)", "label": tid, "source": "openocd"})
+
+    if USER_TARGETS_DIR.is_dir():
+        for p in sorted(USER_TARGETS_DIR.glob("*.cfg")):
+            if p.name.startswith("."):
+                continue
+            tid = f"user/{p.stem}"
+            entries[tid] = {"id": tid, "vendor": "自定义目标", "label": p.stem, "source": "user"}
+
+    rank = {v: i for i, v in enumerate(_VENDOR_ORDER)}
+    return sorted(
+        entries.values(),
+        key=lambda e: (rank.get(e["vendor"], len(_VENDOR_ORDER)), e["label"].lower()),
+    )
+
+
 def list_stm32_targets(openocd_exe: Optional[str] = None) -> List[str]:
     exe = openocd_exe or discover_openocd()
     scripts = discover_openocd_scripts(exe)
@@ -133,6 +248,37 @@ def list_stm32_targets(openocd_exe: Optional[str] = None) -> List[str]:
         return ["stm32f1x", "stm32f4x", "stm32g4x", "stm32h7x"]
     targets = sorted(p.stem for p in (scripts / "target").glob("stm32*.cfg"))
     return targets or ["stm32f1x", "stm32f4x", "stm32g4x", "stm32h7x"]
+
+
+def _resolve_target_args(target: str) -> tuple[List[str], Optional[str]]:
+    """Safely resolve a target id into extra OpenOCD `-s`/`-f` args, or return an error message."""
+    raw = str(target or "").strip().replace("\\", "/")
+    if not raw or ".." in raw.split("/") or raw.startswith("/") or (len(raw) >= 2 and raw[1] == ":"):
+        return [], f"无效的目标名称：{target}"
+    cfg_rel = raw if raw.lower().endswith(".cfg") else f"{raw}.cfg"
+
+    if cfg_rel.startswith("user/"):
+        name = cfg_rel[5:]
+        if not name or "/" in name or name.startswith("."):
+            return [], f"无效的自定义目标：{target}"
+        root = USER_TARGETS_DIR.resolve()
+        candidate = root / name
+        if candidate.parent != root or not candidate.is_file():
+            return [], f"未找到自定义目标脚本：{candidate}"
+        return ["-s", str(root), "-f", name], None
+
+    if "/" not in cfg_rel:
+        if USER_TARGETS_DIR.is_dir():
+            user_cand = USER_TARGETS_DIR.resolve() / cfg_rel
+            if user_cand.is_file():
+                return ["-s", str(USER_TARGETS_DIR.resolve()), "-f", cfg_rel], None
+        builtin_dir = discover_builtin_targets_dir()
+        if builtin_dir is not None:
+            b_cand = builtin_dir.resolve() / cfg_rel
+            if b_cand.is_file():
+                return ["-s", str(builtin_dir.resolve()), "-f", cfg_rel], None
+
+    return ["-f", f"target/{cfg_rel}"], None
 
 
 class OpenOCDLauncher:
@@ -230,7 +376,9 @@ class OpenOCDLauncher:
             "jlink": "interface/jlink.cfg",
         }
         iface_cfg = interface_cfg_map.get(interface.lower(), "interface/cmsis-dap.cfg")
-        target_name = target if target.endswith(".cfg") else f"{target}.cfg"
+        target_args, target_err = _resolve_target_args(target)
+        if target_err:
+            return {"running": False, "error": target_err}
         scripts = discover_openocd_scripts(exe)
 
         cmd = [exe]
@@ -239,7 +387,7 @@ class OpenOCDLauncher:
         cmd += [
             "-f", iface_cfg,
             "-c", "transport select swd",
-            "-f", f"target/{target_name}",
+            *target_args,
             "-c", f"adapter speed {int(speed_khz)}",
             "-c", f"tcl port {int(tcl_port)}",
             "-c", f"telnet port {int(telnet_port)}",

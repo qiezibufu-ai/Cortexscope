@@ -125,6 +125,20 @@ class TestSVDParser(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_discover_svd_keil_pack_layout(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svd_file = Path(tmpdir) / "Arm" / "Packs" / "GigaDevice" / "GD32F4xx_DFP" / "3.0.0" / "SVD" / "GD32F4xx.svd"
+            svd_file.parent.mkdir(parents=True)
+            svd_file.write_text("<device><name>GD32F4xx</name><peripherals/></device>", encoding="utf-8")
+            with patch.dict(os.environ, {"LOCALAPPDATA": tmpdir}):
+                files = discover_svd_files()
+            self.assertTrue(any(f["name"] == "GD32F4xx" and f["path"] == str(svd_file) for f in files))
+
 
 if __name__ == "__main__":
     unittest.main()

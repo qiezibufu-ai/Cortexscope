@@ -82,6 +82,15 @@ namespace CortexScope
             public int CornerW;
         }
 
+        private bool _isDark = true;
+        private int _borderBgr = JB_BORDER_BGR;
+        private Color _panelBg = JbPanelBg;
+        private Color _border = JbBorder;
+        private Color _hover = JbHover;
+        private Color _pressed = JbPressed;
+        private Color _glyph = JbGlyph;
+        private Color _glyphInactive = JbGlyphInactive;
+
         private readonly Form _form;
         private readonly Control _webview;
         private readonly int _titleHeightDip;
@@ -221,7 +230,7 @@ namespace CortexScope
             _titleHeightDip = titleHeightDip;
             _btnWidthDip = btnWidthDip;
 
-            _form.BackColor = JbPanelBg;
+            _form.BackColor = _panelBg;
             _webview.Dock = DockStyle.None;
 
             MethodInfo setStyle = typeof(Control).GetMethod("SetStyle", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -318,6 +327,40 @@ namespace CortexScope
             return _hitTestCount;
         }
 
+        private static Color ColorFromRgb(int rgb)
+        {
+            return Color.FromArgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        }
+
+        private static int RgbToBgr(int rgb)
+        {
+            int r = (rgb >> 16) & 0xFF;
+            int g = (rgb >> 8) & 0xFF;
+            int b = rgb & 0xFF;
+            return (b << 16) | (g << 8) | r;
+        }
+
+        public void SetTheme(bool isDark, int bgRgb, int borderRgb, int hoverRgb, int pressedRgb, int glyphRgb, int glyphInactiveRgb)
+        {
+            if (Handle == IntPtr.Zero) return;
+            Action act = () =>
+            {
+                _isDark = isDark;
+                _panelBg = ColorFromRgb(bgRgb);
+                _border = ColorFromRgb(borderRgb);
+                _borderBgr = RgbToBgr(borderRgb);
+                _hover = ColorFromRgb(hoverRgb);
+                _pressed = ColorFromRgb(pressedRgb);
+                _glyph = ColorFromRgb(glyphRgb);
+                _glyphInactive = ColorFromRgb(glyphInactiveRgb);
+                _form.BackColor = _panelBg;
+                ApplyDwmStyles();
+                _form.Invalidate(true);
+            };
+            if (_form.InvokeRequired) _form.Invoke(act);
+            else act();
+        }
+
         private uint GetDpi()
         {
             if (Handle == IntPtr.Zero) return 96;
@@ -328,11 +371,11 @@ namespace CortexScope
         private void ApplyDwmStyles()
         {
             if (Handle == IntPtr.Zero) return;
-            int dark = 1;
+            int dark = _isDark ? 1 : 0;
             DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, 4);
             int corner = DWMWCP_ROUND;
             DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, 4);
-            int border = JB_BORDER_BGR;
+            int border = _borderBgr;
             DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref border, 4);
             MARGINS m = new MARGINS { cxLeftWidth = 0, cxRightWidth = 0, cyTopHeight = 1, cyBottomHeight = 0 };
             DwmExtendFrameIntoClientArea(Handle, ref m);
@@ -427,7 +470,7 @@ namespace CortexScope
             int stripLeft = Math.Max(0, clientW - stripW);
 
             Graphics g = e.Graphics;
-            using (SolidBrush bgBrush = new SolidBrush(JbPanelBg))
+            using (SolidBrush bgBrush = new SolidBrush(_panelBg))
             {
                 g.FillRectangle(bgBrush, 0, 0, clientW, titleH);
             }
@@ -444,14 +487,16 @@ namespace CortexScope
                 {
                     Color fill = ht == HTCLOSE
                         ? (pressed ? JbClosePressed : JbCloseHover)
-                        : (pressed ? JbPressed : JbHover);
+                        : (pressed ? _pressed : _hover);
                     using (SolidBrush b = new SolidBrush(fill))
                     {
                         g.FillRectangle(b, r);
                     }
                 }
 
-                Color glyphColor = (hovered || pressed) ? Color.White : (_isActive ? JbGlyph : JbGlyphInactive);
+                Color glyphColor = (hovered || pressed)
+                    ? (ht == HTCLOSE ? Color.White : (_isDark ? Color.White : _glyph))
+                    : (_isActive ? _glyph : _glyphInactive);
                 float cx = r.Left + r.Width / 2f;
                 float cy = r.Top + r.Height / 2f;
                 float penW = Math.Max(1.0f, (float)scale);
@@ -498,8 +543,8 @@ namespace CortexScope
                 }
             }
 
-            // Bottom hairline aligned with HTML header border-bottom (#393b40)
-            using (Pen borderPen = new Pen(JbBorder, 1f))
+            // Bottom hairline aligned with HTML header border-bottom
+            using (Pen borderPen = new Pen(_border, 1f))
             {
                 g.DrawLine(borderPen, stripLeft, titleH - 1, clientW, titleH - 1);
             }

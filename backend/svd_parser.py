@@ -91,6 +91,10 @@ def discover_svd_files() -> List[Dict[str, str]]:
         patterns += [
             r"C:\ST\STM32CubeCLT_*\STMicroelectronics_CMSIS_SVD\*.svd",
             r"C:\Program Files\STMicroelectronics\**\*.svd",
+            r"%LOCALAPPDATA%\Arm\Packs\*\*\*\SVD\*.svd",
+            r"%LOCALAPPDATA%\Arm\Packs\*\*\*\*.svd",
+            r"C:\Keil_v5\ARM\PACK\*\*\*\SVD\*.svd",
+            r"C:\Keil_v5\ARM\SVD\*\*.svd",
         ]
     else:
         patterns += [
@@ -99,11 +103,14 @@ def discover_svd_files() -> List[Dict[str, str]]:
             "/opt/STMicroelectronics/**/*.svd",
             "/usr/share/cmsis-svd/**/*.svd",
             "/usr/local/share/cmsis-svd/**/*.svd",
+            str(Path.home() / ".cache" / "arm" / "packs" / "*" / "*" / "*" / "SVD" / "*.svd"),
+            str(Path.home() / ".local" / "share" / "cmsis-svd" / "**" / "*.svd"),
             str(Path.home() / "STM32CubeCLT*" / "**" / "*.svd"),
         ]
     found: Dict[str, str] = {}
     for pattern in patterns:
-        for path in glob.glob(pattern, recursive=True):
+        expanded = os.path.expandvars(os.path.expanduser(pattern))
+        for path in glob.glob(expanded, recursive=("**" in expanded)):
             p = Path(path)
             if p.is_file():
                 found.setdefault(p.stem, str(p))

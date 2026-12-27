@@ -314,7 +314,7 @@ class TestProtocolAndServer(unittest.TestCase):
         if not _get_winchrome_dll().is_file():
             self.skipTest("WinChrome.dll not built in this environment")
         wc = _load_winchrome()
-        for name in ("Attach", "IsMaximized", "ToggleMaximize", "Minimize", "StartDrag"):
+        for name in ("Attach", "IsMaximized", "ToggleMaximize", "Minimize", "StartDrag", "SetTheme"):
             self.assertTrue(hasattr(wc, name), f"Missing WinChrome.{name}")
 
     def test_cross_platform_discovery_and_window_api_safety(self):
@@ -1094,6 +1094,47 @@ class TestProtocolAndServer(unittest.TestCase):
                 self.assertTrue(p_ab.exists())
                 self.assertEqual(sent[0]["type"], "plugin_deleted")
                 self.assertEqual(sent[0]["filename"], "a.b.js")
+
+    def test_multivendor_targets_and_winchrome_theme(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend.openocd_launcher import list_targets, _resolve_target_args
+        from backend.main import WindowAPI
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            user_dir = Path(tmpdir)
+            (user_dir / "my_custom_m4.cfg").write_text("# custom cfg\n", encoding="utf-8")
+            with patch("backend.openocd_launcher.USER_TARGETS_DIR", user_dir):
+                targets = list_targets()
+                ids = {t["id"] for t in targets}
+                for expected in ("cortex_m_generic", "gd32f1x", "gd32f3x", "gd32f4x", "gd32e5x", "at32f4xx", "apm32_mm32", "user/my_custom_m4"):
+                    self.assertIn(expected, ids, f"Missing target {expected}")
+                self.assertNotIn("gd32vf103", ids)
+                self.assertNotIn("at32ap7000", ids)
+
+                # Resolve builtin / user / traversal guard
+                args_b, err_b = _resolve_target_args("gd32f4x")
+                self.assertIsNone(err_b)
+                self.assertEqual(args_b[-2:], ["-f", "gd32f4x.cfg"])
+                args_u, err_u = _resolve_target_args("user/my_custom_m4")
+                self.assertIsNone(err_u)
+                self.assertEqual(args_u[-2:], ["-f", "my_custom_m4.cfg"])
+                _, err_bad = _resolve_target_args("../etc/passwd")
+                self.assertIsNotNone(err_bad)
+
+        # WindowAPI.set_theme safely returns False when no WinChrome attached, and forwards args when attached
+        api = WindowAPI()
+        self.assertFalse(api.set_theme(False, 0xF2F3F5, 0xD3D5DB, 0xE3E5EA, 0xD3D6DD, 0x2F333A, 0x8E9299))
+        calls = []
+
+        class MockChrome:
+            def SetTheme(self, *args):
+                calls.append(args)
+
+        api.set_chrome(MockChrome())
+        self.assertTrue(api.set_theme(False, 0xF2F3F5, 0xD3D5DB, 0xE3E5EA, 0xD3D6DD, 0x2F333A, 0x8E9299))
+        self.assertEqual(calls, [(False, 0xF2F3F5, 0xD3D5DB, 0xE3E5EA, 0xD3D6DD, 0x2F333A, 0x8E9299)])
 
 
 if __name__ == "__main__":

@@ -5,6 +5,13 @@ import {compile} from './mathExpr'
 import {toast} from '../components/ModalToast'
 
 export const palette=['#56a8f5','#6aab73','#e09953','#db5c5c','#c77dbb','#2aacb8','#d5b778','#86a5ff']
+export function recolorChannels(nextPalette:string[]){
+ palette.splice(0,palette.length,...nextPalette)
+ s.watch.forEach((c,i)=>{c.color=palette[i%palette.length]})
+ s.streams.forEach((c,i)=>{c.color=palette[i%palette.length]})
+ s.serialStreams.forEach((c,i)=>{c.color=palette[(i+4)%palette.length]})
+ s.dataVersion++
+}
 export const labels='ia,ib,ic,id,iq,theta_e,ta,tb'
 
 export const state={
