@@ -48,6 +48,7 @@ class GDBRSPClient(BaseDebuggerClient):
         self.sock: Optional[socket.socket] = None
         self.no_ack_mode = False
         self._buf = bytearray()
+        self._buf_pos = 0
 
     @staticmethod
     def _checksum(data: str) -> str:
@@ -55,12 +56,19 @@ class GDBRSPClient(BaseDebuggerClient):
 
     def _read_byte(self) -> int:
         assert self.sock is not None
-        while not self._buf:
+        while self._buf_pos >= len(self._buf):
+            self._buf.clear()
+            self._buf_pos = 0
             chunk = self.sock.recv(4096)
             if not chunk:
                 raise ConnectionError("GDB RSP socket closed by peer")
             self._buf.extend(chunk)
-        return self._buf.pop(0)
+        b = self._buf[self._buf_pos]
+        self._buf_pos += 1
+        if self._buf_pos >= len(self._buf):
+            self._buf.clear()
+            self._buf_pos = 0
+        return b
 
     def send_packet(self, data: str) -> str:
         if self.sock is None:
@@ -75,8 +83,12 @@ class GDBRSPClient(BaseDebuggerClient):
                     self.sock.sendall(packet)
                     ack = self._read_byte()
                 if ack == ord("$"):
-                    # Server omitted '+' unexpectedly; keep '$' in buffer
-                    self._buf.insert(0, ack)
+                    # Server omitted '+' unexpectedly; keep '$' unread in buffer
+                    if self._buf_pos > 0:
+                        self._buf_pos -= 1
+                        self._buf[self._buf_pos] = ack
+                    else:
+                        self._buf.insert(0, ack)
 
             # Seek packet start '$'
             while True:
@@ -111,6 +123,7 @@ class GDBRSPClient(BaseDebuggerClient):
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.sock = sock
             self._buf.clear()
+            self._buf_pos = 0
             self.no_ack_mode = False
 
             # Request no-ack mode; only enable after server confirms OK
@@ -136,6 +149,7 @@ class GDBRSPClient(BaseDebuggerClient):
                 pass
         self.sock = None
         self._buf.clear()
+        self._buf_pos = 0
         self.no_ack_mode = False
         self.connected = False
 

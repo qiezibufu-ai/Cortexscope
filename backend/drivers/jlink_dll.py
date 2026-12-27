@@ -1,4 +1,4 @@
-"""64-bit aware Segger J-Link Native DLL driver."""
+"""64-bit aware Segger J-Link Native DLL driver with optional RTT & register support."""
 
 from __future__ import annotations
 
@@ -7,9 +7,31 @@ import ctypes.util
 import glob
 import os
 import sys
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from .base import BaseDebuggerClient, DebuggerCapabilities
+
+JLINKARM_RTTERMINAL_CMD_START = 0
+JLINKARM_RTTERMINAL_CMD_STOP = 1
+JLINKARM_RTTERMINAL_CMD_GETDESC = 2
+JLINKARM_RTTERMINAL_CMD_GETNUMBUF = 3
+JLINKARM_RTTERMINAL_DIR_UP = 0
+JLINKARM_RTTERMINAL_DIR_DOWN = 1
+
+_CORTEX_M_REG_NAMES = (
+    "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7",
+    "R8", "R9", "R10", "R11", "R12", "SP", "LR", "PC", "xPSR",
+)
+
+
+class _JLinkRttDesc(ctypes.Structure):
+    _fields_ = [
+        ("BufferIndex", ctypes.c_int),
+        ("Direction", ctypes.c_uint32),
+        ("acName", ctypes.c_char * 32),
+        ("SizeOfBuffer", ctypes.c_uint32),
+        ("Flags", ctypes.c_uint32),
+    ]
 
 
 def discover_jlink_dll() -> Optional[str]:
@@ -36,35 +58,37 @@ def discover_jlink_dll() -> Optional[str]:
         for candidate in sorted(glob.glob(pat), reverse=True):
             if os.path.isfile(candidate):
                 return candidate
-    found = ctypes.util.find_library("jlinkarm")
-    if found:
-        return found
-    return None
+    return ctypes.util.find_library("jlinkarm")
 
 
 class JLinkDLLClient(BaseDebuggerClient):
-    """Segger J-Link native DLL client with full SWD handshake and Read/Write."""
+    """Segger J-Link native DLL client with SWD Read/Write, registers, and native RTT."""
 
     JLINKARM_TIF_SWD = 1
 
-    def __init__(self, dll_path: str = "", device: str = "STM32F407VG", speed_khz: int = 4000):
+    def __init__(
+        self,
+        dll_path: str = "",
+        device: str = "STM32F407VG",
+        speed_khz: int = 4000,
+        dll_override: Any = None,
+    ):
         super().__init__(
             "Segger J-Link DLL",
-            DebuggerCapabilities(live_write=True, rtt=False, registers=False),
+            DebuggerCapabilities(live_write=True, rtt=True, registers=True),
         )
         self.dll_path = dll_path
         self.device = device
         self.speed_khz = speed_khz
-        self._dll: Optional[ctypes.CDLL] = None
+        self._dll_override = dll_override
+        self._dll: Optional[Any] = None
+        self._has_rtt = False
+        self._has_regs = False
+        self._has_halt_check = False
 
-    def connect(self) -> bool:
-        self.close()
-        path = self.dll_path if self.dll_path and os.path.isfile(self.dll_path) else discover_jlink_dll()
-        if not path:
-            self.last_error = "J-Link DLL (JLink_x64.dll / JLinkARM.dll) not found."
-            return False
-        try:
-            dll = ctypes.CDLL(path)
+    def _configure_prototypes(self, dll: Any) -> None:
+        is_ctypes = isinstance(dll, ctypes.CDLL)
+        if is_ctypes:
             dll.JLINKARM_Open.restype = ctypes.c_char_p
             dll.JLINKARM_Close.restype = None
             dll.JLINKARM_ExecCommand.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
@@ -79,9 +103,46 @@ class JLinkDLLClient(BaseDebuggerClient):
             dll.JLINKARM_WriteMem.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
             dll.JLINKARM_WriteMem.restype = ctypes.c_int
 
+        self._has_halt_check = hasattr(dll, "JLINKARM_IsHalted")
+        if self._has_halt_check and is_ctypes:
+            dll.JLINKARM_IsHalted.restype = ctypes.c_int
+
+        self._has_regs = self._has_halt_check and hasattr(dll, "JLINKARM_ReadReg")
+        if self._has_regs and is_ctypes:
+            dll.JLINKARM_ReadReg.argtypes = [ctypes.c_uint32]
+            dll.JLINKARM_ReadReg.restype = ctypes.c_uint32
+
+        self._has_rtt = all(
+            hasattr(dll, sym)
+            for sym in ("JLINKARM_RTTERMINAL_Control", "JLINKARM_RTTERMINAL_Read", "JLINKARM_RTTERMINAL_Write")
+        )
+        if self._has_rtt and is_ctypes:
+            dll.JLINKARM_RTTERMINAL_Control.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+            dll.JLINKARM_RTTERMINAL_Control.restype = ctypes.c_int
+            dll.JLINKARM_RTTERMINAL_Read.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+            dll.JLINKARM_RTTERMINAL_Read.restype = ctypes.c_int
+            dll.JLINKARM_RTTERMINAL_Write.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+            dll.JLINKARM_RTTERMINAL_Write.restype = ctypes.c_int
+
+    def connect(self) -> bool:
+        self.close()
+        path = ""
+        try:
+            if self._dll_override is not None:
+                dll = self._dll_override
+                path = "<injected>"
+            else:
+                path = self.dll_path if self.dll_path and os.path.isfile(self.dll_path) else (discover_jlink_dll() or "")
+                if not path:
+                    self.last_error = "J-Link DLL (JLink_x64.dll / JLinkARM.dll) not found."
+                    return False
+                dll = ctypes.CDLL(path)
+
+            self._configure_prototypes(dll)
             open_err = dll.JLINKARM_Open()
             if open_err:
-                self.last_error = f"JLINKARM_Open failed: {open_err.decode('utf-8', errors='ignore')}"
+                msg = open_err.decode("utf-8", errors="ignore") if isinstance(open_err, (bytes, bytearray)) else str(open_err)
+                self.last_error = f"JLINKARM_Open failed: {msg}"
                 return False
 
             err_buf = ctypes.create_string_buffer(256)
@@ -98,6 +159,11 @@ class JLinkDLLClient(BaseDebuggerClient):
 
             self._dll = dll
             self.dll_path = path
+            self.capabilities = DebuggerCapabilities(
+                live_write=True,
+                rtt=self._has_rtt,
+                registers=self._has_regs,
+            )
             self.connected = True
             self.last_error = ""
             return True
@@ -113,7 +179,31 @@ class JLinkDLLClient(BaseDebuggerClient):
             except Exception:
                 pass
         self._dll = None
+        self._has_rtt = False
+        self._has_regs = False
+        self._has_halt_check = False
         self.connected = False
+
+    def get_target_state(self) -> str:
+        if not self.connected or self._dll is None or not self._has_halt_check:
+            return ""
+        res = int(self._dll.JLINKARM_IsHalted())
+        if res > 0:
+            return "halted"
+        if res == 0:
+            return "running"
+        return ""
+
+    def read_registers(self) -> Dict[str, str]:
+        if not self.connected or self._dll is None or not self._has_regs:
+            return {}
+        if int(self._dll.JLINKARM_IsHalted()) <= 0:
+            return {}
+        regs: Dict[str, str] = {}
+        for idx, name in enumerate(_CORTEX_M_REG_NAMES):
+            val = int(self._dll.JLINKARM_ReadReg(idx)) & 0xFFFFFFFF
+            regs[name] = f"0x{val:08X}"
+        return regs
 
     def read_memory(self, address: int, length: int) -> bytes:
         if not self.connected or self._dll is None or length <= 0:
@@ -128,3 +218,95 @@ class JLinkDLLClient(BaseDebuggerClient):
         buf = ctypes.create_string_buffer(data, len(data))
         res = self._dll.JLINKARM_WriteMem(address, len(data), buf)
         return res >= 0
+
+    def rtt_start(self) -> bool:
+        if not self.connected or self._dll is None or not self._has_rtt:
+            return False
+        res = int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_START, None))
+        return res >= 0
+
+    def rtt_stop(self) -> bool:
+        if not self.connected or self._dll is None or not self._has_rtt:
+            return False
+        res = int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_STOP, None))
+        return res >= 0
+
+    def rtt_read(self, channel: int, max_bytes: int = 4096) -> bytes:
+        if not self.connected or self._dll is None or not self._has_rtt or max_bytes <= 0:
+            return b""
+        buf = ctypes.create_string_buffer(max_bytes)
+        n = int(self._dll.JLINKARM_RTTERMINAL_Read(int(channel), buf, int(max_bytes)))
+        return buf.raw[:n] if n > 0 else b""
+
+    def rtt_write(self, channel: int, data: bytes) -> int:
+        if not self.connected or self._dll is None or not self._has_rtt or not data:
+            return 0
+        buf = ctypes.create_string_buffer(data, len(data))
+        n = int(self._dll.JLINKARM_RTTERMINAL_Write(int(channel), buf, len(data)))
+        return n if n >= 0 else 0
+
+    def scan_rtt(self) -> Dict[str, Any]:
+        if not self.connected or self._dll is None or not self._has_rtt:
+            return {
+                "found": False,
+                "cb_address": "",
+                "up_channels": [],
+                "down_channels": [],
+                "error": "当前 J-Link DLL 不支持原生 RTT。",
+            }
+        if not self.rtt_start():
+            return {
+                "found": False,
+                "cb_address": "",
+                "up_channels": [],
+                "down_channels": [],
+                "error": "J-Link 原生 RTT 启动失败。",
+            }
+
+        dir_up = ctypes.c_uint32(JLINKARM_RTTERMINAL_DIR_UP)
+        dir_down = ctypes.c_uint32(JLINKARM_RTTERMINAL_DIR_DOWN)
+        num_up = max(0, int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETNUMBUF, ctypes.byref(dir_up))))
+        num_down = max(0, int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETNUMBUF, ctypes.byref(dir_down))))
+
+        up_channels: List[Dict[str, Any]] = []
+        down_channels: List[Dict[str, Any]] = []
+        for idx in range(num_up):
+            desc = _JLinkRttDesc(BufferIndex=idx, Direction=JLINKARM_RTTERMINAL_DIR_UP)
+            rc = int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETDESC, ctypes.byref(desc)))
+            if rc < 0 or desc.SizeOfBuffer <= 0:
+                continue
+            name = desc.acName.split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+            is_console = (
+                idx == 0
+                and "," not in name
+                and name.lower() in ("terminal", "log", "console", "stdout", "")
+            )
+            suggested = [p.strip() for p in name.split(",") if p.strip()] if "," in name else []
+            up_channels.append({
+                "index": idx,
+                "name": name,
+                "size": int(desc.SizeOfBuffer),
+                "flags": int(desc.Flags),
+                "role": "console" if is_console else "stream",
+                "suggested_labels": suggested,
+            })
+
+        for idx in range(num_down):
+            desc = _JLinkRttDesc(BufferIndex=idx, Direction=JLINKARM_RTTERMINAL_DIR_DOWN)
+            rc = int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETDESC, ctypes.byref(desc)))
+            if rc < 0 or desc.SizeOfBuffer <= 0:
+                continue
+            name = desc.acName.split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+            down_channels.append({
+                "index": idx,
+                "name": name,
+                "size": int(desc.SizeOfBuffer),
+                "flags": int(desc.Flags),
+            })
+
+        return {
+            "found": bool(up_channels),
+            "cb_address": "J-Link Native",
+            "up_channels": up_channels,
+            "down_channels": down_channels,
+        }

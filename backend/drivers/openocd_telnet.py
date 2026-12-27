@@ -91,7 +91,10 @@ class OpenOCDTelnetClient(BaseDebuggerClient):
             return b""
         out = bytearray()
         for token in " ".join(matches).split():
-            out.extend(struct.pack(fmt, int(token, 16)))
+            try:
+                out.extend(struct.pack(fmt, int(token, 16)))
+            except (ValueError, struct.error):
+                return b""
         return bytes(out[:length])
 
     def write_memory(self, address: int, data: bytes) -> bool:

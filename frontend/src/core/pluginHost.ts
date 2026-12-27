@@ -874,7 +874,7 @@ function clearPlugins(){
 export function host(){
  pluginApi=createPluginApi(markDirty)
  stage.innerHTML=`
-  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v3.1.0</small><h2>开始调试</h2><p>连接 STM32 / GD32 / AT32 等 Cortex-M 调试器并导入 ELF / SVD，开始实时变量监视与高速波形分析</p>${btn('connect','PlugZap','','连接 OpenOCD','primary','支持 DAPLink / ST-Link / J-Link 与多厂商 Cortex-M 芯片，内置 xPack OpenOCD v0.12.0-7')}<div class="row">${btn('elf','FileCode2','','导入 ELF 镜像','','解析 ELF / AXF 符号表与 DWARF 结构体类型')}${btn('scope','Plus','','添加示波器','','在工作区新增一个多通道实时示波器窗口')}</div></div>
+  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v3.2.0</small><h2>开始调试</h2><p>连接 STM32 / GD32 / AT32 等 Cortex-M 调试器并导入 ELF / SVD，开始实时变量监视与高速波形分析</p>${btn('connect','PlugZap','','连接 OpenOCD','primary','支持 DAPLink / ST-Link / J-Link 与多厂商 Cortex-M 芯片，内置 xPack OpenOCD v0.12.0-7')}<div class="row">${btn('elf','FileCode2','','导入 ELF 镜像','','解析 ELF / AXF 符号表与 DWARF 结构体类型')}${btn('scope','Plus','','添加示波器','','在工作区新增一个多通道实时示波器窗口')}</div></div>
   <div class="stage-seams"></div>
   <div class="snap-preview" hidden></div>
   <div class="snap-bar"></div>

@@ -7,7 +7,13 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from backend.drivers import BaseStreamSource, OpenOCDTCLClient
+from backend.drivers import (
+    BaseStreamSource,
+    JLinkDLLClient,
+    JLinkNativeRTTStreamSource,
+    JLinkRttTcpStreamSource,
+    OpenOCDTCLClient,
+)
 from backend.drivers.openocd_tcl import estimate_stream_frame_bytes
 from backend.publisher import TelemetryHub
 from backend.session import DebugSessionManager
@@ -102,7 +108,7 @@ class StreamSessionManager:
         rtt_cls = self._rtt_cls()
         return bool(
             (self.active_console is not None and self.active_console.running)
-            or (isinstance(self.active_stream, rtt_cls) and self.active_stream.running)
+            or (isinstance(self.active_stream, (rtt_cls, JLinkRttTcpStreamSource, JLinkNativeRTTStreamSource)) and self.active_stream.running)
         )
 
     def clear_rtt_state(self) -> None:
@@ -112,7 +118,7 @@ class StreamSessionManager:
 
     def stop_rtt_consumers(self, stop_rtt_stream: bool = True) -> None:
         self.stop_rtt_console()
-        if stop_rtt_stream and isinstance(self.active_stream, self._rtt_cls()):
+        if stop_rtt_stream and isinstance(self.active_stream, (self._rtt_cls(), JLinkRttTcpStreamSource, JLinkNativeRTTStreamSource)):
             self.stop_stream()
 
     def _lookup_rtt_buf_size(self, channel: int, fallback: int = 2048) -> int:
@@ -150,6 +156,11 @@ class StreamSessionManager:
         poll_ms = max(0, int(data.get("polling_interval_ms", 0)))
         with self.session.io_lock:
             client = self.session.active_client
+            if isinstance(client, JLinkDLLClient) and client.connected:
+                res = client.scan_rtt()
+                self.rtt_running = bool(res.get("found"))
+                self.rtt_scan_result = dict(res)
+                return self.rtt_scan_result
             if not isinstance(client, OpenOCDTCLClient) or not client.connected:
                 return {
                     "found": False,
@@ -159,7 +170,7 @@ class StreamSessionManager:
                     "polling_interval_ms": poll_ms,
                     "up_channels": [],
                     "down_channels": [],
-                    "error": "请先连接 OpenOCD TCL 调试器。",
+                    "error": "请先连接 OpenOCD TCL 或 J-Link 调试器。",
                 }
             keep_running = self.has_active_rtt_consumer()
             res = client.scan_rtt(
@@ -178,61 +189,84 @@ class StreamSessionManager:
         self.stop_rtt_console()
         self.console_gen += 1
         my_gen = self.console_gen
+        source_type = str(data.get("source", ""))
         host = str(data.get("host", "127.0.0.1"))
-        port = int(data.get("port", 9091))
+        port = int(data.get("port", 19021 if source_type == "jlink_rtt_tcp" else 9091))
         channel = int(data.get("channel", 0))
         poll_req = max(0, int(data.get("polling_interval_ms", 0)))
         self.console_port = port
         self.console_channel = channel
 
-        with self.session.io_lock:
-            client = self.session.active_client
-            if not isinstance(client, OpenOCDTCLClient) or not client.connected:
-                return {**self.rtt_console_status_payload(), "error": "请先连接 OpenOCD TCL 调试器。"}
-            if not self.rtt_scan_result or not self.rtt_scan_result.get("found"):
-                ram_start = int(str(data.get("ram_start", "0x20000000")), 0)
-                ram_size = int(str(data.get("ram_size", "0x20000")), 0)
-                scan = client.scan_rtt(ram_start=ram_start, ram_size=ram_size, polling_interval_ms=poll_req, keep_running=False)
-                self.rtt_running = False
-                self.rtt_scan_result = {k: v for k, v in scan.items() if k != "logs"}
-                self.hub.push_event({"type": "rtt_channels", **self.rtt_scan_result})
-                if not scan.get("found"):
-                    return {**self.rtt_console_status_payload(), "error": scan.get("error", "未检测到 RTT 控制块。")}
-            ram_start, ram_size = self._resolve_rtt_range(data)
-            fb_start = int(str(data.get("ram_start", "0x20000000")), 0)
-            fb_size = int(str(data.get("ram_size", "0x20000")), 0)
-            buf_size = self._lookup_rtt_buf_size(channel, 512)
-            ok_run, chosen_ms, run_logs = client.ensure_rtt_running(
-                ram_start=ram_start,
-                ram_size=ram_size,
-                polling_interval_ms=poll_req,
-                buffer_size=buf_size,
-                already_running=self.rtt_running,
-                fallback_ram=(fb_start, fb_size),
-                watch_active=self._is_sampling(),
+        src: Any
+        if source_type == "jlink_rtt_tcp":
+            src = JLinkRttTcpStreamSource(
+                host=host,
+                port=port,
+                channel=channel,
+                protocol="raw_text",
+                channel_count=1,
+                sample_rate_hz=0,
+                t0=self._session_t0,
             )
-            for line in run_logs:
-                self.session.on_openocd_log("info" if ok_run else "error", f"[RTT] {line}")
-            if not ok_run:
-                return {**self.rtt_console_status_payload(), "error": "启动 RTT 轮询失败"}
-            self.rtt_running = True
-            self.session.on_openocd_log("info", f"[RTT] polling_interval={chosen_ms}ms (console ch={channel})")
-            ok, out = client.start_rtt_server(port=port, channel=channel)
-            if not ok:
-                if not self.has_active_rtt_consumer():
-                    client.stop_rtt()
+        elif isinstance(self.session.active_client, JLinkDLLClient) and self.session.active_client.connected:
+            src = JLinkNativeRTTStreamSource(
+                self.session.active_client,
+                self.session.io_lock,
+                channel=channel,
+                protocol="raw_text",
+                channel_count=1,
+                sample_rate_hz=0,
+                t0=self._session_t0,
+            )
+        else:
+            with self.session.io_lock:
+                client = self.session.active_client
+                if not isinstance(client, OpenOCDTCLClient) or not client.connected:
+                    return {**self.rtt_console_status_payload(), "error": "请先连接 OpenOCD TCL 或 J-Link 调试器。"}
+                if not self.rtt_scan_result or not self.rtt_scan_result.get("found"):
+                    ram_start = int(str(data.get("ram_start", "0x20000000")), 0)
+                    ram_size = int(str(data.get("ram_size", "0x20000")), 0)
+                    scan = client.scan_rtt(ram_start=ram_start, ram_size=ram_size, polling_interval_ms=poll_req, keep_running=False)
                     self.rtt_running = False
-                return {**self.rtt_console_status_payload(), "error": out or f"启动 RTT Console 端口 {port} 失败"}
-            self.console_server_owned = True
+                    self.rtt_scan_result = {k: v for k, v in scan.items() if k != "logs"}
+                    self.hub.push_event({"type": "rtt_channels", **self.rtt_scan_result})
+                    if not scan.get("found"):
+                        return {**self.rtt_console_status_payload(), "error": scan.get("error", "未检测到 RTT 控制块。")}
+                ram_start, ram_size = self._resolve_rtt_range(data)
+                fb_start = int(str(data.get("ram_start", "0x20000000")), 0)
+                fb_size = int(str(data.get("ram_size", "0x20000")), 0)
+                buf_size = self._lookup_rtt_buf_size(channel, 512)
+                ok_run, chosen_ms, run_logs = client.ensure_rtt_running(
+                    ram_start=ram_start,
+                    ram_size=ram_size,
+                    polling_interval_ms=poll_req,
+                    buffer_size=buf_size,
+                    already_running=self.rtt_running,
+                    fallback_ram=(fb_start, fb_size),
+                    watch_active=self._is_sampling(),
+                )
+                for line in run_logs:
+                    self.session.on_openocd_log("info" if ok_run else "error", f"[RTT] {line}")
+                if not ok_run:
+                    return {**self.rtt_console_status_payload(), "error": "启动 RTT 轮询失败"}
+                self.rtt_running = True
+                self.session.on_openocd_log("info", f"[RTT] polling_interval={chosen_ms}ms (console ch={channel})")
+                ok, out = client.start_rtt_server(port=port, channel=channel)
+                if not ok:
+                    if not self.has_active_rtt_consumer():
+                        client.stop_rtt()
+                        self.rtt_running = False
+                    return {**self.rtt_console_status_payload(), "error": out or f"启动 RTT Console 端口 {port} 失败"}
+                self.console_server_owned = True
 
-        src = self._rtt_cls()(
-            host=host,
-            port=port,
-            protocol="raw_text",
-            channel_count=1,
-            sample_rate_hz=0,
-            t0=self._session_t0,
-        )
+            src = self._rtt_cls()(
+                host=host,
+                port=port,
+                protocol="raw_text",
+                channel_count=1,
+                sample_rate_hz=0,
+                t0=self._session_t0,
+            )
 
         def on_stop(reason: str) -> None:
             if self.active_console is src:
@@ -286,6 +320,10 @@ class StreamSessionManager:
                     self.session.active_client.stop_rtt_server(port)
                 if self.rtt_running and not self.has_active_rtt_consumer():
                     self.session.active_client.stop_rtt()
+                    self.rtt_running = False
+            elif isinstance(self.session.active_client, JLinkDLLClient) and self.session.active_client.connected:
+                if self.rtt_running and not self.has_active_rtt_consumer():
+                    self.session.active_client.rtt_stop()
                     self.rtt_running = False
 
     def start_stream(self, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -427,6 +465,38 @@ class StreamSessionManager:
                 sample_rate_hz=sample_rate_hz,
                 t0=self._session_t0,
             )
+        elif source_type == "jlink_rtt_tcp":
+            src = JLinkRttTcpStreamSource(
+                host=str(data.get("host", "127.0.0.1")),
+                port=int(data.get("port", 19021)),
+                channel=int(data.get("rtt_channel", 1)),
+                protocol=protocol,
+                channel_count=0 if auto_channels else len(channels),
+                sample_rate_hz=sample_rate_hz,
+                t0=self._session_t0,
+            )
+        elif source_type == "jlink_rtt_native":
+            client = self.session.active_client
+            if not isinstance(client, JLinkDLLClient) or not client.connected:
+                return {
+                    "type": "stream_status",
+                    "running": False,
+                    "source": "",
+                    "protocol": protocol,
+                    "sample_rate_hz": 0,
+                    "channels": [],
+                    "error": "请先使用 jlink 驱动连接 J-Link 调试器。",
+                }
+            src = JLinkNativeRTTStreamSource(
+                client,
+                self.session.io_lock,
+                channel=int(data.get("rtt_channel", 1)),
+                protocol=protocol,
+                channel_count=0 if auto_channels else len(channels),
+                sample_rate_hz=sample_rate_hz,
+                t0=self._session_t0,
+            )
+            self.rtt_running = True
         elif source_type == "serial":
             src = self._serial_cls()(
                 port=str(data.get("serial_port", "")),
@@ -541,6 +611,12 @@ class StreamSessionManager:
                     self.session.active_client.stop_rtt_server(port)
                     if not self.has_active_rtt_consumer():
                         self.session.active_client.stop_rtt()
+                        self.rtt_running = False
+        elif isinstance(src, JLinkNativeRTTStreamSource):
+            with self.session.io_lock:
+                if isinstance(self.session.active_client, JLinkDLLClient) and self.session.active_client.connected:
+                    if not self.has_active_rtt_consumer():
+                        self.session.active_client.rtt_stop()
                         self.rtt_running = False
 
     def start_serial(self, data: Dict[str, Any]) -> Dict[str, Any]:

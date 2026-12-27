@@ -8,7 +8,7 @@ const DRIVER_TIPS:Record<string,string>={
  openocd_tcl:'当前：openocd_tcl（推荐 · 运行时无扰）\n• 通过 OpenOCD TCL 端口 6666 直接读写内存与扫描 RTT，不暂停 CPU\n• 可与 CLion / VSCode GDB（3333）同时共存\n• 支持在线修改变量并回读校验',
  openocd_telnet:'当前：openocd_telnet\n• 通过 OpenOCD Telnet 端口 4444 执行 mdw/mww 读写\n• 兼容性好，但解析文本开销略高于 TCL，吞吐较低',
  gdb_rsp:'当前：gdb_rsp\n• 标准 GDB Remote Serial Protocol（3333 / 2331）\n• 部分探针或固件下读写内存可能短暂暂停 MCU，慎用于运行中电机控制',
- jlink:'当前：jlink\n• 直接调用本机 SEGGER J-Link 64 位原生 DLL\n• 无需启动 OpenOCD，适合 J-Link 探针直连调试',
+ jlink:'当前：jlink\n• 直接调用本机 SEGGER J-Link 64 位原生 DLL\n• 支持 SWD 在线读写、暂停态内核寄存器读取与原生 RTT 高速流\n• 无需启动 OpenOCD',
 }
 const PROTO_TIPS:Record<string,string>={
  raw_text:'当前：raw_text\n• 原样透传 UTF-8 文本与 HEX 字节至 Raw Monitor / 日志抽屉，不做波形解帧',
@@ -246,9 +246,10 @@ function connection(r:HTMLElement){
     <button type="button" data-id="resumeTgt"${tipAttr('向 OpenOCD 发送 resume，让处于暂停状态的目标 MCU 恢复运行。')}>${icon('Play',12)}恢复运行</button>
     <button type="button" data-id="reconnect"${tipAttr('清理异常会话并重启 OpenOCD，自动重连调试器与原有采样/数据流。')}>${icon('RefreshCw',12)}一键重连</button>
    </div>
-   <h4${tipAttr('通过 SWD 运行时读取 SEGGER RTT 环形缓冲区，无需外接串口线，也不暂停 CPU。')}>RTT 实时传输</h4>
+   <h4${tipAttr('通过 SWD 运行时读取 SEGGER RTT 环形缓冲区，无需外接串口线，也不暂停 CPU。\n支持 OpenOCD RTT、J-Link 19021 共存 TCP 与 J-Link 原生 DLL 三种模式。')}>RTT 实时传输</h4>
    <div data-sec="rtt">
-    <button type="button" data-id="scanRtt" class="rtt-scan-btn"${tipAttr('连接 OpenOCD 后扫描 SRAM 中的 _SEGGER_RTT 控制块，自动发现终端与高速波形通道。')}>${icon('Search',13)}扫描 RTT 通道</button>
+    ${field('RTT 模式','rttSrc','rtt_tcp',['rtt_tcp','jlink_rtt_tcp','jlink_rtt_native'],{rtt_tcp:'OpenOCD RTT (9090)',jlink_rtt_tcp:'J-Link 共存 (19021)',jlink_rtt_native:'J-Link 原生 DLL'},'','选择 RTT 传输方式：\n• OpenOCD RTT：配合 OpenOCD 运行时扫描与 TCP 拉流\n• J-Link 共存 (19021)：直连 SEGGER RTT Telnet 通道，可与 Keil / CLion / Ozone 共存（无需本软件连接调试器）\n• J-Link 原生 DLL：通过 jlink 驱动直调 RTTERMINAL API，与 SWD 监视串行防竞态')}
+    <button type="button" data-id="scanRtt" class="rtt-scan-btn"${tipAttr('连接 OpenOCD 或 J-Link 调试器后扫描 RTT 控制块，自动发现终端与高速波形通道。')}>${icon('Search',13)}扫描 RTT 通道</button>
     <div class="rtt-badge-row">${rttBadge}</div>
     ${rttCards?`<div class="rtt-ch-list">${rttCards}</div>`:''}
     <details class="rtt-adv">
@@ -296,6 +297,7 @@ function connection(r:HTMLElement){
    if(!a.name)return
    cfg[a.name]=a.type==='checkbox'?(a.checked?'1':'0'):a.value
    if(a.name==='driver')el('port').value=cfg.port=({openocd_telnet:'4444',gdb_rsp:'3333'} as Record<string,string>)[a.value]||'6666'
+   if(a.name==='rttSrc')el('tcpPort').value=cfg.tcpPort=(a.value==='jlink_rtt_tcp'?'19021':'9090')
    if(a.name==='ownership')send({cmd:'set_ownership_mode',mode:a.value as OwnershipMode})
    if(a.name==='target'&&!s.rttCb){
     const def=targetRamDefaults(a.value)
@@ -378,13 +380,14 @@ function connection(r:HTMLElement){
    stream:()=>{
     if(s.stream){send({cmd:'stop_stream'});return}
     const chIdx=num('rttCh',1)
+    const rttSrc=(v('rttSrc')||'rtt_tcp') as 'rtt_tcp'|'jlink_rtt_tcp'|'jlink_rtt_native'
     send({
      cmd:'start_stream',
-     source:'rtt_tcp',
+     source:rttSrc,
      channels:v('labels').split(',').map(x=>x.trim()).filter(Boolean),
      protocol:v('protocol') as Protocol,
      host:v('tcp')||'127.0.0.1',
-     port:num('tcpPort',9090),
+     port:num('tcpPort',rttSrc==='jlink_rtt_tcp'?19021:9090),
      sample_rate_hz:num('fs',0),
      rtt_channel:chIdx,
      rtt_scan_config:{
