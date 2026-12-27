@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.4.2
+# CortexScope Studio v3.4.3
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.4.2-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.4.2-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.4.2_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.4.2-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.4.3-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.4.3-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.4.3_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.4.3-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.4.2_amd64.deb
+  sudo dpkg -i cortexscope_3.4.3_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.4.2-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.4.3-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/Horco/ST-Link/J-Link/WCH 调试器与串口：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -101,6 +101,8 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **101 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.4.3 更新（强制 `packaging/linux/*.py` 在 Windows 检出时保持 LF）**：
+  - 在 `.gitattributes` 增加 `packaging/linux/*.py text eol=lf`，避免 GitHub Actions `windows-latest`（`core.autocrlf=true`）将 `packaging/linux/linux_doctor.py` 转为 CRLF 导致 `test_linux_packaging_files_lf_and_udev_rules` 失败。
 - **v3.4.2 更新（修复 Node 20 契约测试、Linux SVD Pack 发现单测与 CI/Release Node 24 流水线）**：
   - **跨语言契约测试兼容 Node 20 (`tests/test_contract.py`)**：Node >= 22.6 继续走原生 `.ts` 导入，Node 20（如 Ubuntu 26.04 默认 `v20.18.0`）自动回退至 `frontend/node_modules` 的 `esbuild` / `typescript` 转译临时 `.mjs`；
   - **修复 Linux SVD Pack 单测 (`tests/test_svd_parser.py`)**：`test_discover_svd_keil_pack_layout` 按平台覆盖 Windows `%LOCALAPPDATA%\Arm\Packs` 与 Linux `~/.cache/arm/packs` 布局；
