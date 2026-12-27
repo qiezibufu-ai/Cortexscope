@@ -226,7 +226,7 @@ export function watchTable(){
     })
    })
   }
-  appendReadonlyRows(s.streams,s.stream.startsWith('OpenOCD RTT')?'RTT':'流','高速数据流','')
+  appendReadonlyRows(s.streams,s.stream.includes('RTT')?'RTT':'流','高速数据流','')
   appendReadonlyRows(s.serialStreams,'COM','串口数据流',' com-badge')
  }
  on('channels',render)

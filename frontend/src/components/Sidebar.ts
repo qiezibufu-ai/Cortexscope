@@ -186,13 +186,15 @@ function connection(r:HTMLElement){
   const portLabels=Object.fromEntries(serialEntries.map(p=>[p.device,p.description&&p.description!==p.device?`${p.device} — ${p.description}`:p.device]))
   const comBadge=`<span id="comBadge" class="ocd-src-badge live" hidden>已连接</span>`
   const scan=s.rttScan
+  const isJLinkInit=String(cfg.driver||'openocd_tcl')==='jlink'
+  const rttScanHint=isJLinkInit?'连接 J-Link 后点击扫描 RTT 通道':'连接 OpenOCD 后点击扫描 RTT 通道'
   const rttBadge=scan
    ?(scan.found
     ?`<small class="live"${tipAttr(`控制块地址：${scan.cb_address||'未知'}\n共发现 ${scan.up_channels.length} 个上行通道与 ${scan.down_channels.length} 个下行通道。`)}>✓ 运行时发现 ${scan.up_channels.length} 个通道${scan.cb_address?` @ ${esc(scan.cb_address)}`:''}</small>`
     :`<small class="amber"${tipAttr('未在指定 RAM 区间内定位到 SEGGER RTT 控制块。\n请确认固件已调用 SEGGER_RTT_Init()，且高级 RTT 参数中的 RAM 起址与大小覆盖 _SEGGER_RTT 所在区域。')}>未检测到 RTT 控制块</small>`)
    :(s.rttCb
     ?`<small class="live"${tipAttr(`已从 ELF 符号表直接定位 _SEGGER_RTT，大小 ${s.rttCb.size} 字节。\n点击「扫描 RTT 通道」将直接扫描该地址并读取通道列表。`)}>✓ ELF 定位 _SEGGER_RTT @ ${esc(s.rttCb.address)}</small>`
-    :`<small class="muted"${tipAttr('连接 OpenOCD 后点击「扫描 RTT 通道」，自动识别控制块、通道角色与建议子通道名。')}>连接 OpenOCD 后点击扫描 RTT 通道</small>`)
+    :`<small class="muted" id="rttScanHint"${tipAttr('连接 OpenOCD 或 J-Link 后点击「扫描 RTT 通道」，自动识别控制块、通道角色与建议子通道名。')}>${rttScanHint}</small>`)
 
   const curStreamCh=String(cfg.rttCh??'1')
   const rttCards=scan?.found?scan.up_channels.map(ch=>{
@@ -229,58 +231,90 @@ function connection(r:HTMLElement){
    ?`<span class="ocd-src-badge ${ocdSrcMeta[ocdSrc][1]}" title="${esc(s.env?.openocd_path||'未检测到 OpenOCD')}">${ocdSrcMeta[ocdSrc][0]}</span>`
    :''
 
-  r.innerHTML=`<h4${tipAttr('管理本地 OpenOCD 进程生命周期，默认优先使用安装包内置的 xPack OpenOCD v0.12.0-7。')}>OpenOCD 调试器 ${ocdSrcBadge}${btn('env','RefreshCw','','','','重新扫描本机 OpenOCD、SVD、串口与目标脚本')}</h4>
-   ${field('接口','iface','cmsis-dap',['cmsis-dap','stlink','jlink'],undefined,'','选择调试探针类型：DAPLink / CMSIS-DAP、ST-Link 或 J-Link。')}
-   <label${tipAttr('选择 OpenOCD 目标配置文件。\n支持 STM32、GD32、AT32、APM32/MM32、RP2040/2350、nRF、NXP、SAM、TI、Infineon 等 Cortex-M 芯片。\n可将自定义 .cfg 放入 ~/.cortexscope/targets/ 后刷新环境。')}>目标${buildTargetSelect()}</label>
-   ${field('SWD kHz','speed',4000,undefined,undefined,'','SWD 时钟频率（kHz）。推荐 4000 kHz；线缆较长或干扰大时可降至 1000–2000 kHz。')}
-   <button data-id="ocd"></button>
-   <h4>SWD 调试器</h4>
-   ${field('会话模式','ownership','auto',['auto','managed','external','stream_only'],{auto:'自动识别',managed:'托管 Managed',external:'外部共存 External',stream_only:'仅数据流 Stream Only'},'','控制调试探针所有权：\n• 自动识别：本软件启动 OpenOCD 时为托管模式，接入外部 OpenOCD 时自动切为外部共存\n• 托管 (Managed)：允许复位、恢复运行与异常自愈\n• 外部共存 (External)：与 CLion / Keil 断点调试共存，严禁自动复位/恢复/改速\n• 仅数据流 (Stream Only)：禁用 SWD 读写与控制，仅接收 RTT / 串口数据流')}
-   ${field('驱动','driver','openocd_tcl',['openocd_tcl','openocd_telnet','gdb_rsp','jlink'],undefined,'',DRIVER_TIPS[String(cfg.driver||'openocd_tcl')]||DRIVER_TIPS.openocd_tcl)}
-   ${field('主机','host','127.0.0.1',undefined,undefined,'','调试服务主机地址，本地 OpenOCD 通常为 127.0.0.1。')}
-   ${field('端口','port',6666,undefined,undefined,'','TCL 默认 6666，Telnet 默认 4444，GDB RSP 默认 3333。')}
-   ${field('J-Link 设备','device','STM32F407VG',undefined,undefined,'','SEGGER J-Link DLL 模式使用的目标器件型号。')}
-   <button data-id="debug"></button>
-   <div class="dbg-recovery-row">
-    <button type="button" data-id="resetTgt"${tipAttr('向 OpenOCD / J-Link 发送复位并立即全速运行目标 MCU。')}>${icon('RotateCcw',12)}复位运行</button>
-    <button type="button" data-id="resumeTgt"${tipAttr('向 OpenOCD / J-Link 发送恢复命令，让处于暂停状态的目标 MCU 恢复运行。')}>${icon('Play',12)}恢复运行</button>
-    <button type="button" data-id="reconnect"${tipAttr('清理异常会话并重启 OpenOCD，自动重连调试器与原有采样/数据流。')}>${icon('RefreshCw',12)}一键重连</button>
-   </div>
-   <h4${tipAttr('通过 SWD 运行时读取 SEGGER RTT 环形缓冲区，无需外接串口线，也不暂停 CPU。\n支持 OpenOCD RTT、J-Link 19021 共存 TCP 与 J-Link 原生 DLL 三种模式。')}>RTT 实时传输</h4>
-   <div data-sec="rtt">
-    ${field('RTT 模式','rttSrc','rtt_tcp',['rtt_tcp','jlink_rtt_tcp','jlink_rtt_native'],{rtt_tcp:'OpenOCD RTT (9090)',jlink_rtt_tcp:'J-Link 共存 (19021)',jlink_rtt_native:'J-Link 原生 DLL'},'','选择 RTT 传输方式：\n• OpenOCD RTT：配合 OpenOCD 运行时扫描与 TCP 拉流\n• J-Link 共存 (19021)：直连 SEGGER RTT Telnet 通道，可与 Keil / CLion / Ozone 共存（无需本软件连接调试器）\n• J-Link 原生 DLL：通过 jlink 驱动直调 RTTERMINAL API，与 SWD 监视串行防竞态')}
-    <button type="button" data-id="scanRtt" class="rtt-scan-btn"${tipAttr('连接 OpenOCD 或 J-Link 调试器后扫描 RTT 控制块，自动发现终端与高速波形通道。')}>${icon('Search',13)}扫描 RTT 通道</button>
-    <div class="rtt-badge-row">${rttBadge}</div>
-    ${rttCards?`<div class="rtt-ch-list">${rttCards}</div>`:''}
-    <div id="jlinkConCard" class="rtt-ch-card console" hidden>
-     <div class="rtt-ch-meta"><span class="rtt-ch-badge console">Ch0</span><strong>Terminal · J-Link 19021</strong></div>
-     <button type="button" class="rtt-console-btn ${s.rttConsole.running&&s.rttConsole.channel===0?'active':''}" data-console-ch="0">${s.rttConsole.running&&s.rttConsole.channel===0?'关闭终端':'终端'}</button>
-    </div>
-    <details class="rtt-adv">
-     <summary${tipAttr('手动指定 RAM 扫描范围、轮询间隔以及 RTT TCP 端口等高级参数。')}>高级 RTT 参数</summary>
-     ${field('RAM 起址','ram','0x20000000',undefined,undefined,'','RTT 控制块扫描起始地址（十六进制）。')}
-     ${field('RAM 大小','size','0x8000',undefined,undefined,'','RTT 控制块扫描长度（字节，十六进制）。')}
-     ${field('轮询 ms','rttPoll',0,undefined,undefined,'',RTT_POLL_TIP)}
-     ${field('波形通道','rttCh',1,undefined,undefined,'','作为高速波形数据流的 RTT 上行通道号（通常为 Ch1）。')}
-     ${field('波形端口','tcpPort',9090,undefined,undefined,'','OpenOCD 为 RTT 波形通道开放的本地 TCP 端口。')}
-     ${field('终端端口','conPort',9091,undefined,undefined,'','OpenOCD 为 RTT 文本终端开放的本地 TCP 端口。')}
-     ${field('RTT 主机','tcp','127.0.0.1',undefined,undefined,'','RTT TCP 流监听主机，默认 127.0.0.1。')}
-    </details>
-   </div>
-   ${field('协议','protocol','justfloat',['justfloat','cortex_seq','firewater','custom_bin','raw_text'],undefined,'',PROTO_TIPS[String(cfg.protocol||'justfloat')]||PROTO_TIPS.justfloat)}
-   ${field('固定 Fs Hz','fs',0,undefined,undefined,'','填写 0 时使用平滑主机接收时钟；填写固件真实发送频率（如 1000 或 10000）可锁定 FFT 频谱横轴。')}
-   ${field('子通道名','labels','',undefined,undefined,'留空自动识别，或逗号分隔','留空自动识别帧宽并生成 ch1..chN；也可填写逗号分隔名称，如 ia,ib,ic,theta_e。')}
-   <button data-id="stream"></button>
-   <h4${tipAttr('独立串口通信模块，可与 OpenOCD / RTT 同时运行且互不打断。\n支持原始文本/HEX 透传与 FireWater / JustFloat 等波形协议解帧。')}>串口 ${comBadge}${btn('refreshCom','RefreshCw','','','','重新扫描系统可用串口设备')}</h4>
-   ${field('串口','com',ports[0]||'',ports.length?ports:undefined,portLabels,'无可用串口','选择目标 USB-CDC 或 USB-TTL 串口设备。')}
-   <label${tipAttr('串口通信波特率，支持下拉预设或手动输入任意高速波特率（如 921600 / 2000000 / 4500000）。')}>波特率<input name="baud" type="number" min="300" list="baudPresets" value="${esc(cfg.baud??115200)}"></label>
+  r.innerHTML=`
+   <datalist id="swdSpeedPresets"><option value="1000"><option value="2000"><option value="4000"><option value="6000"><option value="8000"><option value="12000"><option value="15000"><option value="20000"></datalist>
+   <datalist id="jlinkDevices"><option value="STM32F103C8"><option value="STM32F407VG"><option value="STM32F411CE"><option value="STM32G431CB"><option value="STM32G474RE"><option value="STM32H743VI"><option value="GD32F303CC"><option value="AT32F435CG"><option value="NRF52840_XXAA"><option value="RP2040_M0_0"></datalist>
    <datalist id="baudPresets"><option value="9600"><option value="115200"><option value="230400"><option value="460800"><option value="921600"><option value="1000000"><option value="1500000"><option value="2000000"><option value="3000000"><option value="4000000"><option value="4500000"><option value="6000000"></datalist>
-   ${field('协议','comProto','raw_text',['raw_text','firewater','justfloat','cortex_seq','custom_bin'],undefined,'',PROTO_TIPS[String(cfg.comProto||'raw_text')]||PROTO_TIPS.raw_text)}
-   ${field('固定 Fs Hz','comFs',0,undefined,undefined,'','仅在波形协议下生效：填 0 使用主机接收时钟，填写固定采样率可锁定 FFT 频轴。')}
-   ${field('子通道名','comLabels','',undefined,undefined,'留空自动识别 COM1..N','仅在波形协议下生效：留空自动识别并生成 COM1..N。')}
-   <button data-id="serialBtn"></button>`
+
+   <div class="conn-card">
+    <div class="conn-card-head">${icon('Cpu',13)}<h4>SWD 调试器</h4><i></i><span id="dbgBadge" class="conn-pill muted">未连接</span></div>
+    ${field('会话模式','ownership','auto',['auto','managed','external','stream_only'],{auto:'自动识别',managed:'托管 Managed',external:'外部共存 External',stream_only:'仅数据流 Stream Only'},'','控制调试探针所有权：\n• 自动识别：本软件启动 OpenOCD 时为托管模式，接入外部 OpenOCD 时自动切为外部共存\n• 托管 (Managed)：允许复位、恢复运行与异常自愈\n• 外部共存 (External)：与 CLion / Keil 断点调试共存，严禁自动复位/恢复/改速\n• 仅数据流 (Stream Only)：禁用 SWD 读写与控制，仅接收 RTT / 串口数据流')}
+    ${field('驱动','driver','openocd_tcl',['openocd_tcl','openocd_telnet','gdb_rsp','jlink'],undefined,'',DRIVER_TIPS[String(cfg.driver||'openocd_tcl')]||DRIVER_TIPS.openocd_tcl)}
+    ${field('主机','host','127.0.0.1',undefined,undefined,'','调试服务主机地址，本地 OpenOCD 通常为 127.0.0.1。')}
+    ${field('端口','port',6666,undefined,undefined,'','TCL 默认 6666，Telnet 默认 4444，GDB RSP 默认 3333。')}
+    <label${tipAttr('SEGGER J-Link DLL 模式使用的目标器件型号，支持下拉预设或手动输入。')}>J-Link 设备<input name="device" list="jlinkDevices" value="${esc(cfg.device??'STM32F407VG')}"></label>
+    <label${tipAttr('J-Link SWD 时钟频率（kHz）。\n• J-Link V9 最高实测 12000 kHz（可稳跑 20 kHz FOC RTT）\n• J-Link V11+/PRO 可选 15000–20000+ kHz')}>SWD kHz<input name="jlinkSpeed" type="number" min="100" list="swdSpeedPresets" value="${esc(cfg.jlinkSpeed??12000)}"></label>
+    <div id="jlinkDirectHint" class="conn-hint-pill" hidden>${icon('Zap',12)}<span>原生 DLL 直连 · 无需启动 OpenOCD</span></div>
+    <button data-id="debug" class="conn-action"></button>
+    <div class="dbg-recovery-row">
+     <button type="button" data-id="resetTgt"${tipAttr('向 OpenOCD / J-Link 发送复位并立即全速运行目标 MCU。')}>${icon('RotateCcw',12)}复位运行</button>
+     <button type="button" data-id="resumeTgt"${tipAttr('向 OpenOCD / J-Link 发送恢复命令，让处于暂停状态的目标 MCU 恢复运行。')}>${icon('Play',12)}恢复运行</button>
+     <button type="button" data-id="reconnect"${tipAttr('清理异常会话并重启 OpenOCD，自动重连调试器与原有采样/数据流。')}>${icon('RefreshCw',12)}一键重连</button>
+    </div>
+   </div>
+
+   <details class="conn-card conn-ocd-card" id="ocdCard">
+    <summary class="conn-card-head"${tipAttr('管理本地 OpenOCD 进程生命周期，默认优先使用安装包内置的 xPack OpenOCD v0.12.0-7。')}>${icon('Terminal',13)}<h4>OpenOCD 本地服务</h4>${ocdSrcBadge}<span id="ocdSummaryHint" class="conn-summary-hint"></span><i></i>${btn('env','RefreshCw','','','','重新扫描本机 OpenOCD、SVD、串口与目标脚本')}<span class="conn-chev">${icon('ChevronDown',12)}</span></summary>
+    <div class="conn-card-body">
+     ${field('接口','iface','cmsis-dap',['cmsis-dap','stlink','jlink'],undefined,'','选择调试探针类型：DAPLink / CMSIS-DAP、ST-Link 或 J-Link。')}
+     <label${tipAttr('选择 OpenOCD 目标配置文件。\n支持 STM32、GD32、AT32、APM32/MM32、RP2040/2350、nRF、NXP、SAM、TI、Infineon 等 Cortex-M 芯片。\n可将自定义 .cfg 放入 ~/.cortexscope/targets/ 后刷新环境。')}>目标${buildTargetSelect()}</label>
+     <label${tipAttr('OpenOCD SWD 时钟频率（kHz）。推荐 4000 kHz；线缆较长或干扰大时可降至 1000–2000 kHz。')}>SWD kHz<input name="speed" type="number" min="100" list="swdSpeedPresets" value="${esc(cfg.speed??4000)}"></label>
+     <button data-id="ocd" class="conn-action"></button>
+    </div>
+   </details>
+
+   <div class="conn-card">
+    <div class="conn-card-head"${tipAttr('通过 SWD 运行时读取 SEGGER RTT 环形缓冲区，无需外接串口线，也不暂停 CPU。\n支持 OpenOCD RTT、J-Link 19021 共存 TCP 与 J-Link 原生 DLL 三种模式。')}>${icon('Radio',13)}<h4>RTT 实时传输</h4><i></i><span id="rttLiveBadge" class="conn-pill muted" hidden></span></div>
+    <div data-sec="rtt">
+     ${field('RTT 模式','rttSrc','rtt_tcp',['rtt_tcp','jlink_rtt_tcp','jlink_rtt_native'],{rtt_tcp:'OpenOCD RTT (9090)',jlink_rtt_tcp:'J-Link 共存 (19021)',jlink_rtt_native:'J-Link 原生 DLL'},'','选择 RTT 传输方式：\n• OpenOCD RTT：配合 OpenOCD 运行时扫描与 TCP 拉流\n• J-Link 共存 (19021)：直连 SEGGER RTT Telnet 通道，可与 Keil / CLion / Ozone 共存（无需本软件连接调试器）\n• J-Link 原生 DLL：通过 jlink 驱动直调 RTTERMINAL API，与 SWD 监视串行防竞态')}
+     <button type="button" data-id="scanRtt" class="rtt-scan-btn"${tipAttr('连接 OpenOCD 或 J-Link 调试器后扫描 RTT 控制块，自动发现终端与高速波形通道。')}>${icon('Search',13)}扫描 RTT 通道</button>
+     <div class="rtt-badge-row">${rttBadge}</div>
+     ${rttCards?`<div class="rtt-ch-list">${rttCards}</div>`:''}
+     <div id="jlinkConCard" class="rtt-ch-card console" hidden>
+      <div class="rtt-ch-meta"><span class="rtt-ch-badge console">Ch0</span><strong>Terminal · J-Link 19021</strong></div>
+      <button type="button" class="rtt-console-btn ${s.rttConsole.running&&s.rttConsole.channel===0?'active':''}" data-console-ch="0">${s.rttConsole.running&&s.rttConsole.channel===0?'关闭终端':'终端'}</button>
+     </div>
+     <details class="rtt-adv">
+      <summary${tipAttr('手动指定 RAM 扫描范围、轮询间隔以及 RTT TCP 端口等高级参数。')}>高级 RTT 参数</summary>
+      ${field('RAM 起址','ram','0x20000000',undefined,undefined,'','RTT 控制块扫描起始地址（十六进制）。')}
+      ${field('RAM 大小','size','0x8000',undefined,undefined,'','RTT 控制块扫描长度（字节，十六进制）。')}
+      ${field('轮询 ms','rttPoll',0,undefined,undefined,'',RTT_POLL_TIP)}
+      ${field('波形通道','rttCh',1,undefined,undefined,'','作为高速波形数据流的 RTT 上行通道号（通常为 Ch1）。')}
+      ${field('波形端口','tcpPort',9090,undefined,undefined,'','RTT 波形通道开放的本地 TCP 端口。')}
+      ${field('终端端口','conPort',9091,undefined,undefined,'','RTT 文本终端开放的本地 TCP 端口。')}
+      ${field('RTT 主机','tcp','127.0.0.1',undefined,undefined,'','RTT TCP 流监听主机，默认 127.0.0.1。')}
+     </details>
+    </div>
+    ${field('协议','protocol','justfloat',['justfloat','cortex_seq','firewater','custom_bin','raw_text'],undefined,'',PROTO_TIPS[String(cfg.protocol||'justfloat')]||PROTO_TIPS.justfloat)}
+    ${field('固定 Fs Hz','fs',0,undefined,undefined,'','填写 0 时使用平滑主机接收时钟；填写固件真实发送频率（如 1000 或 10000）可锁定 FFT 频谱横轴。')}
+    ${field('子通道名','labels','',undefined,undefined,'留空自动识别，或逗号分隔','留空自动识别帧宽并生成 ch1..chN；也可填写逗号分隔名称，如 ia,ib,ic,theta_e。')}
+    <button data-id="stream" class="conn-action"></button>
+   </div>
+
+   <div class="conn-card">
+    <div class="conn-card-head"${tipAttr('独立串口通信模块，可与 OpenOCD / RTT 同时运行且互不打断。\n支持原始文本/HEX 透传与 FireWater / JustFloat 等波形协议解帧。')}>${icon('Cable',13)}<h4>串口 COM</h4>${comBadge}<i></i>${btn('refreshCom','RefreshCw','','','','重新扫描系统可用串口设备')}</div>
+    ${field('串口','com',ports[0]||'',ports.length?ports:undefined,portLabels,'无可用串口','选择目标 USB-CDC 或 USB-TTL 串口设备。')}
+    <label${tipAttr('串口通信波特率，支持下拉预设或手动输入任意高速波特率（如 921600 / 2000000 / 4500000）。')}>波特率<input name="baud" type="number" min="300" list="baudPresets" value="${esc(cfg.baud??115200)}"></label>
+    ${field('协议','comProto','raw_text',['raw_text','firewater','justfloat','cortex_seq','custom_bin'],undefined,'',PROTO_TIPS[String(cfg.comProto||'raw_text')]||PROTO_TIPS.raw_text)}
+    ${field('固定 Fs Hz','comFs',0,undefined,undefined,'','仅在波形协议下生效：填 0 使用主机接收时钟，填写固定采样率可锁定 FFT 频轴。')}
+    ${field('子通道名','comLabels','',undefined,undefined,'留空自动识别 COM1..N','仅在波形协议下生效：留空自动识别并生成 COM1..N。')}
+    <button data-id="serialBtn" class="conn-action"></button>
+   </div>`
 
   const el=(key:string)=>input('[name='+key+']',r),v=(key:string)=>el(key).value
+  const ocdCard=q<HTMLDetailsElement>('#ocdCard',r)
+  const ocdHint=q('#ocdSummaryHint',r)
+  let ocdUserToggled=false
+  const envBtn=q<HTMLButtonElement>('[data-id=env]',r)
+  envBtn.addEventListener('click',e=>e.stopPropagation(),true)
+  ocdCard.ontoggle=()=>{if(ocdCard.matches(':hover'))ocdUserToggled=true}
+  function syncOcdCard(){
+   const isJLink=v('driver')==='jlink'
+   ocdHint.textContent=s.ocd?'运行中':(isJLink?'J-Link 无需启动':'')
+   if(!ocdUserToggled){
+    ocdCard.open=!isJLink||s.ocd
+   }
+  }
   function syncTips(){
    for(const [name,map] of [['driver',DRIVER_TIPS],['protocol',PROTO_TIPS],['comProto',PROTO_TIPS]] as const){
     const ctrl=el(name)
@@ -290,12 +324,32 @@ function connection(r:HTMLElement){
    }
   }
   function visibility(){
-   const d=v('driver'),cp=v('comProto')
+   const d=v('driver'),cp=v('comProto'),rs=v('rttSrc')
    const comWave=cp!=='raw_text'
-   for(const [key,show] of Object.entries({comFs:comWave,comLabels:comWave,device:d==='jlink',host:d!=='jlink',port:d!=='jlink'}))
+   const isJLink=d==='jlink'
+   for(const [key,show] of Object.entries({
+    comFs:comWave,
+    comLabels:comWave,
+    device:isJLink,
+    jlinkSpeed:isJLink,
+    host:!isJLink,
+    port:!isJLink,
+    ram:rs==='rtt_tcp'||rs==='jlink_rtt_native',
+    size:rs==='rtt_tcp'||rs==='jlink_rtt_native',
+    rttPoll:rs==='rtt_tcp',
+    rttCh:true,
+    tcpPort:rs!=='jlink_rtt_native',
+    conPort:rs!=='jlink_rtt_native',
+    tcp:rs!=='jlink_rtt_native',
+   }))
     el(key).parentElement!.hidden=!show
+   const jh=r.querySelector<HTMLElement>('#jlinkDirectHint')
+   if(jh)jh.hidden=!isJLink
+   const rh=r.querySelector<HTMLElement>('#rttScanHint')
+   if(rh)rh.textContent=isJLink?'连接 J-Link 后点击扫描 RTT 通道':'连接 OpenOCD 后点击扫描 RTT 通道'
    const jc=r.querySelector<HTMLElement>('#jlinkConCard')
-   if(jc)jc.hidden=(v('rttSrc')!=='jlink_rtt_tcp'||!!scan?.found)
+   if(jc)jc.hidden=(rs!=='jlink_rtt_tcp'||!!scan?.found)
+   syncOcdCard()
    syncTips()
   }
   r.oninput=e=>{
@@ -303,6 +357,7 @@ function connection(r:HTMLElement){
    if(!a.name)return
    cfg[a.name]=a.type==='checkbox'?(a.checked?'1':'0'):a.value
    if(a.name==='driver'){
+    ocdUserToggled=false
     el('port').value=cfg.port=({openocd_telnet:'4444',gdb_rsp:'3333'} as Record<string,string>)[a.value]||'6666'
     if(a.value==='jlink'&&v('rttSrc')==='rtt_tcp'){
      el('rttSrc').value=cfg.rttSrc='jlink_rtt_native'
@@ -379,7 +434,7 @@ function connection(r:HTMLElement){
     host:v('host'),
     port:num('port',6666),
     device:v('device'),
-    speed_khz:num('speed',4000),
+    speed_khz:v('driver')==='jlink'?num('jlinkSpeed',12000):num('speed',4000),
     ownership_mode:(v('ownership')||'auto') as OwnershipMode,
    }),
    resetTgt:()=>send({cmd:'reset_target'}),
@@ -387,7 +442,7 @@ function connection(r:HTMLElement){
    reconnect:()=>send({
     cmd:'reconnect_all',
     ocd:{interface:v('iface'),target:v('target'),speed_khz:num('speed',4000)},
-    conn:{driver:v('driver') as Driver,host:v('host'),port:num('port',6666),device:v('device'),speed_khz:num('speed',4000),ownership_mode:(v('ownership')||'auto') as OwnershipMode},
+    conn:{driver:v('driver') as Driver,host:v('host'),port:num('port',6666),device:v('device'),speed_khz:v('driver')==='jlink'?num('jlinkSpeed',12000):num('speed',4000),ownership_mode:(v('ownership')||'auto') as OwnershipMode},
     was_sampling:s.sampling,
    }),
    scanRtt:()=>send({
@@ -434,13 +489,37 @@ function connection(r:HTMLElement){
   visibility();status()
  }
  function status(){
-  for(const [key,label] of Object.entries({
-   ocd:s.ocd?'停止 OpenOCD':'启动 OpenOCD',
-   debug:s.driver?'断开 '+s.driver:'连接调试器',
-   stream:s.stream?'停止 RTT 数据流':'启动 RTT 数据流',
-   serialBtn:s.serial?'关闭串口':'打开串口',
-  }))
-   q('[data-id='+key+']',r).textContent=label
+  const btnMeta:[string,string,boolean][]=[
+   ['ocd',s.ocd?'停止 OpenOCD':'启动 OpenOCD',!!s.ocd],
+   ['debug',s.driver?'断开 '+s.driver:'连接调试器',!!s.driver],
+   ['stream',s.stream?'停止 RTT 数据流':'启动 RTT 数据流',!!s.stream],
+   ['serialBtn',s.serial?'关闭串口':'打开串口',!!s.serial],
+  ]
+  for(const [key,label,active] of btnMeta){
+   const b=q('[data-id='+key+']',r)
+   b.textContent=label
+   b.classList.toggle('conn-btn-stop',active)
+   b.classList.toggle('conn-btn-primary',!active)
+  }
+  const dbgBadge=r.querySelector<HTMLElement>('#dbgBadge')
+  if(dbgBadge){
+   const st=s.driver?(s.targetState==='halted'?'已暂停':'运行中'):'未连接'
+   dbgBadge.textContent=st
+   dbgBadge.className='conn-pill '+(s.driver?(s.targetState==='halted'?'amber':'live'):'muted')
+  }
+  const rttLive=r.querySelector<HTMLElement>('#rttLiveBadge')
+  if(rttLive){
+   rttLive.hidden=!s.stream
+   if(s.stream){
+    const lagging=s.streamReqFs>0&&s.actualStreamHz>0&&s.actualStreamHz<s.streamReqFs*0.85
+    const hasDrop=s.streamStats.dropped_seq>0||s.streamStats.mismatch_count>0||s.streamStats.dropped_queue>0
+    rttLive.textContent=`${s.actualStreamHz} Hz`
+    rttLive.className='conn-pill '+(lagging||hasDrop?'amber':'live')
+   }
+  }
+  const ocdHint=r.querySelector<HTMLElement>('#ocdSummaryHint')
+  const drvEl=r.querySelector<HTMLSelectElement>('select[name=driver]')
+  if(ocdHint)ocdHint.textContent=s.ocd?'运行中':(drvEl?.value==='jlink'?'J-Link 无需启动':'')
   const sb=q('[data-id=serialBtn]',r)
   sb.dataset.tip=s.serial?`当前已连接串口 ${s.serial}，波特率 ${s.serialBaud}。\n点击断开串口。`:'使用上方配置的串口与波特率建立独立通信连接。'
   const rstBtn=q<HTMLButtonElement>('[data-id=resetTgt]',r)
@@ -466,7 +545,7 @@ function connection(r:HTMLElement){
   }
   render()
  })
- render();on('env',render);on('elf',render);on('restore',render);on('status',status)
+ render();on('env',render);on('elf',render);on('restore',render);on('status',status);on('rate',status)
 }
 
 export function sidebar(){

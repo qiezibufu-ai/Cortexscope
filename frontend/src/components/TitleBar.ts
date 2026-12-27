@@ -11,7 +11,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v3.3.5</small>
+   <small>v3.3.6</small>
   </div>
   <button id="conn" class="tb-chip"${tipAttr('点击展开调试器连接与高速数据流设置。')}></button>
   <i></i>
@@ -44,23 +44,34 @@ export function titleBar(){
  function updateStreamChip(){
   const stream=q('#stream',h)
   if(s.stream){
-   const chTxt=s.streams.length?`${s.streams.length}ch`:'检测中…'
+   const chCount=s.streams.length
+   const chTxt=chCount?`${chCount}ch`:'检测中…'
    const rateTxt=s.streamReqFs>0?`${Math.round(s.streamReqFs)}/${s.actualStreamHz} Hz`:`${s.actualStreamHz} Hz`
    stream.textContent=`RTT · ${chTxt} · ${rateTxt}`
    const lagging=s.streamReqFs>0&&s.actualStreamHz>0&&s.actualStreamHz<s.streamReqFs*0.85
-   stream.classList.toggle('amber',lagging)
-   stream.classList.toggle('live',!lagging)
+   const hasDrop=s.streamStats.dropped_seq>0||s.streamStats.mismatch_count>0||s.streamStats.dropped_queue>0
+   stream.classList.toggle('amber',lagging||hasDrop)
+   stream.classList.toggle('live',!(lagging||hasDrop))
+   const kbps=(s.actualStreamHz*(chCount*4+4)/1024).toFixed(1)
+   const lines=[`来源：${s.stream}`,`通道：${chTxt}`,`速率：${s.actualStreamHz} Hz（约 ${kbps} KB/s）`]
+   if(s.streamStats.dropped_seq>0)lines.push(`丢帧：${s.streamStats.dropped_seq}`)
+   if(s.streamStats.mismatch_count>0)lines.push(`帧错：${s.streamStats.mismatch_count}`)
+   if(s.streamStats.dropped_queue>0)lines.push(`队列溢出：${s.streamStats.dropped_queue}`)
+   stream.dataset.tip=lines.join('\n')
   }else{
    stream.textContent='RTT'
    stream.classList.remove('live','amber')
+   stream.dataset.tip='SEGGER RTT 高速数据流状态；点击打开连接配置。'
   }
   const ser=q('#serialChip',h)
   if(s.serial){
    ser.textContent=s.serialStreams.length?`${s.serial} · ${s.serialStreams.length}ch · ${s.actualSerialHz} Hz`:`${s.serial} · ${s.serialBaud}`
    ser.classList.add('live')
+   ser.dataset.tip=`串口：${s.serial} @ ${s.serialBaud} bps\n协议：${s.serialProtocol}\n速率：${s.actualSerialHz} Hz`
   }else{
    ser.textContent='COM'
    ser.classList.remove('live')
+   ser.dataset.tip='独立串口 COM 状态；点击打开连接配置。'
   }
  }
 

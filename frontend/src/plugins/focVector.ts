@@ -1,5 +1,5 @@
 import type {PluginManifest} from '../core/types'
-import {find,palette} from '../core/store'
+import {channels,find,palette} from '../core/store'
 import {themeColors} from '../core/theme'
 import {fmt} from '../components/ModalToast'
 import {chart,tau,text,line,trail} from './common'
@@ -12,7 +12,13 @@ export const vector:PluginManifest={
   const {tools,life,pick,field,select}=chart(root,p)
   p.scaleMode??='Fixed';p.base??='5';p.thetaUnit??='rad'
   return life(
-   ()=>tools.innerHTML=pick('u',0,'Ia/U')+pick('v',1,'Ib/V')+pick('w',2,'Ic/W')+pick('theta',5,'θe',true)+select('thetaUnit',['rad','deg'])+select('scaleMode',['Fixed','Auto'])+field('base','量程',5),
+   ()=>{
+    if(p.theta===undefined){
+     const thCh=channels().find(ch=>/theta|elec|angle/i.test(ch.name))
+     if(thCh)p.theta=thCh.chId
+    }
+    tools.innerHTML=pick('u',0,'Ia/U')+pick('v',1,'Ib/V')+pick('w',2,'Ic/W')+pick('theta',5,'θe',true)+select('thetaUnit',['rad','deg'])+select('scaleMode',['Fixed','Auto'])+field('base','量程',5)
+   },
    (c,w,h)=>{
     const r=Math.min(w*.33,h*.4),d=tau/6
     c.translate(w/2,h/2)
