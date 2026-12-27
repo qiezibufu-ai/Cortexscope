@@ -1786,6 +1786,30 @@ dialog input, dialog select { width: 210px; }
 .theme-meta small { font-size: 10.5px; color: var(--jb-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .theme-check { width: 14px; flex: none; color: var(--jb-blue-soft); display: inline-flex; justify-content: center; }
 
+/* ===== v3.1 Recording & Replay Controls ===== */
+header [data-id=recBtn].rec-active {
+  background: var(--jb-tint-red-bg) !important;
+  border-color: var(--jb-tint-red-bd) !important;
+  color: var(--jb-red-text) !important;
+  font-family: var(--jb-mono);
+}
+.rec-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; margin: 8px 0 12px; }
+.rec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--jb-border);
+  border-radius: 6px;
+  background: var(--jb-bg-editor);
+}
+.rec-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.rec-meta strong { font-size: 12px; color: var(--jb-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-meta small { font-size: 11px; color: var(--jb-text-muted); font-family: var(--jb-mono); }
+.rec-acts { display: flex; align-items: center; gap: 4px; flex: none; }
+.rec-acts button { height: 24px; padding: 0 8px; font-size: 11px; }
+
 @media (prefers-reduced-motion: reduce) {
   aside, #watch, #watch .scroll, #watch > .bar [data-id="fold"] svg, #cpu, #dock, footer, footer pre, footer .bar [data-id="fold"] svg, .jb-tip {
     transition: none !important;

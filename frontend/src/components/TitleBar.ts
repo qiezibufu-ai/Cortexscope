@@ -1,6 +1,6 @@
 import {state as s,send,on,emit} from '../core/store'
 import {csv} from '../core/exportCsv'
-import {btn,bind,q,icon,options,modal,input,tipAttr} from './ModalToast'
+import {btn,bind,q,icon,esc,options,modal,input,tipAttr} from './ModalToast'
 import {brandLogo} from './BrandLogo'
 import {openSaveWorkspaceModal,openWorkspaceManager,initWorkspaceExport} from './WorkspaceModal'
 import {THEMES,applyTheme,getThemeId,syncNativeChromeTheme,type ThemeId} from '../core/theme'
@@ -11,7 +11,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v3.0.0</small>
+   <small>v3.1.0</small>
   </div>
   <button id="conn" class="tb-chip"${tipAttr('点击展开调试器连接与高速数据流设置。')}></button>
   <i></i>
@@ -25,6 +25,8 @@ export function titleBar(){
   <b class="sep"></b>
   ${btn('tile','LayoutGrid','','平铺','','按最优网格自动平铺当前所有已展开的插件窗口')}
   ${btn('clearPlugins','Trash2','','','','一键清空工作区中所有已打开及折叠的插件窗口')}
+  ${btn('recBtn','CircleDot','','录制','','持续将采样流直接写入分块二进制 .csrec 文件（独立于前端显示，支持断电 CRC32 恢复）')}
+  ${btn('recMgr','Disc3','','','','录制与回放管理：查看、回放或删除已保存的 .csrec 录制文件')}
   ${btn('csv','Download','','CSV','','导出采样记录为带 UTF-8 BOM 的 CSV 文件')}
   ${btn('save','Save','','','','保存当前变量监视表、插件布局与连接参数为工作区')}
   ${btn('load','FolderOpen','','','','工作区管理：加载、重命名、导入、导出或删除已保存的工作区')}
@@ -92,10 +94,74 @@ export function titleBar(){
 
  q('#conn').onclick=q('#stream').onclick=q('#serialChip').onclick=()=>emit('connect')
  rate.onchange=()=>{s.rate=parseInt(rate.value);if(s.sampling)send({cmd:'start_sampling',rate:s.rate});updateRate()}
+ function fmtBytes(n:number){
+  if(n>=1024*1024*1024)return (n/(1024*1024*1024)).toFixed(2)+' GB'
+  if(n>=1024*1024)return (n/(1024*1024)).toFixed(1)+' MB'
+  if(n>=1024)return (n/1024).toFixed(0)+' KB'
+  return n+' B'
+ }
+ function updateRecBtn(){
+  const rb=q<HTMLButtonElement>('[data-id=recBtn]',h)
+  if(s.recording.running){
+   rb.classList.add('rec-active')
+   rb.innerHTML=icon('Square',12)+`<span>${fmtBytes(s.recording.bytes_written)}</span>`
+   rb.dataset.tip=`正在录制：${s.recording.filename}\n已写入 ${s.recording.samples_written} 点（${fmtBytes(s.recording.bytes_written)}）\n丢弃样本：${s.recording.dropped_samples}`
+  }else if(s.replay.running){
+   rb.classList.remove('rec-active')
+   rb.innerHTML=icon('CircleDot',13)+`<span>${Math.round(s.replay.progress*100)}%</span>`
+   rb.dataset.tip=`正在回放：${s.replay.filename}（${s.replay.samples_sent}/${s.replay.total_samples}）`
+  }else{
+   rb.classList.remove('rec-active')
+   rb.innerHTML=icon('CircleDot',13)+'<span>录制</span>'
+   rb.dataset.tip='持续将采样流直接写入分块二进制 .csrec 文件（独立于前端显示，支持断电 CRC32 恢复）'
+  }
+ }
+ let recDialog:HTMLDialogElement|null=null
+ function renderRecList(){
+  if(!recDialog)return
+  const box=q('.rec-list',recDialog)
+  const stopRep=q<HTMLButtonElement>('[data-stop-replay]',recDialog)
+  stopRep.hidden=!s.replay.running
+  if(!s.recordings.length){
+   box.innerHTML='<div class="ext-plugin-empty">暂无录制文件<br>点击顶部「录制」开始持续录盘</div>'
+   return
+  }
+  box.innerHTML=s.recordings.map(it=>`<div class="rec-row">
+   <div class="rec-meta">
+    <strong>${esc(it.filename)}${it.truncated_tail?' <span class="badge amber">尾部截断已恢复</span>':''}</strong>
+    <small>${fmtBytes(it.size)} · ${it.total_samples} 点 · ${it.duration_s.toFixed(2)}s${it.gap_events?` · 缺口 ${it.gap_events}`:''}</small>
+   </div>
+   <div class="rec-acts">
+    <button type="button" data-play1="${esc(it.filename)}">回放</button>
+    <button type="button" data-play0="${esc(it.filename)}">极速</button>
+    <button type="button" data-delrec="${esc(it.filename)}" class="danger-btn">${icon('Trash2',12)}</button>
+   </div>
+  </div>`).join('')
+  box.querySelectorAll<HTMLButtonElement>('[data-play1]').forEach(b=>b.onclick=()=>send({cmd:'start_replay',filename:b.dataset.play1,speed:1}))
+  box.querySelectorAll<HTMLButtonElement>('[data-play0]').forEach(b=>b.onclick=()=>send({cmd:'start_replay',filename:b.dataset.play0,speed:0}))
+  box.querySelectorAll<HTMLButtonElement>('[data-delrec]').forEach(b=>b.onclick=()=>send({cmd:'delete_recording',filename:b.dataset.delrec!}))
+ }
+ function openRecManager(){
+  send({cmd:'list_recordings'})
+  const d=document.createElement('dialog')
+  d.className='ws-dialog'
+  d.innerHTML=`<form><h3>录制与回放管理 <span class="badge">.csrec</span></h3><p class="sdk-dir-hint">录制目录：${esc(s.recordingsDir||'~/.cortexscope/recordings')}</p><div class="rec-list"></div><div class="row end"><button type="button" data-stop-replay class="danger-btn" hidden>停止回放</button><button type="button" data-open-dir>打开目录</button><button type="button" data-refresh>刷新</button><button type="button" data-close>关闭</button></div></form>`
+  document.body.append(d)
+  recDialog=d
+  d.onclose=()=>{recDialog=null;d.remove()}
+  q('[data-close]',d).onclick=()=>d.close()
+  q('[data-refresh]',d).onclick=()=>send({cmd:'list_recordings'})
+  q('[data-open-dir]',d).onclick=()=>send({cmd:'open_recordings_dir'})
+  q('[data-stop-replay]',d).onclick=()=>send({cmd:'stop_replay'})
+  renderRecList()
+  d.showModal()
+ }
  bind(h,{
   play:()=>{if(!s.driver)throw Error('请先连接调试器');send(s.sampling?{cmd:'stop_sampling'}:{cmd:'start_sampling',rate:s.rate})},
   tile:()=>emit('tile'),
   clearPlugins:()=>emit('clear-plugins'),
+  recBtn:()=>send(s.recording.running?{cmd:'stop_recording'}:{cmd:'start_recording',source:'all'}),
+  recMgr:()=>openRecManager(),
   csv:()=>modal('导出 CSV',`<select name="type"${tipAttr('导出前会自动冻结当前环形缓冲区快照，防止采样线程覆盖正在写入的行。')}><option value="watch">Watch · SWD</option><option value="stream">RTT 高速流</option><option value="serial">串口 COM</option></select>`,d=>csv(d.type as 'watch'|'stream'|'serial'),'导出'),
   save:()=>openSaveWorkspaceModal(),
   load:()=>openWorkspaceManager(),
@@ -143,7 +209,9 @@ export function titleBar(){
 
  on('status',status)
  on('rate',updateRate)
+ on('recording',()=>{updateRecBtn();renderRecList()})
  status()
+ updateRecBtn()
 
  function desktop(){
   const api=window.pywebview!.api

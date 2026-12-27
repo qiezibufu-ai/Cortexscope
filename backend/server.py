@@ -32,6 +32,8 @@ from backend.openocd_launcher import (
 from backend.plugin_service import PluginService
 from backend.protocol import FRAME_TYPE_SERIAL_STREAM, encode_stream_batch, encode_watch_batch
 from backend.publisher import STREAM_QUEUE_MAX, WATCH_QUEUE_MAX, TelemetryHub, WebSocketPublisher
+from backend.recorder import SessionRecorder, recording_path
+from backend.replay import RecordingReplayer
 from backend.session import (
     OWNERSHIP_AUTO,
     OWNERSHIP_EXTERNAL,
@@ -51,6 +53,7 @@ from backend.workspace_service import (
 
 WORKSPACE_DIR = Path.home() / ".cortexscope" / "workspaces"
 PLUGINS_DIR = Path.home() / ".cortexscope" / "plugins"
+RECORDINGS_DIR = Path.home() / ".cortexscope" / "recordings"
 DEFAULT_STREAM_CHANNELS = ["ia", "ib", "ic", "id", "iq", "theta_e", "ta", "tb"]
 _LOG = logging.getLogger("cortexscope.server")
 
@@ -58,6 +61,7 @@ __all__ = [
     "CortexScopeServer",
     "WORKSPACE_DIR",
     "PLUGINS_DIR",
+    "RECORDINGS_DIR",
     "WATCH_QUEUE_MAX",
     "STREAM_QUEUE_MAX",
     "RTTStreamSource",
@@ -114,6 +118,14 @@ class CortexScopeServer:
             is_sampling_provider=lambda: self.sampler.is_sampling,
         )
         self.session.bind_stream_gen_snapshot(lambda: (self.streams.stream_gen, self.streams.console_gen))
+        self.recorder = SessionRecorder(self.hub, dir_provider=lambda: RECORDINGS_DIR, on_event=self.hub.push_event)
+        self.replayer = RecordingReplayer(
+            self.hub,
+            is_live_busy=self._replay_live_busy,
+            get_watch_gen=lambda: self.sampler.watch_gen,
+            prepare_channels=self._prepare_replay_channels,
+        )
+        self._last_rec_emit: float = 0.0
 
         # ELF hot-reload watch state + generation counter to prevent stale parse races
         self._elf_path: Optional[str] = None
@@ -218,6 +230,31 @@ class CortexScopeServer:
     def _send_raw_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
         return self.streams.send_raw(data)
 
+    def _replay_live_busy(self) -> Optional[str]:
+        if self.sampler.is_sampling:
+            return "请先停止 SWD 变量采样后再回放录制文件。"
+        if self.streams.active_stream and self.streams.active_stream.running:
+            return "请先停止 RTT 实时数据流后再回放录制文件。"
+        if self.streams.active_serial and self.streams.active_serial.running:
+            return "请先关闭串口后再回放录制文件。"
+        return None
+
+    def _prepare_replay_channels(self, meta: Dict[str, Any], filename: str) -> None:
+        rtt_ch = meta.get("rtt_channels")
+        if isinstance(rtt_ch, list) and rtt_ch:
+            self.streams.stream_channels = [str(c) for c in rtt_ch]
+            self.streams.stream_protocol = str(meta.get("rtt_protocol") or "justfloat")
+            self.hub.push_event({"type": "stream_status", "running": True, "source": f"Replay:{filename}", "protocol": self.streams.stream_protocol, "sample_rate_hz": float(meta.get("rtt_fs_hz") or 0), "channels": [{"chId": f"ST{i + 1}", "name": n} for i, n in enumerate(self.streams.stream_channels)]})
+        ser_ch = meta.get("serial_channels")
+        if isinstance(ser_ch, list) and ser_ch:
+            self.streams.serial_channels = [str(c) for c in ser_ch]
+            self.streams.serial_protocol = str(meta.get("serial_protocol") or "justfloat")
+            self.hub.push_event({"type": "serial_status", "running": True, "port": f"Replay:{filename}", "baudrate": int(meta.get("serial_baudrate") or 115200), "protocol": self.streams.serial_protocol, "sample_rate_hz": float(meta.get("serial_fs_hz") or 0), "channels": [{"chId": f"COM{i + 1}", "name": n} for i, n in enumerate(self.streams.serial_channels)]})
+        w_vars = meta.get("watch_vars")
+        if isinstance(w_vars, list) and w_vars:
+            self.sampler.set_watch(w_vars)
+            self.hub.push_event({"type": "watch_synced", "vars": w_vars})
+
     # ---- WebSocket transport ----
     async def broadcast_json(self, payload: Dict[str, Any]) -> None:
         await self.publisher.broadcast_json(payload)
@@ -268,6 +305,10 @@ class CortexScopeServer:
             "pid": self.session.openocd.pid,
             "command": self.session.openocd.last_command,
         })
+        if self.recorder.recording:
+            await self._send_json(websocket, self.recorder.status_payload())
+        if self.replayer.running:
+            await self._send_json(websocket, self.replayer.status_payload())
 
         try:
             async for message in websocket:
@@ -353,6 +394,9 @@ class CortexScopeServer:
                         "detected_channels": getattr(sdec, "last_detected_channels", 0) if sdec else 0,
                     })
 
+                if self.recorder.recording and (now - self._last_rec_emit) >= 0.5:
+                    self._last_rec_emit = now
+                    await self.broadcast_json(self.recorder.status_payload())
                 if self._elf_path and not self._elf_reloading and (now - self._last_elf_check) >= 0.5:
                     self._last_elf_check = now
                     self._check_elf_changed(loop)
@@ -686,6 +730,48 @@ class CortexScopeServer:
             await loop.run_in_executor(None, self.streams.stop_serial)
             await self.broadcast_json(self.streams.serial_status_payload())
 
+        elif cmd == "start_recording":
+            meta = {"watch_vars": list(self.sampler.watched_vars), "rtt_channels": list(self.streams.stream_channels), "rtt_protocol": self.streams.stream_protocol, "rtt_fs_hz": self.streams.stream_sample_rate_req, "serial_channels": list(self.streams.serial_channels), "serial_protocol": self.streams.serial_protocol, "serial_fs_hz": self.streams.serial_sample_rate_req, "serial_baudrate": self.streams.serial_baudrate, "sample_rate_hz": self.sampler.sample_rate_hz}
+            st = await loop.run_in_executor(None, lambda: self.recorder.start(name=str(data.get("name", "")), path=str(data.get("path", "")), source=str(data.get("source", "all")), metadata=meta))
+            await self.broadcast_json(st)
+            await self._send_json(ws, await loop.run_in_executor(None, self.recorder.list_recordings))
+
+        elif cmd == "stop_recording":
+            st = await loop.run_in_executor(None, self.recorder.stop)
+            await self.broadcast_json(st)
+            await self._send_json(ws, await loop.run_in_executor(None, self.recorder.list_recordings))
+
+        elif cmd == "list_recordings":
+            await self._send_json(ws, await loop.run_in_executor(None, self.recorder.list_recordings))
+
+        elif cmd == "delete_recording":
+            try:
+                res = await loop.run_in_executor(None, self.recorder.delete_recording, str(data.get("filename", "")))
+                await self._send_json(ws, res)
+                if res.get("type") == "recording_deleted":
+                    await self._send_json(ws, await loop.run_in_executor(None, self.recorder.list_recordings))
+            except Exception as exc:
+                await self._send_json(ws, {"type": "error", "scope": "recorder", "message": f"删除录制文件失败：{exc}"})
+
+        elif cmd == "open_recordings_dir":
+            try:
+                rdir = await loop.run_in_executor(None, self.recorder.open_recordings_dir)
+                await self._send_json(ws, {"type": "notice", "message": f"已打开录制目录：{rdir}"})
+            except Exception as exc:
+                await self._send_json(ws, {"type": "error", "scope": "recorder", "message": f"打开录制目录失败：{exc}"})
+
+        elif cmd == "start_replay":
+            try:
+                p_raw = str(data.get("path", "")).strip()
+                target = Path(p_raw) if p_raw else recording_path(RECORDINGS_DIR, str(data.get("filename", "")).strip())
+                st = await loop.run_in_executor(None, self.replayer.start, target, float(data.get("speed", 1.0)))
+                await self.broadcast_json(st)
+            except Exception as exc:
+                await self._send_json(ws, {"type": "error", "scope": "replay", "message": f"回放启动失败：{exc}"})
+
+        elif cmd == "stop_replay":
+            await self.broadcast_json(await loop.run_in_executor(None, self.replayer.stop))
+
         elif cmd == "send_raw":
             try:
                 await self._send_json(ws, await loop.run_in_executor(None, self.streams.send_raw, data))
@@ -696,6 +782,8 @@ class CortexScopeServer:
             await self._send_json(ws, {"type": "error", "scope": "rpc", "message": f"Unknown command: {cmd}"})
 
     def shutdown(self) -> None:
+        self.replayer.stop()
+        self.recorder.stop()
         self.streams.stop_stream()
         self.streams.stop_serial()
         self.streams.stop_rtt_console()

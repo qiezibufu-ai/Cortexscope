@@ -1,4 +1,4 @@
-import type {Env,Config,Spec,WatchVar,StreamChannel,SymbolNode,SVDPeripheral,ServerEvent,WorkspaceState,WorkspaceSummary,Layout,RttControlBlock,RttScanInfo,StreamStats,UserPluginFile,RawSource,RawChunk,RawSourceStat,Protocol} from './types'
+import type {Env,Config,Spec,WatchVar,StreamChannel,SymbolNode,SVDPeripheral,ServerEvent,WorkspaceState,WorkspaceSummary,Layout,RttControlBlock,RttScanInfo,StreamStats,UserPluginFile,RawSource,RawChunk,RawSourceStat,Protocol,RecordingStatus,RecordingSummary,ReplayStatus} from './types'
 import {Client} from './wsClient'
 import {RingBuffer} from './ringBuffer'
 import {compile} from './mathExpr'
@@ -61,6 +61,10 @@ export const state={
  lastExport:null as {name:string;payload:WorkspaceState}|null,
  pluginDir:'',
  userPlugins:[] as UserPluginFile[],
+ recording:{running:false,filename:'',path:'',source:'all',elapsed_s:0,samples_written:0,bytes_written:0,chunks_written:0,dropped_samples:0} as RecordingStatus,
+ recordingsDir:'',
+ recordings:[] as RecordingSummary[],
+ replay:{running:false,filename:'',path:'',speed:1,progress:0,samples_sent:0,total_samples:0,truncated_tail:false} as ReplayStatus,
  symbols:[] as SymbolNode[],
  peripherals:[] as SVDPeripheral[],
  watch:[] as WatchVar[],
@@ -784,6 +788,16 @@ function receive(e:ServerEvent){
   toast(`已导入外部插件：${e.filename}`);return
  case 'plugin_deleted':
   toast(`已删除外部插件：${e.filename}`);return
+ case 'recording_status':
+  s.recording={running:e.running,filename:e.filename,path:e.path,source:e.source,elapsed_s:e.elapsed_s,samples_written:e.samples_written,bytes_written:e.bytes_written,chunks_written:e.chunks_written,dropped_samples:e.dropped_samples,error:e.error}
+  emit('recording');return
+ case 'recordings_list':
+  s.recordingsDir=e.dir;s.recordings=e.items||[];emit('recording');return
+ case 'recording_deleted':
+  toast(`已删除录制文件：${e.filename}`);return
+ case 'replay_status':
+  s.replay={running:e.running,filename:e.filename,path:e.path,speed:e.speed,progress:e.progress,samples_sent:e.samples_sent,total_samples:e.total_samples,truncated_tail:e.truncated_tail,error:e.error}
+  emit('recording');return
  case 'openocd_log':
   return log(e.level+' '+e.text,1)
  case 'rtt_text':
@@ -833,6 +847,7 @@ export function start(){
   send({cmd:'get_env'})
   send({cmd:'list_workspaces'})
   send({cmd:'list_plugins'})
+  send({cmd:'list_recordings'})
   if(s.watch.length)watch(specs())
   if(!startupDone){
    startupDone=true

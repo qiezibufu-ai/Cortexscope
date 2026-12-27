@@ -84,6 +84,9 @@ export interface Layout{kind:string;x:number;y:number;w:number;h:number;fold:boo
 export interface WorkspaceSummary{name:string;mtime:number;size:number;var_count:number;panel_count:number;rate:number;elf_name:string;target:string;valid:boolean}
 export interface WorkspaceState{schemaVersion?:number;elfPath?:string;svdPath?:string;vars:Spec[];layout:Layout[];rate:number;height:number;settings:Config}
 export interface UserPluginFile{filename:string;url:string;mtime:number;size:number}
+export interface RecordingStatus{running:boolean;filename:string;path:string;source:string;elapsed_s:number;samples_written:number;bytes_written:number;chunks_written:number;dropped_samples:number;error?:string}
+export interface RecordingSummary{filename:string;path:string;size:number;mtime:number;valid_chunks:number;truncated_tail:boolean;watch_samples:number;rtt_samples:number;serial_samples:number;total_samples:number;gap_events:number;duration_s:number;valid:boolean;error?:string}
+export interface ReplayStatus{running:boolean;filename:string;path:string;speed:number;progress:number;samples_sent:number;total_samples:number;truncated_tail:boolean;error?:string}
 export interface ExternalPluginError{filename:string;error:string}
 export interface ChannelSnapshot{chId:string;name:string;color:string;unit:string;value:number;min:number;max:number;isStream:boolean;writable:boolean;address?:string;type?:string}
 export interface PluginAPI{
@@ -124,7 +127,10 @@ export interface Env{stm32_targets:string[];targets?:TargetInfo[];targets_dir?:s
 export type OwnershipMode='auto'|'managed'|'external'|'stream_only'
 export type Driver='openocd_tcl'|'openocd_telnet'|'gdb_rsp'|'jlink'
 export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text'
-export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'stop_serial'|'openocd_stop'|'read_registers'|'list_workspaces'|'list_plugins'|'open_plugins_dir'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'}|
+export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'stop_serial'|'openocd_stop'|'read_registers'|'list_workspaces'|'list_plugins'|'open_plugins_dir'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'|'stop_recording'|'list_recordings'|'open_recordings_dir'|'stop_replay'}|
+{cmd:'start_recording';name?:string;path?:string;source?:'all'|'rtt'|'serial'|'watch'}|
+{cmd:'delete_recording';filename:string}|
+{cmd:'start_replay';filename?:string;path?:string;speed?:number}|
 {cmd:'set_ownership_mode';mode:OwnershipMode}|
 {cmd:'start_serial';serial_port:string;baudrate:number;protocol:Protocol;channels?:string[];sample_rate_hz?:number}|
 {cmd:'send_raw';target:RawSource;data:string;is_hex?:boolean;append_crlf?:boolean}|
@@ -156,6 +162,7 @@ export type ServerEvent=({error?:string})&(
 {type:'svd_peripherals';peripherals:SVDPeripheral[];device:string;path:string}|({type:'env_info'}&Env)|
 {type:'workspaces_list';names:string[];items?:WorkspaceSummary[]}|{type:'workspace_saved';name:string;path:string}|{type:'workspace_data';name:string;payload:WorkspaceState}|{type:'workspace_deleted';name:string}|{type:'workspace_renamed';old_name:string;new_name:string}|{type:'workspace_export_data';name:string;payload:WorkspaceState}|{type:'workspace_imported';name:string;original_name:string;renamed:boolean;path:string}|
 {type:'plugins_list';dir:string;items:UserPluginFile[]}|{type:'plugin_imported';filename:string;path:string}|{type:'plugin_deleted';filename:string}|
+({type:'recording_status'}&RecordingStatus)|{type:'recordings_list';dir:string;items:RecordingSummary[]}|{type:'recording_deleted';filename:string}|({type:'replay_status'}&ReplayStatus)|
 {type:'error'|'elf_error';message:string;scope?:string}|{type:'notice';message:string})
 declare global{
  interface Window{
@@ -173,6 +180,7 @@ declare global{
     pick_svd_file():Promise<string>
     pick_workspace_file():Promise<string>
     pick_plugin_file():Promise<string>
+    pick_recording_file?():Promise<string>
     save_text_file(name:string,data:string,label?:string):Promise<string>
     open_save_file(name:string,label?:string):Promise<{handle:string;path:string}>
     write_save_chunk(handle:string,text:string):Promise<boolean>

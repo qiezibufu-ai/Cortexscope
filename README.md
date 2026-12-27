@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.0.0
+# CortexScope Studio v3.1.0
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.0.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.0.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.0.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.0.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.1.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.1.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.1.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.1.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.0.0_amd64.deb
+  sudo dpkg -i cortexscope_3.1.0_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.0.0-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.1.0-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -91,6 +91,10 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.1.0 更新（v3 Phase 2：分块二进制 `.csrec` 持续录盘与离线波形回放）**：
+  - **独立磁盘录制引擎 (`backend/recorder.py`)**：直连 `TelemetryHub` `SampleSink`，零前端连接亦可无损持续落盘（`~/.cortexscope/recordings/*.csrec`），每块带 CRC32 校验与 `drop_gap` 缺口标记；支持磁盘满 (`ENOSPC`) 安全停录并自动解绑 Sink；
+  - **断电恢复与离线回放 (`backend/replay.py`)**：强制中断/尾部截断时自动恢复至最后一个完整 CRC 校验块；回放直接复用现有 `0xC5` 协议推送至示波器与频谱插件（`1×` 实时或极速载入），并阻止与实时流并发冲突；
+  - **轻量录制/回放管理 UI**：顶部栏新增「录制」与「录制管理」按钮，查看文件大小、点数、时长、截断恢复标识并支持一键回放/极速载入/删除。
 - **v3.0.0 更新（v3 Phase 1：模块化会话引擎、探头所有权模式与采集/推送解耦）**：
   - **解耦 2300 行 `server.py`**：按单一职责拆分为 `backend/session.py`、`watch_sampler.py`、`stream_session.py`、`publisher.py`、`workspace_service.py`、`plugin_service.py`，`server.py` 收敛为薄 WebSocket 门面；
   - **三种探头所有权模式**：新增 `managed`（托管）、`external`（外部共存，与 CLion / Keil 断点共存，严禁自动复位/恢复/改速/启停 OpenOCD）与 `stream_only`（仅数据流，禁用 SWD 读写），支持 `auto` 自动识别及状态栏 `EXT` / `STREAM` 徽标；
