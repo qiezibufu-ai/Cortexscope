@@ -1,13 +1,30 @@
-import {q,input,bind,btn,icon,pluginIcon,options,esc,toast} from './ModalToast'
+import {q,input,bind,btn,icon,pluginIcon,esc,toast,tipAttr} from './ModalToast'
 import {state as s,send,on,add,emit} from '../core/store'
 import type {Spec,SymbolNode,Driver,Protocol} from '../core/types'
 import {builtinRegistry,externalRegistry,externalErrors,openPlugin} from '../core/pluginHost'
 import {AGENT_PLUGIN_PROMPT} from '../core/pluginSdk'
 
-interface Branch{text:string;children?:Branch[];spec?:Spec;hint?:string}
+const DRIVER_TIPS:Record<string,string>={
+ openocd_tcl:'当前：openocd_tcl（推荐 · 运行时无扰）\n• 通过 OpenOCD TCL 端口 6666 直接读写内存与扫描 RTT，不暂停 CPU\n• 可与 CLion / VSCode GDB（3333）同时共存\n• 支持在线修改变量并回读校验',
+ openocd_telnet:'当前：openocd_telnet\n• 通过 OpenOCD Telnet 端口 4444 执行 mdw/mww 读写\n• 兼容性好，但解析文本开销略高于 TCL，吞吐较低',
+ gdb_rsp:'当前：gdb_rsp\n• 标准 GDB Remote Serial Protocol（3333 / 2331）\n• 部分探针或固件下读写内存可能短暂暂停 MCU，慎用于运行中电机控制',
+ jlink:'当前：jlink\n• 直接调用本机 SEGGER J-Link 64 位原生 DLL\n• 无需启动 OpenOCD，适合 J-Link 探针直连调试',
+}
+const PROTO_TIPS:Record<string,string>={
+ raw_text:'当前：raw_text\n• 原样透传 UTF-8 文本与 HEX 字节至 Raw Monitor / 日志抽屉，不做波形解帧',
+ firewater:'当前：firewater\n• ASCII 逗号分隔文本帧（如 1.23,-0.45,3.14\\n，支持 label: 前缀）\n• 易于人眼阅读，适合中低速调试输出',
+ justfloat:'当前：justfloat\n• VOFA+ JustFloat 小端 float32[N] + 帧尾 00 00 80 7F\n• 带宽利用率最高，推荐用于 1kHz–20kHz FOC 高速波形流',
+ cortex_seq:'当前：cortex_seq\n• 帧头 AA 55 + 通道数 + uint32 递增序号 + float32[N]\n• 可精确统计丢帧数量',
+ custom_bin:'当前：custom_bin\n• 帧头 AA 55 + 通道数 + float32[N]\n• 轻量级自定义二进制帧格式',
+}
+const RTT_POLL_TIP='RTT 轮询间隔（ms）\n• 填 0 时自动适配探针带宽：\n  - CMSIS-DAP HID：25–50 ms\n  - Full-Speed DAPv2 / ST-Link：20–30 ms\n  - High-Speed 探针：2 ms\n• 间隔过小会占用 SWD 带宽，导致变量监视采样率下降'
+
+interface Branch{text:string;children?:Branch[];spec?:Spec;hint?:string;inferred?:boolean}
 function symbol(c:SymbolNode):Branch{
  return {
-  text:c.name+'  '+c.address+' · '+c.type+(c.inferredType?' (?)':''),
+  text:c.name+'  '+c.address+' · '+c.type,
+  inferred:c.inferredType,
+  hint:c.inferredType?'该类型由 DWARF 信息推断，若与固件源码不符请检查变量定义。':undefined,
   children:c.children.map(symbol),
   spec:c.children.length?undefined:{
    name:c.name,
@@ -23,7 +40,7 @@ function symbol(c:SymbolNode):Branch{
 }
 function tree(r:HTMLElement,svd:boolean){
  const id=svd?'svd':'elf'
- r.innerHTML=`${svd?'<div class="row"><select class="svd-quick" title="本机 STM32 SVD 快捷选择"><option value="">选择本机 STM32CubeCLT SVD...</option></select></div>':''}<div class="row"><input class="path" placeholder="${id.toUpperCase()} 本机路径" list="list-${id}">${btn('browse','FolderOpen','浏览')}<button data-id="parse" class="primary">解析</button></div><datalist id="list-${id}"></datalist><div class="row search">${icon('Search')}<input type="search" placeholder="搜索${svd?'外设、寄存器、位域':'符号、成员、数组'}"></div><div class="tree"></div>`
+ r.innerHTML=`${svd?`<div class="row"><select class="svd-quick"${tipAttr('从本机已发现的 CMSIS-SVD 文件中快速选择并解析外设寄存器。')}><option value="">选择本机 STM32CubeCLT SVD...</option></select></div>`:''}<div class="row"><input class="path" placeholder="${id.toUpperCase()} 本机路径" list="list-${id}">${btn('browse','FolderOpen','浏览')}<button data-id="parse" class="primary">解析</button></div><datalist id="list-${id}"></datalist><div class="row search">${icon('Search')}<input type="search" placeholder="搜索${svd?'外设、寄存器、位域':'符号、成员、数组'}"></div><div class="tree"></div>`
  const path=input('.path',r),search=input('[type=search]',r),view=q('.tree',r),expanded=new Set<Branch>()
  let roots:Branch[]=[]
  if(svd){
@@ -32,7 +49,8 @@ function tree(r:HTMLElement,svd:boolean){
   on('env',()=>{
    const files=s.env!.svd_files
    q('datalist',r).innerHTML=files.map(f=>`<option value="${esc(f.path)}">${esc(f.name)}</option>`).join('')
-   quick.innerHTML='<option value="">选择本机 STM32CubeCLT SVD ('+files.length+')...</option>'+files.map(f=>`<option value="${esc(f.path)}">${esc(f.name)}</option>`).join('')
+   quick.innerHTML='<option value="">选择本机 STM32CubeCLT SVD...</option>'+files.map(f=>`<option value="${esc(f.path)}">${esc(f.name)}</option>`).join('')
+   quick.dataset.tip=`本机已自动发现 ${files.length} 个 SVD 文件。\n支持环境变量 CORTEXSCOPE_SVD_DIR 与 ~/.cortexscope/svd/ 目录。`
   })
  }
  bind(r,{
@@ -73,7 +91,7 @@ function tree(r:HTMLElement,svd:boolean){
     kids.forEach(c=>{const node=visit(c,depth+1,hit&&!needle);if(node)el.append(node)})
    }
    if(!hit&&!el.childElementCount)return
-   const item=document.createElement('button');item.className=branch?'tree-branch':'tree-leaf';item.style.paddingLeft=depth*13+4+'px';item.title=b.text+' '+(b.hint||'')
+   const item=document.createElement('button');item.className=branch?'tree-branch':'tree-leaf';item.style.paddingLeft=depth*13+4+'px';item.dataset.tip=b.text+(b.hint?'\n'+b.hint:'')
    item.innerHTML=(branch?icon(open?'ChevronDown':'ChevronRight',13)+'<span class="tree-ico struct">'+icon('Boxes',12)+'</span>':b.spec?'<span class="tree-ico leaf">'+icon('Plus',12)+'</span>':'')+'<span class="tree-label">'+esc(b.text)+'</span>'
    item.onclick=()=>{if(b.spec)add(b.spec);else{if(expanded.has(b))expanded.delete(b);else expanded.add(b);draw()}}
    el.prepend(item);return el
@@ -131,9 +149,9 @@ function targetRamDefaults(target:string):{start:string;size:string}|null{
 function connection(r:HTMLElement){
  function render(){
   const cfg=s.settings
-  const field=(label:string,key:string,def:string|number,opts?:string[],optLabels?:Record<string,string>,placeholder='')=>{
+  const field=(label:string,key:string,def:string|number,opts?:string[],optLabels?:Record<string,string>,placeholder='',tip='')=>{
    const value=cfg[key]??def
-   return `<label>${label}${opts?`<select name="${key}">${opts.map(o=>`<option value="${esc(o)}" ${String(o)===String(value)?'selected':''}>${esc(optLabels?.[o]||o)}</option>`).join('')}</select>`:`<input name="${key}" value="${esc(value)}" ${placeholder?`placeholder="${esc(placeholder)}"`:''} ${typeof def==='number'?'type="number" min="0"':''}>`}</label>`
+   return `<label${tipAttr(tip)}>${label}${opts?`<select name="${key}">${opts.map(o=>`<option value="${esc(o)}" ${String(o)===String(value)?'selected':''}>${esc(optLabels?.[o]||o)}</option>`).join('')}</select>`:`<input name="${key}" value="${esc(value)}" ${placeholder?`placeholder="${esc(placeholder)}"`:''} ${typeof def==='number'?'type="number" min="0"':''}>`}</label>`
   }
   const targets=s.env?.stm32_targets||[]
   const serialEntries=s.env?.serial_ports||[]
@@ -143,11 +161,11 @@ function connection(r:HTMLElement){
   const scan=s.rttScan
   const rttBadge=scan
    ?(scan.found
-    ?`<small class="live">✓ 运行时发现 ${scan.up_channels.length} 个通道${scan.cb_address?` @ ${esc(scan.cb_address)}`:''}</small>`
-    :`<small class="amber">未检测到 RTT 控制块（确认固件已调用 SEGGER_RTT_Init）</small>`)
+    ?`<small class="live"${tipAttr(`控制块地址：${scan.cb_address||'未知'}\n共发现 ${scan.up_channels.length} 个上行通道与 ${scan.down_channels.length} 个下行通道。`)}>✓ 运行时发现 ${scan.up_channels.length} 个通道${scan.cb_address?` @ ${esc(scan.cb_address)}`:''}</small>`
+    :`<small class="amber"${tipAttr('未在指定 RAM 区间内定位到 SEGGER RTT 控制块。\n请确认固件已调用 SEGGER_RTT_Init()，且高级 RTT 参数中的 RAM 起址与大小覆盖 _SEGGER_RTT 所在区域。')}>未检测到 RTT 控制块</small>`)
    :(s.rttCb
-    ?`<small class="live">✓ ELF 定位 _SEGGER_RTT @ ${esc(s.rttCb.address)} (${s.rttCb.size}B)</small>`
-    :`<small class="muted">连接 OpenOCD 后点击「扫描 RTT 通道」自动发现</small>`)
+    ?`<small class="live"${tipAttr(`已从 ELF 符号表直接定位 _SEGGER_RTT，大小 ${s.rttCb.size} 字节。\n点击「扫描 RTT 通道」将直接扫描该地址并读取通道列表。`)}>✓ ELF 定位 _SEGGER_RTT @ ${esc(s.rttCb.address)}</small>`
+    :`<small class="muted"${tipAttr('连接 OpenOCD 后点击「扫描 RTT 通道」，自动识别控制块、通道角色与建议子通道名。')}>连接 OpenOCD 后点击扫描 RTT 通道</small>`)
 
   const curStreamCh=String(cfg.rttCh??'1')
   const rttCards=scan?.found?scan.up_channels.map(ch=>{
@@ -184,59 +202,66 @@ function connection(r:HTMLElement){
    ?`<span class="ocd-src-badge ${ocdSrcMeta[ocdSrc][1]}" title="${esc(s.env?.openocd_path||'未检测到 OpenOCD')}">${ocdSrcMeta[ocdSrc][0]}</span>`
    :''
 
-  r.innerHTML=`<h4>OpenOCD 调试器 ${ocdSrcBadge}${btn('env','RefreshCw','刷新环境')}</h4>
-   ${field('接口','iface','cmsis-dap',['cmsis-dap','stlink','jlink'])}
-   ${field('目标','target','stm32f4x',targets.length?targets:undefined)}
-   ${field('SWD kHz','speed',4000)}
+  r.innerHTML=`<h4${tipAttr('管理本地 OpenOCD 进程生命周期，默认优先使用安装包内置的 xPack OpenOCD v0.12.0-7。')}>OpenOCD 调试器 ${ocdSrcBadge}${btn('env','RefreshCw','','','','重新扫描本机 OpenOCD、SVD、串口与目标脚本')}</h4>
+   ${field('接口','iface','cmsis-dap',['cmsis-dap','stlink','jlink'],undefined,'','选择调试探针类型：DAPLink / CMSIS-DAP、ST-Link 或 J-Link。')}
+   ${field('目标','target','stm32f4x',targets.length?targets:undefined,undefined,'','选择 OpenOCD 目标配置文件（自动扫描 scripts/target 下 stm32*.cfg）。')}
+   ${field('SWD kHz','speed',4000,undefined,undefined,'','SWD 时钟频率（kHz）。推荐 4000 kHz；线缆较长或干扰大时可降至 1000–2000 kHz。')}
    <button data-id="ocd"></button>
    <h4>SWD 调试器</h4>
-   ${field('驱动','driver','openocd_tcl',['openocd_tcl','openocd_telnet','gdb_rsp','jlink'],{openocd_tcl:'openocd_tcl (推荐 · 无扰)',openocd_telnet:'openocd_telnet (4444)',gdb_rsp:'gdb_rsp (可能暂停 MCU!)',jlink:'jlink (DLL)'})}
-   ${field('主机','host','127.0.0.1')}
-   ${field('端口','port',6666)}
-   ${field('J-Link 设备','device','STM32F407VG')}
+   ${field('驱动','driver','openocd_tcl',['openocd_tcl','openocd_telnet','gdb_rsp','jlink'],undefined,'',DRIVER_TIPS[String(cfg.driver||'openocd_tcl')]||DRIVER_TIPS.openocd_tcl)}
+   ${field('主机','host','127.0.0.1',undefined,undefined,'','调试服务主机地址，本地 OpenOCD 通常为 127.0.0.1。')}
+   ${field('端口','port',6666,undefined,undefined,'','TCL 默认 6666，Telnet 默认 4444，GDB RSP 默认 3333。')}
+   ${field('J-Link 设备','device','STM32F407VG',undefined,undefined,'','SEGGER J-Link DLL 模式使用的目标器件型号。')}
    <button data-id="debug"></button>
    <div class="dbg-recovery-row">
-    <button type="button" data-id="resetTgt" title="复位并运行目标 MCU (reset run)">${icon('RotateCcw',12)}复位运行</button>
-    <button type="button" data-id="resumeTgt" title="从暂停状态恢复目标运行 (resume)">${icon('Play',12)}恢复运行</button>
-    <button type="button" data-id="reconnect" title="清理并重启 OpenOCD，重新连接调试器与原数据流">${icon('RefreshCw',12)}一键重连</button>
+    <button type="button" data-id="resetTgt"${tipAttr('向 OpenOCD 发送 reset run，复位并立即全速运行目标 MCU。')}>${icon('RotateCcw',12)}复位运行</button>
+    <button type="button" data-id="resumeTgt"${tipAttr('向 OpenOCD 发送 resume，让处于暂停状态的目标 MCU 恢复运行。')}>${icon('Play',12)}恢复运行</button>
+    <button type="button" data-id="reconnect"${tipAttr('清理异常会话并重启 OpenOCD，自动重连调试器与原有采样/数据流。')}>${icon('RefreshCw',12)}一键重连</button>
    </div>
-   <h4>RTT 实时传输</h4>
+   <h4${tipAttr('通过 SWD 运行时读取 SEGGER RTT 环形缓冲区，无需外接串口线，也不暂停 CPU。')}>RTT 实时传输</h4>
    <div data-sec="rtt">
-    <button type="button" data-id="scanRtt" class="rtt-scan-btn">${icon('Search',13)}扫描 RTT 通道</button>
+    <button type="button" data-id="scanRtt" class="rtt-scan-btn"${tipAttr('连接 OpenOCD 后扫描 SRAM 中的 _SEGGER_RTT 控制块，自动发现终端与高速波形通道。')}>${icon('Search',13)}扫描 RTT 通道</button>
     <div class="rtt-badge-row">${rttBadge}</div>
     ${rttCards?`<div class="rtt-ch-list">${rttCards}</div>`:''}
     <details class="rtt-adv">
-     <summary>高级 RTT 参数</summary>
-     ${field('RAM 起址','ram','0x20000000')}
-     ${field('RAM 大小','size','0x8000')}
-     ${field('轮询 ms (0=自动)','rttPoll',0)}
-     ${field('波形通道','rttCh',1)}
-     ${field('波形端口','tcpPort',9090)}
-     ${field('终端端口','conPort',9091)}
-     ${field('RTT 主机','tcp','127.0.0.1')}
-     <small class="muted">轮询 ms 填 0 自动适配（HID 用 25–50ms，FS DAPv2/ST-Link 用 20–30ms，HS 探针用 2ms）。</small>
+     <summary${tipAttr('手动指定 RAM 扫描范围、轮询间隔以及 RTT TCP 端口等高级参数。')}>高级 RTT 参数</summary>
+     ${field('RAM 起址','ram','0x20000000',undefined,undefined,'','RTT 控制块扫描起始地址（十六进制）。')}
+     ${field('RAM 大小','size','0x8000',undefined,undefined,'','RTT 控制块扫描长度（字节，十六进制）。')}
+     ${field('轮询 ms','rttPoll',0,undefined,undefined,'',RTT_POLL_TIP)}
+     ${field('波形通道','rttCh',1,undefined,undefined,'','作为高速波形数据流的 RTT 上行通道号（通常为 Ch1）。')}
+     ${field('波形端口','tcpPort',9090,undefined,undefined,'','OpenOCD 为 RTT 波形通道开放的本地 TCP 端口。')}
+     ${field('终端端口','conPort',9091,undefined,undefined,'','OpenOCD 为 RTT 文本终端开放的本地 TCP 端口。')}
+     ${field('RTT 主机','tcp','127.0.0.1',undefined,undefined,'','RTT TCP 流监听主机，默认 127.0.0.1。')}
     </details>
    </div>
-   ${field('协议','protocol','justfloat',['justfloat','cortex_seq','firewater','custom_bin','raw_text'])}
-   ${field('固定 Fs Hz','fs',0)}
-   ${field('子通道名','labels','',undefined,undefined,'留空自动识别，或逗号分隔')}
-   <small class="muted">提示：留空自动识别帧宽并生成 ch1..chN；固定 Fs=0 使用平滑主机时钟，填写 1000/10000 可锁定 FFT 频轴。</small>
+   ${field('协议','protocol','justfloat',['justfloat','cortex_seq','firewater','custom_bin','raw_text'],undefined,'',PROTO_TIPS[String(cfg.protocol||'justfloat')]||PROTO_TIPS.justfloat)}
+   ${field('固定 Fs Hz','fs',0,undefined,undefined,'','填写 0 时使用平滑主机接收时钟；填写固件真实发送频率（如 1000 或 10000）可锁定 FFT 频谱横轴。')}
+   ${field('子通道名','labels','',undefined,undefined,'留空自动识别，或逗号分隔','留空自动识别帧宽并生成 ch1..chN；也可填写逗号分隔名称，如 ia,ib,ic,theta_e。')}
    <button data-id="stream"></button>
-   <h4>串口 (COM) ${comBadge}${btn('refreshCom','RefreshCw','刷新串口列表')}</h4>
-   ${field('串口','com',ports[0]||'',ports.length?ports:undefined,portLabels,'无可用串口')}
-   <label>波特率<input name="baud" type="number" min="300" list="baudPresets" value="${esc(cfg.baud??115200)}"></label>
+   <h4${tipAttr('独立串口通信模块，可与 OpenOCD / RTT 同时运行且互不打断。\n支持原始文本/HEX 透传与 FireWater / JustFloat 等波形协议解帧。')}>串口 ${comBadge}${btn('refreshCom','RefreshCw','','','','重新扫描系统可用串口设备')}</h4>
+   ${field('串口','com',ports[0]||'',ports.length?ports:undefined,portLabels,'无可用串口','选择目标 USB-CDC 或 USB-TTL 串口设备。')}
+   <label${tipAttr('串口通信波特率，支持下拉预设或手动输入任意高速波特率（如 921600 / 2000000）。')}>波特率<input name="baud" type="number" min="300" list="baudPresets" value="${esc(cfg.baud??115200)}"></label>
    <datalist id="baudPresets"><option value="9600"><option value="115200"><option value="230400"><option value="460800"><option value="921600"><option value="1000000"><option value="2000000"></datalist>
-   ${field('协议','comProto','raw_text',['raw_text','firewater','justfloat','cortex_seq','custom_bin'],{raw_text:'raw_text (原始文本/HEX)',firewater:'firewater (逗号文本帧)',justfloat:'justfloat (高速浮点帧)',cortex_seq:'cortex_seq (带序号帧)',custom_bin:'custom_bin (自定义二进制)'})}
-   ${field('固定 Fs Hz','comFs',0)}
-   ${field('子通道名','comLabels','',undefined,undefined,'留空自动识别 COM1..N')}
+   ${field('协议','comProto','raw_text',['raw_text','firewater','justfloat','cortex_seq','custom_bin'],undefined,'',PROTO_TIPS[String(cfg.comProto||'raw_text')]||PROTO_TIPS.raw_text)}
+   ${field('固定 Fs Hz','comFs',0,undefined,undefined,'','仅在波形协议下生效：填 0 使用主机接收时钟，填写固定采样率可锁定 FFT 频轴。')}
+   ${field('子通道名','comLabels','',undefined,undefined,'留空自动识别 COM1..N','仅在波形协议下生效：留空自动识别并生成 COM1..N。')}
    <button data-id="serialBtn"></button>`
 
   const el=(key:string)=>input('[name='+key+']',r),v=(key:string)=>el(key).value
+  function syncTips(){
+   for(const [name,map] of [['driver',DRIVER_TIPS],['protocol',PROTO_TIPS],['comProto',PROTO_TIPS]] as const){
+    const ctrl=el(name)
+    const tip=map[v(name)]||''
+    ctrl.dataset.tip=tip
+    if(ctrl.parentElement)ctrl.parentElement.dataset.tip=tip
+   }
+  }
   function visibility(){
    const d=v('driver'),cp=v('comProto')
    const comWave=cp!=='raw_text'
    for(const [key,show] of Object.entries({comFs:comWave,comLabels:comWave,device:d==='jlink',host:d!=='jlink',port:d!=='jlink'}))
     el(key).parentElement!.hidden=!show
+   syncTips()
   }
   r.oninput=e=>{
    const a=e.target as HTMLInputElement
@@ -361,9 +386,11 @@ function connection(r:HTMLElement){
    ocd:s.ocd?'停止 OpenOCD':'启动 OpenOCD',
    debug:s.driver?'断开 '+s.driver:'连接调试器',
    stream:s.stream?'停止 RTT 数据流':'启动 RTT 数据流',
-   serialBtn:s.serial?`关闭串口 (${s.serial})`:'打开串口',
+   serialBtn:s.serial?'关闭串口':'打开串口',
   }))
    q('[data-id='+key+']',r).textContent=label
+  const sb=q('[data-id=serialBtn]',r)
+  sb.dataset.tip=s.serial?`当前已连接串口 ${s.serial}，波特率 ${s.serialBaud}。\n点击断开串口。`:'使用上方配置的串口与波特率建立独立通信连接。'
   const rstBtn=q<HTMLButtonElement>('[data-id=resetTgt]',r)
   const resBtn=q<HTMLButtonElement>('[data-id=resumeTgt]',r)
   rstBtn.disabled=!s.driver
@@ -390,18 +417,26 @@ function connection(r:HTMLElement){
 }
 
 export function sidebar(){
- const rail=q('nav'),r=q('aside'),names=['ELF 结构体树','外设寄存器 (SVD)','调试器与高速流','工作区插件']
+ const rail=q('nav'),r=q('aside'),names=['ELF 结构体树','外设寄存器','调试器与高速流','工作区插件']
+ const railTips=[
+  'ELF / AXF 结构体符号树\n解析 DWARF 调试信息并添加变量到监视表。',
+  'CMSIS-SVD 外设寄存器浏览\n支持寄存器与位域只读监视及安全的读改写。',
+  'OpenOCD、SWD 调试器、RTT 实时传输与独立串口连接配置。',
+  '内置与外部免编译插件管理\n点击添加面板、平铺或一键清空工作区。',
+ ]
  rail.innerHTML=
-  ['FileCode2','Cpu','Cable','PanelsTopLeft'].map((g,i)=>btn(String(i),g,names[i])).join('')+
+  ['FileCode2','Cpu','Cable','PanelsTopLeft'].map((g,i)=>btn(String(i),g,'','','',railTips[i])).join('')+
   '<span class="rail-sep"></span>'+
-  btn('cpu-toggle','Boxes','CPU 内核寄存器')+
+  btn('cpu-toggle','Boxes','','','','展开或收起 CPU 内核寄存器栏')+
   '<i></i>'+
-  btn('log-toggle','Terminal','运行日志 / RTT Console')
- r.innerHTML='<div class="bar"><strong></strong><i></i>'+btn('close','X','隐藏工具窗口')+'</div>'+names.map(()=>'<section></section>').join('')
+  btn('log-toggle','Terminal','','','','展开或收起运行日志 / RTT / 串口终端抽屉')
+ r.innerHTML='<div class="bar"><strong></strong><i></i>'+btn('close','X','','','','隐藏侧边工具窗口')+'</div>'+names.map(()=>'<section></section>').join('')
  const panels=r.querySelectorAll('section')
  const tabBtns=Array.from(rail.querySelectorAll('button')).slice(0,4)
  function show(i:number){
-  r.hidden=i<0
+  const closed=i<0
+  r.classList.toggle('collapsed',closed)
+  ;(r as HTMLElement&{inert:boolean}).inert=closed
   if(i>=0)q('strong',r).textContent=names[i]
   panels.forEach((p,j)=>{p.hidden=i!==j;tabBtns[j].classList.toggle('active',i===j)})
  }
@@ -409,8 +444,8 @@ export function sidebar(){
  bind(r,{close:()=>show(-1)})
  const cpuBtn=q('[data-id="cpu-toggle"]',rail)
  const logBtn=q('[data-id="log-toggle"]',rail)
- cpuBtn.onclick=()=>{cpuBtn.classList.toggle('active');emit('toggle-cpu')}
- logBtn.onclick=()=>{logBtn.classList.toggle('active');emit('toggle-logs')}
+ cpuBtn.onclick=()=>{emit('toggle-cpu')}
+ logBtn.onclick=()=>{emit('toggle-logs')}
  on('connect',()=>show(2));on('open-elf',()=>show(0))
  tree(panels[0],false);tree(panels[1],true);connection(panels[2])
  const p=panels[3]
@@ -418,7 +453,7 @@ export function sidebar(){
  let confirmDelTimer=0
  const openSdkPromptModal=()=>{
   const d=document.createElement('dialog')
-  d.innerHTML=`<form><h3>外部插件 AI 开发规范 (SDK v2.8.0)</h3><p class="sdk-dir-hint">插件目录：${esc(s.pluginDir||'~/.cortexscope/plugins')}</p><textarea class="sdk-prompt-box" readonly>${esc(AGENT_PLUGIN_PROMPT)}</textarea><div class="row end"><button type="button" data-copy class="primary">复制规范</button><button type="button" data-close>关闭</button></div></form>`
+  d.innerHTML=`<form><h3>外部插件 AI 开发规范 <span class="badge">SDK v2.8.0</span></h3><p class="sdk-dir-hint">插件目录：${esc(s.pluginDir||'~/.cortexscope/plugins')}</p><textarea class="sdk-prompt-box" readonly>${esc(AGENT_PLUGIN_PROMPT)}</textarea><div class="row end"><button type="button" data-copy class="primary">复制规范</button><button type="button" data-close>关闭</button></div></form>`
   document.body.append(d)
   d.onclose=()=>d.remove()
   q('[data-close]',d).onclick=()=>d.close()
@@ -464,13 +499,16 @@ export function sidebar(){
   const errHtml=externalErrors.map(e=>`<div class="ext-plugin-err"><strong>${esc(e.filename)}</strong><small>${esc(e.error)}</small></div>`).join('')
   p.innerHTML=
    builtinHtml+
-   btn('tile','LayoutGrid','自动平铺','自动平铺')+
-   `<div class="ext-plugin-head"><span>外部插件 (${externalRegistry.length})</span></div>`+
+   `<div class="plugin-stage-actions">`+
+   btn('tile','LayoutGrid','','自动平铺','','按最优网格自动平铺当前所有已展开的工作区插件窗口')+
+   btn('clearAll','Trash2','','清空全部','danger-btn','一键关闭工作区中所有已打开及折叠的插件窗口，恢复空白画布')+
+   `</div>`+
+   `<div class="ext-plugin-head"${tipAttr('放入 ~/.cortexscope/plugins/*.js 后点击「重载」即可免编译热加载。')}><span>外部插件 <span class="badge">${externalRegistry.length}</span></span></div>`+
    `<div class="ext-plugin-actions">`+
-   `<button type="button" data-id="impPlug" title="导入本地 .js / .mjs 插件">${icon('Upload',12)}导入 .js</button>`+
-   `<button type="button" data-id="relPlug" title="重新扫描并热重载外部插件">${icon('RefreshCw',12)}重载</button>`+
-   `<button type="button" data-id="dirPlug" title="打开 ~/.cortexscope/plugins 插件目录">${icon('FolderOpen',12)}目录</button>`+
-   `<button type="button" data-id="sdkPlug" title="查看并复制 AI Agent 插件开发规范">${icon('FileCode2',12)}AI 规范</button>`+
+   `<button type="button" data-id="impPlug"${tipAttr('从本机选择 .js / .mjs 单文件插件并复制到外部插件目录。')}>${icon('Upload',12)}导入 .js</button>`+
+   `<button type="button" data-id="relPlug"${tipAttr('重新扫描外部插件目录并热重载已变更的插件窗口。')}>${icon('RefreshCw',12)}重载</button>`+
+   `<button type="button" data-id="dirPlug"${tipAttr('在系统文件管理器中打开 ~/.cortexscope/plugins 目录。')}>${icon('FolderOpen',12)}目录</button>`+
+   `<button type="button" data-id="sdkPlug"${tipAttr('查看并一键复制完整的 AI Agent 插件开发规范与 SDK 说明。')}>${icon('FileCode2',12)}AI 规范</button>`+
    `</div>`+
    errHtml+
    extCardsHtml
@@ -499,6 +537,7 @@ export function sidebar(){
   })
   bind(p,{
    tile:()=>emit('tile'),
+   clearAll:()=>emit('clear-plugins'),
    impPlug:()=>{void importPluginFlow()},
    relPlug:()=>send({cmd:'list_plugins'}),
    dirPlug:()=>send({cmd:'open_plugins_dir'}),

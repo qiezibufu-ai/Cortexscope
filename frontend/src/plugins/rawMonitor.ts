@@ -145,7 +145,7 @@ export const monitor:PluginManifest={
       <option value="rtt_console">RTT 终端</option>
       <option value="rtt_stream">RTT 流</option>
      </select>
-     <input data-el="txInput" type="text" placeholder="输入发送内容（Enter 发送，↑/↓ 历史记录）" autocomplete="off" spellcheck="false" />
+     <input data-el="txInput" type="text" placeholder="输入发送内容..." data-tip="支持 UTF-8 文本或 HEX 字节发送（例如 AA 55 01）；&#10;按 Enter 发送，按 ↑ / ↓ 浏览最近 50 条历史记录。" autocomplete="off" spellcheck="false" />
      <label><input data-el="txHex" type="checkbox" ${p.txHex==='1'?'checked':''}/>HEX</label>
      <label><input data-el="txCrlf" type="checkbox" ${p.txCrlf==='0'?'':'checked'}/>\\r\\n</label>
      <button type="submit" class="primary">发送</button>

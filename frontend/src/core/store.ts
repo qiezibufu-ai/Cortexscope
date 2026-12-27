@@ -690,7 +690,7 @@ function receive(e:ServerEvent){
    if(e.error)fail(e.error)
    break
   }
-  s.summary=`${e.count} vars → ${e.blocks-e.mmio_blocks} RAM blocks + ${e.mmio_blocks} MMIO`+(e.skipped_unsafe?` (跳过 ${e.skipped_unsafe} 只写/副作用寄存器)`:'')
+  s.summary=`${e.count} vars → ${e.blocks-e.mmio_blocks} RAM blocks + ${e.mmio_blocks} MMIO`+(e.skipped_unsafe?` · 已跳过 ${e.skipped_unsafe} 项受保护寄存器`:'')
   break
  case 'watch_synced':{
   const syncedVars=Array.isArray(e.vars)?e.vars:[]

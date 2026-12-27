@@ -1,4 +1,4 @@
-import {q,esc,btn,bind,modal,options,fmt,drag,icon} from './ModalToast'
+import {q,esc,btn,bind,modal,options,fmt,drag,icon,tipAttr} from './ModalToast'
 import {state as s,on,add,specs,watch,write,clearMinMax,resetChannelMinMax,setStreamFormula,knownExprVars} from '../core/store'
 import {compile,EXPR_PRESETS} from '../core/mathExpr'
 import {cpu} from './CpuRegPanel'
@@ -34,7 +34,7 @@ function dataProcModal(c:WatchVar|StreamChannel){
 
  const d=document.createElement('dialog')
  d.className='expr-modal'
- const varChips=`<button type="button" class="expr-chip self" data-ins="x" title="当前变量原始值">x (原值)</button>`+
+ const varChips=`<button type="button" class="expr-chip self" data-ins="x"${tipAttr('当前变量或通道未经滤波与换算的原始采样值。')}>x</button>`+
   allVars.map(v=>{
    const tok=safeRefToken(v.name,v.chId,nameCounts)
    const vid=isWatchVar(v)?v.uid:v.chId
@@ -51,7 +51,7 @@ function dataProcModal(c:WatchVar|StreamChannel){
   <label class="expr-input-row">表达式<input name="formula" class="expr-input" value="${esc(c.formula||'x')}" required autocomplete="off" spellcheck="false"></label>
   <small class="expr-hint">支持：<code>lpf(v,α)</code> <code>lpf_hz(v,fc)</code> <code>hpf(v,α)</code> <code>ma(v,n)</code> <code>median(v,n)</code> <code>diff(v)</code> <code>integ(v)</code> <code>rms(v,n)</code> <code>clamp</code> <code>deadband</code> <code>adc12</code> <code>if(c,a,b)</code></small>
   <small class="expr-err" hidden></small>
-  <div class="expr-section"><small>预置处理（滤波会自动包裹当前表达式）</small><div class="chip-wrap">${presetChips}</div></div>
+  <div class="expr-section"><small${tipAttr('点击快捷插入常用滤波与物理换算模板；滤波类预设会自动将当前表达式包裹为输入参数。')}>预置处理</small><div class="chip-wrap">${presetChips}</div></div>
   <div class="expr-section"><small>引用已监视变量 / 通道</small><div class="chip-wrap">${varChips}</div></div>
   <label>显示单位<input name="unit" value="${esc(c.unit||'')}" placeholder="例如 V / A / bar / L/min"></label>
   <div class="row end"><button type="button" data-id="cancel">取消</button><button class="primary">应用</button></div>
@@ -126,11 +126,11 @@ function raw(c:WatchVar){
 
 export function watchTable(){
  const r=q('#watch')
- r.innerHTML=`<div class="bar">${icon('Boxes')}<strong>变量监视</strong><span id="count" class="badge"></span><small id="blocks"></small><i></i>${btn('clr','RefreshCw','清零全部 Min/Max 并重置滤波器','清零极值')}${btn('cpu','Cpu','CPU 内核寄存器','内核寄存器')}${btn('add','Plus','手动地址','手动地址')}${btn('fold','ChevronDown','折叠监视表')}</div><div id="cpu" hidden></div><div class="scroll"><table><thead><tr>${'CH 变量名 物理地址 类型 格式值 十进制/计算值 数据处理 Min/Max 操作'.split(' ').map(t=>'<th>'+t+'</th>').join('')}</tr></thead><tbody></tbody></table></div>`
+ r.innerHTML=`<div class="bar">${icon('Boxes')}<strong>变量监视</strong><span id="count" class="badge"></span><small id="blocks"${tipAttr('显示当前监视项合包为多少个连续 RAM 块与 MMIO 块。\n只写或含读副作用的外设寄存器会自动跳过轮询以保护硬件状态。')}></small><i></i>${btn('clr','RefreshCw','','清零极值','','清零全部通道 Min/Max 并重置滤波器内部状态')}${btn('cpu','Cpu','','内核寄存器','','展开或收起 CPU 内核寄存器栏')}${btn('add','Plus','','手动地址','','手动输入物理地址与数据类型添加监视')}${btn('fold','ChevronDown','','','','折叠或展开变量监视表')}</div><div id="cpu"></div><div class="scroll"><table><thead><tr>${'CH 变量名 物理地址 类型 格式值 十进制/计算值 数据处理 Min/Max 操作'.split(' ').map(t=>'<th>'+t+'</th>').join('')}</tr></thead><tbody></tbody></table></div>`
  const toggleCpu=cpu()
  bind(r,{clr:clearMinMax,cpu:toggleCpu,add:manual,fold:()=>r.classList.toggle('collapsed')})
  on('toggle-cpu',toggleCpu)
- q('#split').onpointerdown=e=>{const h=r.offsetHeight;r.classList.remove('collapsed');drag(e,(_,y)=>r.style.height=Math.max(36,h+y)+'px')}
+ q('#split').onpointerdown=e=>{const h=r.offsetHeight;r.classList.remove('collapsed');r.classList.add('resizing');drag(e,(_,y)=>r.style.height=Math.max(36,h+y)+'px',()=>r.classList.remove('resizing'))}
  let clean:(()=>void)[]=[],updates:(()=>void)[]=[]
  function render(){
   clean.forEach(f=>f());clean=[];updates=[]
@@ -146,7 +146,7 @@ export function watchTable(){
    if(a.stale)row.classList.add('stale-row')
    const hasFormula=c.formula&&c.formula.trim()!=='x'
    const ro=a.access==='read-only'||a.stale
-   const tip=a.stale?'ELF 更新后失效，已置只读':(a.access==='read-only'?'只读变量':(hasFormula?'单击写入 RAW 原始值（未经数据处理）':'单击写入值'))
+   const tip=a.stale?'ELF 更新后失效，已置为只读保护':(a.access==='read-only'?'只读变量，不支持写入':(hasFormula?'单击写入未经过数据处理的 RAW 原始值':'单击写入目标变量值'))
    const flags=(a.readAction?` · ${a.readAction}`:'')+(a.modifiedWriteValues?` · ${a.modifiedWriteValues}`:'')
    row.innerHTML=`<td><span class="ch-badge" style="background:${c.color}">${c.chId}</span></td><td class="sym-name" title="${esc(c.name+flags)}">${esc(c.name)}${a.stale?' <small class="error">STALE</small>':''}</td><td class="addr-cell">${esc(a.address)}</td><td><span class="type-tag">${esc(a.type)}${a.bitSize?':'+esc(a.bitSize):''}</span></td><td class="hex-cell"><select>${options(a.size>=4?['HEX','BIN','DEC','FLOAT']:['HEX','BIN','DEC'],a.format)}</select> <span></span></td><td class="${ro?'dec-cell':'edit dec-cell'}" title="${esc(tip)}"></td><td><button class="formula-tag" title="点击配置滤波、换算与跨变量表达式">ƒx ${esc(c.formula||'x')}</button></td><td class="minmax-cell"></td><td><div class="row-acts">${btn('rst','RotateCcw','重置此变量极值与滤波器')}${btn('del','Trash2','删除')}</div></td>`
    body.append(row)
@@ -205,7 +205,7 @@ export function watchTable(){
   const appendReadonlyRows=(list:StreamChannel[],tag:string,labelDesc:string,badgeCls:string)=>{
    list.forEach(st=>{
     const row=document.createElement('tr')
-    row.innerHTML=`<td><span class="ch-badge${badgeCls}" style="background:${st.color}">${st.chId}</span></td><td class="sym-name" title="${esc(st.name+'（'+labelDesc+'只读）')}">${esc(st.name)}<small class="stream-tag">${tag}</small></td><td class="addr-cell">${labelDesc}</td><td><span class="type-tag">float32</span></td><td class="hex-cell stream-ro-val"><span>—</span></td><td class="dec-cell" title="${labelDesc}只读，不支持写入"></td><td><button class="formula-tag" title="点击配置滤波、换算与跨变量表达式">ƒx ${esc(st.formula||'x')}</button></td><td class="minmax-cell"></td><td><div class="row-acts">${btn('rst','RotateCcw','重置此通道极值与滤波器')}</div></td>`
+    row.innerHTML=`<td><span class="ch-badge${badgeCls}" style="background:${st.color}">${st.chId}</span></td><td class="sym-name"${tipAttr(`${st.name} · ${labelDesc}只读通道`)}>${esc(st.name)}<small class="stream-tag">${tag}</small></td><td class="addr-cell">${labelDesc}</td><td><span class="type-tag">float32</span></td><td class="hex-cell stream-ro-val"><span>—</span></td><td class="dec-cell"${tipAttr(`${labelDesc}仅支持只读显示与数据处理，不支持直接写入。`)}></td><td><button class="formula-tag"${tipAttr('点击配置低通/滑动平均滤波、物理换算与跨变量表达式。')}>ƒx ${esc(st.formula||'x')}</button></td><td class="minmax-cell"></td><td><div class="row-acts">${btn('rst','RotateCcw','','','','重置此通道极值与滤波器')}</div></td>`
     body.append(row)
     bind(row,{rst:()=>resetChannelMinMax(st.chId)})
     q('.formula-tag',row).onclick=()=>dataProcModal(st)

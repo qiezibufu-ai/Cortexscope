@@ -1,5 +1,5 @@
 import {state as s,on,emit,log} from './store'
-import {btn,bind,q,icon,pluginIcon,esc} from '../components/ModalToast'
+import {btn,bind,q,icon,pluginIcon,esc,toast} from '../components/ModalToast'
 import {brandLogo} from '../components/BrandLogo'
 import {createPluginApi} from './pluginSdk'
 import type {Layout,PluginManifest,Instance,Config,ExternalPluginError,UserPluginFile} from './types'
@@ -859,10 +859,22 @@ export async function syncExternalPlugins(items:UserPluginFile[]){
  emit('plugins-registry')
 }
 
+function clearPlugins(){
+ dismissAssist()
+ closeFlyout(true)
+ const count=s.layout.length
+ if(!count)return
+ mounted.forEach(x=>x.destroy())
+ s.layout.length=0
+ empty()
+ rebuildSeams()
+ toast(`已清空 ${count} 个工作区插件`)
+}
+
 export function host(){
  pluginApi=createPluginApi(markDirty)
  stage.innerHTML=`
-  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v2.9.1</small><h2>开始调试</h2><p>连接 STM32 (DAPLink / OpenOCD) 并导入 ELF / SVD 开始实时调试</p>${btn('connect','PlugZap','连接 OpenOCD (DAPLink)','连接 OpenOCD (DAPLink)','primary')}<div class="row">${btn('elf','FileCode2','导入 ELF 镜像','导入 ELF 镜像')}${btn('scope','Plus','添加示波器','添加示波器')}</div></div>
+  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v2.9.2</small><h2>开始调试</h2><p>连接 STM32 调试器并导入 ELF / SVD，开始实时变量监视与高速波形分析</p>${btn('connect','PlugZap','','连接 OpenOCD','primary','支持 DAPLink / ST-Link / J-Link，内置 xPack OpenOCD v0.12.0-7 开箱即用')}<div class="row">${btn('elf','FileCode2','','导入 ELF 镜像','','解析 ELF / AXF 符号表与 DWARF 结构体类型')}${btn('scope','Plus','','添加示波器','','在工作区新增一个多通道实时示波器窗口')}</div></div>
   <div class="stage-seams"></div>
   <div class="snap-preview" hidden></div>
   <div class="snap-bar"></div>
@@ -883,6 +895,7 @@ export function host(){
 
  bind(stage,{connect:()=>emit('connect'),elf:()=>emit('open-elf'),scope:()=>openPlugin('scope')})
  on('tile',tile)
+ on('clear-plugins',clearPlugins)
  on('channels',()=>{mounted.forEach(x=>x.instance.onChannelsChanged());dirty=true})
  on('plugins-files',()=>{void syncExternalPlugins(s.userPlugins)})
  on('restore',()=>{

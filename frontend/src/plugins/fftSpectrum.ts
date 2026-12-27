@@ -91,8 +91,8 @@ export const fft:PluginManifest={
        prevT=t
        buf[i]=v;sum+=v
       }
-      if(hasNaN){cachedBad='窗口含无效/断流样本 (NaN)，已跳过计算';cachedMag=null}
-      else if(hasGap){cachedBad='窗口含明显采样缺口（丢帧），已跳过 FFT';cachedMag=null}
+      if(hasNaN){cachedBad='窗口含无效或断流样本，已跳过 FFT';cachedMag=null}
+      else if(hasGap){cachedBad='检测到采样时间缺口，已跳过 FFT';cachedMag=null}
       else{
        cachedBad=''
        const mean=sum/n

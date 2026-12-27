@@ -28,7 +28,82 @@ export const pluginIcon=(m:{kind:string;iconSvg?:string},size=15)=>sanitizeIconS
 export const q=<T extends HTMLElement=HTMLElement>(s:string,r:ParentNode=document)=>r.querySelector<T>(s)!
 export const input=(s:string,r?:ParentNode)=>q<HTMLInputElement>(s,r)
 export const esc=(v:unknown)=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
-export const btn=(id:string,g:string,title:string,label='',cl='')=>`<button data-id="${id}" title="${esc(title)}" class="${cl}">${icon(g)}${label}</button>`
+export const btn=(id:string,g:string,title:string,label='',cl='',tip='')=>`<button data-id="${id}"${tip?` data-tip="${esc(tip)}"`:title?` title="${esc(title)}"`:''} class="${cl}">${icon(g)}${label}</button>`
+export const tipAttr=(text:string)=>text?` data-tip="${esc(text)}"`:''
+export function initTooltips(){
+ if(document.getElementById('jb-tip'))return
+ const el=document.createElement('div')
+ el.id='jb-tip'
+ el.className='jb-tip'
+ el.setAttribute('role','tooltip')
+ const supportsPopover=typeof (el as HTMLElement&{showPopover?:()=>void}).showPopover==='function'
+ if(supportsPopover)el.setAttribute('popover','manual')
+ else el.hidden=true
+ document.body.append(el)
+ let timer=0
+ let active:HTMLElement|null=null
+ const hide=()=>{
+  clearTimeout(timer);timer=0
+  active=null
+  el.classList.remove('show')
+  if(supportsPopover){
+   try{if(el.matches(':popover-open'))(el as HTMLElement&{hidePopover:()=>void}).hidePopover()}catch{}
+  }else{
+   el.hidden=true
+  }
+ }
+ const position=(target:HTMLElement)=>{
+  const r=target.getBoundingClientRect()
+  const vw=window.innerWidth,vh=window.innerHeight
+  const tw=el.offsetWidth,th=el.offsetHeight
+  let left=r.left
+  let top=r.bottom+7
+  if(left+tw>vw-8)left=Math.max(8,vw-tw-8)
+  if(left<8)left=8
+  if(top+th>vh-8)top=r.top-th-7
+  if(top<8)top=Math.max(8,Math.min(vh-th-8,r.bottom+7))
+  el.style.left=Math.round(left)+'px'
+  el.style.top=Math.round(top)+'px'
+ }
+ const show=(target:HTMLElement)=>{
+  const text=target.dataset.tip?.trim()
+  if(!text||!target.isConnected)return
+  el.textContent=text
+  if(supportsPopover){
+   try{if(!el.matches(':popover-open'))(el as HTMLElement&{showPopover:()=>void}).showPopover()}catch{}
+  }else{
+   el.hidden=false
+  }
+  position(target)
+  requestAnimationFrame(()=>{if(active===target)el.classList.add('show')})
+ }
+ const schedule=(target:HTMLElement)=>{
+  if(active===target)return
+  hide()
+  if(!target.dataset.tip?.trim())return
+  active=target
+  timer=window.setTimeout(()=>{if(active===target)show(target)},200)
+ }
+ document.addEventListener('pointerover',e=>{
+  const t=(e.target as Element|null)?.closest?.<HTMLElement>('[data-tip]')
+  if(t)schedule(t)
+ })
+ document.addEventListener('pointerout',e=>{
+  if(!active)return
+  const rel=e.relatedTarget as Node|null
+  if(rel&&active.contains(rel))return
+  const from=(e.target as Element|null)?.closest?.<HTMLElement>('[data-tip]')
+  if(from===active)hide()
+ })
+ document.addEventListener('focusin',e=>{
+  const t=(e.target as Element|null)?.closest?.<HTMLElement>('[data-tip]')
+  if(t&&t.matches(':focus-visible'))schedule(t)
+ })
+ document.addEventListener('focusout',()=>hide())
+ document.addEventListener('pointerdown',()=>hide(),true)
+ document.addEventListener('scroll',()=>hide(),true)
+ window.addEventListener('resize',hide)
+}
 export function bind(r:HTMLElement,actions:Record<string,()=>void>){for(const [key,fn] of Object.entries(actions))q(`[data-id="${key}"]`,r).onclick=fn}
 export const options=(items:(number|string)[],selected:unknown='')=>items.map(i=>`<option ${String(i)===String(selected)?'selected':''}>${esc(i)}</option>`).join('')
 export function toast(message:string,error=false){const el=document.createElement('div');el.className=error?'error':'';el.textContent=message;q('#alerts').append(el);setTimeout(()=>el.remove(),4200)}

@@ -1,6 +1,6 @@
 import {state as s,send,on,emit} from '../core/store'
 import {csv} from '../core/exportCsv'
-import {btn,bind,q,icon,options,modal,input} from './ModalToast'
+import {btn,bind,q,icon,options,modal,input,tipAttr} from './ModalToast'
 import {brandLogo} from './BrandLogo'
 import {openSaveWorkspaceModal,openWorkspaceManager,initWorkspaceExport} from './WorkspaceModal'
 
@@ -10,22 +10,23 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v2.9.1</small>
+   <small>v2.9.2</small>
   </div>
-  <button id="conn" class="tb-chip" title="连接与流"></button>
+  <button id="conn" class="tb-chip"${tipAttr('点击展开调试器连接与高速数据流设置。')}></button>
   <i></i>
-  <div class="run-widget" title="SWD 请求 / 实际采样率">
+  <div class="run-widget"${tipAttr('SWD 轮询采样率：下拉选择请求速率，右侧显示实际测量速率。')}>
    <select aria-label="SWD 请求采样率">${options([20,50,100,200,500],50)}</select>
    <span id="rateActual" class="rate-readout muted">Hz</span>
    <button data-id="play" class="run-btn" title="开始采样"></button>
   </div>
-  <button class="tb-chip" id="stream" title="RTT 高速数据流"></button>
-  <button class="tb-chip" id="serialChip" title="独立串口 (COM)"></button>
+  <button class="tb-chip" id="stream"${tipAttr('SEGGER RTT 高速数据流状态；点击打开连接配置。')}></button>
+  <button class="tb-chip" id="serialChip"${tipAttr('独立串口 COM 状态；点击打开连接配置。')}></button>
   <b class="sep"></b>
-  ${btn('tile','LayoutGrid','自动平铺','平铺')}
-  ${btn('csv','Download','导出 CSV','CSV')}
-  ${btn('save','Save','保存工作区')}
-  ${btn('load','FolderOpen','工作区管理（加载 / 导入 / 导出 / 删除）')}
+  ${btn('tile','LayoutGrid','','平铺','','按最优网格自动平铺当前所有已展开的插件窗口')}
+  ${btn('clearPlugins','Trash2','','','','一键清空工作区中所有已打开及折叠的插件窗口')}
+  ${btn('csv','Download','','CSV','','导出采样记录为带 UTF-8 BOM 的 CSV 文件')}
+  ${btn('save','Save','','','','保存当前变量监视表、插件布局与连接参数为工作区')}
+  ${btn('load','FolderOpen','','','','工作区管理：加载、重命名、导入、导出或删除已保存的工作区')}
   <div id="win" hidden>
    ${btn('min','Minus','最小化')}
    ${btn('max','Maximize2','最大化')}
@@ -92,7 +93,8 @@ export function titleBar(){
  bind(h,{
   play:()=>{if(!s.driver)throw Error('请先连接调试器');send(s.sampling?{cmd:'stop_sampling'}:{cmd:'start_sampling',rate:s.rate})},
   tile:()=>emit('tile'),
-  csv:()=>modal('导出 CSV','<select name="type"><option value="watch">Watch (SWD)</option><option value="stream">Stream (RTT)</option><option value="serial">Serial (COM)</option></select>',d=>csv(d.type as 'watch'|'stream'|'serial'),'导出'),
+  clearPlugins:()=>emit('clear-plugins'),
+  csv:()=>modal('导出 CSV',`<select name="type"${tipAttr('导出前会自动冻结当前环形缓冲区快照，防止采样线程覆盖正在写入的行。')}><option value="watch">Watch · SWD</option><option value="stream">RTT 高速流</option><option value="serial">串口 COM</option></select>`,d=>csv(d.type as 'watch'|'stream'|'serial'),'导出'),
   save:()=>openSaveWorkspaceModal(),
   load:()=>openWorkspaceManager(),
  })

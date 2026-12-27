@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v2.9.1
+# CortexScope Studio v2.9.2
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v2.9.1-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v2.9.1-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_2.9.1_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v2.9.1-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v2.9.2-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v2.9.2-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_2.9.2_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v2.9.2-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_2.9.1_amd64.deb
+  sudo dpkg -i cortexscope_2.9.2_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v2.9.1-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v2.9.2-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -91,6 +91,10 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **45 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v2.9.2 更新（侧边栏收放动效、悬停详细提示与一键清空工作区插件）**：
+  - **全量侧边栏/抽屉收放动效**：左侧工具窗口 `<aside>`（`inert` + 宽度/透明度滑入滑出）、顶部监视表 `#watch`（拖动分隔条自动禁用过渡防拖影）、CPU 内核寄存器栏 `#cpu`、底部日志抽屉 `<footer>`、右侧折叠停靠栏 `#dock` 与高级 RTT `<details>` 均加入 JetBrains 风格平滑过渡动画与图标旋转指示，并适配 `prefers-reduced-motion`；
+  - **界面去括号化与悬停详述卡片**：新增全局 Popover 工具提示组件 `#jb-tip`（位于 `<dialog>` top-layer 之上、自动贴边防遮挡），移除 `openocd_tcl`、协议下拉、`轮询 ms`、标题栏与欢迎页等处的括号说明，改为鼠标悬停显示详细多行说明（下拉框切换后提示内容实时更新）；
+  - **一键清空工作区插件**：在侧边栏「工作区插件」面板（与「自动平铺」并排）及顶部工具栏新增一键清空按钮，同时清除展开与折叠至右侧停靠栏的全部插件窗口并恢复欢迎页。
 - **v2.9.1 更新（关闭自动平铺、窗口拖顶/拖出修复与 Codex CLI 全仓代码审查修复）**：
   - **关闭插件自动平铺**：关闭任意插件窗口后自动重新平铺剩余展开窗口（3→2→1 全自动填满舞台，不留空洞）；
   - **窗口拖动还原与拖顶自动铺满**：修复单窗口 `100%×100%` 与分屏贴边窗口无法拖动标题栏脱离为浮窗的问题，保留拖动前浮窗矩形并持久化 `snapped`/`restore` 至工作区；修复顶部分屏栏拦截 `relY <= 14px` 导致拖顶无法自动最大化的问题（`.snap-bar` 下移至 `top: 16px`）；

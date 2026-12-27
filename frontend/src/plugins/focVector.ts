@@ -28,7 +28,7 @@ export const vector:PluginManifest={
      return
     }
     const mixedSrc=[chU,chV,chW].some(ch=>ch?.chId.startsWith('ST'))&&[chU,chV,chW].some(ch=>ch?.chId.startsWith('CH'))
-    if(mixedSrc)text(c,'⚠ 混用 Stream 与 Watch 通道（时间未对齐）',0,h/2-8,'#e09953','center',10)
+    if(mixedSrc)text(c,'⚠ 混用不同采样源，时间轴未对齐',0,h/2-8,'#e09953','center',10)
 
     const samples:number[][]=[]
     let peakMag=1e-6
