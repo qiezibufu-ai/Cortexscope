@@ -155,6 +155,55 @@ console.log(JSON.stringify({
         self.assertEqual(sr["info"], {"seqId": 9, "type": FRAME_TYPE_SERIAL_STREAM, "k": 2, "n": 1})
         self.assertEqual(sr["rows"][0]["values"], [10.0, -20.0])
 
+    def test_tuner_range_type_detection_and_sanitization(self) -> None:
+        tuner_ts = REPO_ROOT / "frontend" / "src" / "core" / "tunerRange.ts"
+        node_script = """
+import { pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+const mod = await import(pathToFileURL(process.argv[1]).href);
+
+// uint32 default (test_rate_div = 17)
+const u32 = mod.resolveTunerRange({ type: 'uint32', size: 4 }, 'test_rate_div', 17);
+assert.equal(u32.min, 0);
+assert.equal(u32.max, 100);
+assert.equal(u32.step, 1);
+assert.equal(u32.bounds.isInt, true);
+
+// Legacy saved float range "0,100,0.1" on uint32 auto-heals to step=1
+const healed = mod.resolveTunerRange({ type: 'uint32', size: 4 }, 'test_rate_div', 17, '0,100,0.1');
+assert.equal(healed.step, 1);
+assert.equal(mod.sanitizeTunerValue(17.3, healed), 17);
+
+// uint8 / int8 / int16 / 4-bit bitfield
+const u8 = mod.resolveTunerRange({ type: 'uint8', size: 1 }, 'mode', 1);
+assert.deepEqual([u8.min, u8.max, u8.step], [0, 255, 1]);
+const i8 = mod.resolveTunerRange({ type: 'int8', size: 1 }, 'bias', 0);
+assert.deepEqual([i8.min, i8.max, i8.step], [-128, 127, 1]);
+const i16 = mod.resolveTunerRange({ type: 'int16', size: 2 }, 'offset', 0);
+assert.deepEqual([i16.min, i16.max, i16.step], [-100, 100, 1]);
+const bf4 = mod.resolveTunerRange({ type: 'uint32', size: 4, bitSize: 4 }, 'prescaler', 2);
+assert.deepEqual([bf4.min, bf4.max, bf4.step], [0, 15, 1]);
+
+// float preset (g_foc.kp)
+const kp = mod.resolveTunerRange({ type: 'float', size: 4 }, 'g_foc.kp', 1.5);
+assert.deepEqual([kp.min, kp.max, kp.step], [0, 10, 0.01]);
+assert.equal(kp.bounds.isInt, false);
+
+// Validation rejects float step or negative min on uint32
+assert.throws(() => mod.validateTunerSettings(0, 100, 0.1, u32.bounds, 'uint32'));
+assert.throws(() => mod.validateTunerSettings(-1, 10, 1, u32.bounds, 'uint32'));
+assert.deepEqual(mod.validateTunerSettings(0, 100, 1, u32.bounds, 'uint32'), [0, 100, 1]);
+
+console.log('TUNER_RANGE_OK');
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", node_script, str(tuner_ts)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("TUNER_RANGE_OK", proc.stdout)
+
 
 class WebSocketContractTests(unittest.IsolatedAsyncioTestCase):
     async def test_auth_origin_initial_event_order_and_get_env(self) -> None:

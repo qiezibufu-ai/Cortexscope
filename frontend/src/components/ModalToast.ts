@@ -106,7 +106,35 @@ export function initTooltips(){
 }
 export function bind(r:HTMLElement,actions:Record<string,()=>void>){for(const [key,fn] of Object.entries(actions))q(`[data-id="${key}"]`,r).onclick=fn}
 export const options=(items:(number|string)[],selected:unknown='')=>items.map(i=>`<option ${String(i)===String(selected)?'selected':''}>${esc(i)}</option>`).join('')
-export function toast(message:string,error=false){const el=document.createElement('div');el.className=error?'error':'';el.textContent=message;q('#alerts').append(el);setTimeout(()=>el.remove(),4200)}
+const toastTimers=new WeakMap<HTMLElement,number>()
+export function toast(message:string,error=false){
+ const box=q('#alerts')
+ const key=(error?'E:':'I:')+message
+ const existing=Array.from(box.children).find(n=>(n as HTMLElement).dataset.toastKey===key) as HTMLElement|undefined
+ if(existing){
+  const nextCount=Number(existing.dataset.count||'1')+1
+  existing.dataset.count=String(nextCount)
+  existing.textContent=`${message} (×${nextCount})`
+  const prevTimer=toastTimers.get(existing)
+  if(prevTimer)clearTimeout(prevTimer)
+  toastTimers.set(existing,window.setTimeout(()=>existing.remove(),4200))
+  return
+ }
+ while(box.children.length>=5){
+  const oldest=box.firstElementChild as HTMLElement|null
+  if(!oldest)break
+  const oldTimer=toastTimers.get(oldest)
+  if(oldTimer)clearTimeout(oldTimer)
+  oldest.remove()
+ }
+ const el=document.createElement('div')
+ el.className=error?'error':''
+ el.dataset.toastKey=key
+ el.dataset.count='1'
+ el.textContent=message
+ box.append(el)
+ toastTimers.set(el,window.setTimeout(()=>el.remove(),4200))
+}
 export function modal(title:string,html:string,submit:(data:Record<string,string>)=>void,ok='确定'){
  const d=document.createElement('dialog');d.innerHTML=`<form><h3>${title}</h3>${html}<div class="row end"><button type="button">取消</button><button class="primary">${ok}</button></div></form>`
  document.body.append(d);d.onclose=()=>d.remove();q('button',d).onclick=()=>d.close()

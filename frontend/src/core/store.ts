@@ -346,7 +346,7 @@ function scheduleQueuedWrite(uid:string){
   queuedByUid.delete(uid)
   const target=s.watch.find(w=>w.uid===uid)
   if(!target||target.spec.stale||target.spec.access==='read-only')return
-  try{sendWriteNow(target,entry.value,entry.immediate)}catch(err){fail(String(err))}
+  try{sendWriteNow(target,entry.value,entry.immediate)}catch(err){fail(err instanceof Error?err.message:String(err))}
  }
  if(wait===0)fire()
  else flushTimerByUid.set(uid,window.setTimeout(fire,wait))
