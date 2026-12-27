@@ -33,6 +33,8 @@ class StreamSessionManager:
         rtt_source_cls_provider: Callable[[], type],
         serial_source_cls_provider: Callable[[], type],
         is_sampling_provider: Callable[[], bool],
+        check_stream_allowed: Callable[[str], Optional[str]] = lambda _src: None,
+        activity_lock: Optional[threading.RLock] = None,
     ) -> None:
         self.session = session
         self.hub = hub
@@ -40,6 +42,8 @@ class StreamSessionManager:
         self._rtt_cls = rtt_source_cls_provider
         self._serial_cls = serial_source_cls_provider
         self._is_sampling = is_sampling_provider
+        self._check_stream_allowed = check_stream_allowed
+        self._activity_lock = activity_lock or threading.RLock()
 
         self.active_stream: Optional[BaseStreamSource] = None
         self.stream_channels: List[str] = []
@@ -208,6 +212,19 @@ class StreamSessionManager:
                 sample_rate_hz=0,
                 t0=self._session_t0,
             )
+        elif source_type == "jlink_rtt_native":
+            client = self.session.active_client
+            if not isinstance(client, JLinkDLLClient) or not client.connected:
+                return {**self.rtt_console_status_payload(), "error": "请先使用 jlink 驱动连接 J-Link 调试器。"}
+            src = JLinkNativeRTTStreamSource(
+                client,
+                self.session.io_lock,
+                channel=channel,
+                protocol="raw_text",
+                channel_count=1,
+                sample_rate_hz=0,
+                t0=self._session_t0,
+            )
         elif isinstance(self.session.active_client, JLinkDLLClient) and self.session.active_client.connected:
             src = JLinkNativeRTTStreamSource(
                 self.session.active_client,
@@ -303,6 +320,8 @@ class StreamSessionManager:
                     self.rtt_running = False
             return self.rtt_console_status_payload()
         self.active_console = src
+        if isinstance(src, JLinkNativeRTTStreamSource):
+            self.rtt_running = True
         self.last_console_cfg = dict(data)
         return self.rtt_console_status_payload()
 
@@ -327,9 +346,24 @@ class StreamSessionManager:
                     self.rtt_running = False
 
     def start_stream(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        with self._activity_lock:
+            source_type = str(data.get("source", "rtt_tcp"))
+            protocol = str(data.get("protocol", "justfloat"))
+            block_err = self._check_stream_allowed("serial" if source_type == "serial" else "rtt")
+            if block_err:
+                return {
+                    "type": "stream_status",
+                    "running": False,
+                    "source": "",
+                    "protocol": protocol,
+                    "sample_rate_hz": 0,
+                    "channels": [],
+                    "error": block_err,
+                }
+            return self._start_stream_unlocked(data, source_type, protocol)
+
+    def _start_stream_unlocked(self, data: Dict[str, Any], source_type: str, protocol: str) -> Dict[str, Any]:
         self.stop_stream()
-        source_type = str(data.get("source", "rtt_tcp"))
-        protocol = str(data.get("protocol", "justfloat"))
         raw_channels = data.get("channels")
         channels = [str(c).strip() for c in raw_channels if str(c).strip()] if isinstance(raw_channels, list) else []
         auto_channels = len(channels) == 0 and protocol != "raw_text"
@@ -496,7 +530,6 @@ class StreamSessionManager:
                 sample_rate_hz=sample_rate_hz,
                 t0=self._session_t0,
             )
-            self.rtt_running = True
         elif source_type == "serial":
             src = self._serial_cls()(
                 port=str(data.get("serial_port", "")),
@@ -593,6 +626,8 @@ class StreamSessionManager:
                             self.session.active_client.stop_rtt()
                             self.rtt_running = False
             return self.stream_status_payload()
+        if isinstance(src, JLinkNativeRTTStreamSource):
+            self.rtt_running = True
         self.last_stream_cfg = dict(data)
         _LOG.info("Stream started: source=%s protocol=%s fs=%.1f ch=%d", src.name, protocol, sample_rate_hz, len(channels))
         return self.stream_status_payload()
@@ -620,7 +655,14 @@ class StreamSessionManager:
                         self.rtt_running = False
 
     def start_serial(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        self.stop_serial()
+        with self._activity_lock:
+            block_err = self._check_stream_allowed("serial")
+            if block_err:
+                return {**self.serial_status_payload(), "error": block_err}
+            self.stop_serial()
+            return self._start_serial_unlocked(data)
+
+    def _start_serial_unlocked(self, data: Dict[str, Any]) -> Dict[str, Any]:
         port = str(data.get("serial_port", "")).strip()
         if not port:
             return {**self.serial_status_payload(), "error": "请选择串口设备。"}

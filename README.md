@@ -2,7 +2,7 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.3.0
+# CortexScope Studio v3.3.1
 
 面向 **STM32 + DAPLink / ST-Link / J-Link + OpenOCD** 重构的跨平台离线嵌入式变量调试与高速 FOC 波形分析桌面应用（支持 **Windows** 与 **Linux**，发布包**内置 xPack OpenOCD `v0.12.0-7`**，开箱即用免安装 OpenOCD）。
 
@@ -12,10 +12,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.3.0-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
-| Windows x64 | `CortexScope-v3.3.0-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
-| Linux x86_64 | `cortexscope_3.3.0_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.3.0-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.3.1-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、开始菜单/桌面快捷方式，内置 OpenOCD） |
+| Windows x64 | `CortexScope-v3.3.1-windows-x64.zip` | 绿色免安装便携版，解压运行 `CortexScope.exe`（内置 OpenOCD） |
+| Linux x86_64 | `cortexscope_3.3.1_amd64.deb` | Debian/Ubuntu 安装包（内置 OpenOCD、桌面入口、图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.3.1-linux-x86_64.tar.gz` | 通用便携包，内置 OpenOCD，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 > 如需覆盖内置 OpenOCD，可设置环境变量 `CORTEXSCOPE_OPENOCD_PATH` 指向自定义 `openocd` 可执行文件；侧边栏标题栏会显示当前来源徽章（`内置` / `自定义` / `系统` / `未安装`）。
 
@@ -25,12 +25,12 @@
 - **Linux 安装与调试器权限**：
   ```bash
   # 方式 A：Debian / Ubuntu .deb
-  sudo dpkg -i cortexscope_3.3.0_amd64.deb
+  sudo dpkg -i cortexscope_3.3.1_amd64.deb
   sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
   cortexscope
 
   # 方式 B：通用 .tar.gz（安装到 ~/.local/share/cortexscope）
-  tar -xzf CortexScope-v3.3.0-linux-x86_64.tar.gz
+  tar -xzf CortexScope-v3.3.1-linux-x86_64.tar.gz
   cd CortexScope && ./install.sh
   # 如需免 root 访问 DAPLink/ST-Link/J-Link/WCH 调试器：
   sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
@@ -91,6 +91,12 @@ CortexScope Studio `v2.8.0` 支持**免编译、热重载的单文件 ESM 插件
 - `frontend/`：Vite + TypeScript 模块化前端源码与 6 个插件。
 - `firmware_snippets/cortexscope_foc_rtt.h`：STM32 零开销 JustFloat RTT/UART 发送头文件。
 - **47 项单元测试**：`tests/`（`python -m unittest discover -s tests -v`）。
+- **v3.3.1 更新（Codex 终审与 E2E 回归全量修复）**：
+  - **C1 / H6 回放与实时互斥隔离**：回放期间 Watch 变量强制 `read-only`、后端禁止 `write_var`、结束后自动恢复原 Live Watch 与流配置并释放 `Replay:` 徽标；回放与 `start_sampling` / `start_stream` / `start_serial` / `recorder.start` 双向原子互斥；
+  - **H1 J-Link 原生 RTT ABI 修正**：适配 SEGGER V9.62 真实导出符号 `JLINK_RTTERMINAL_Control/Read/Write`（修正原 `JLINKARM_RTTERMINAL_*` 导致 `_has_rtt=False` 问题），并修复 Native RTT Console 停止时未调用 `rtt_stop()`；
+  - **H2 / H3 录盘并发与 Schema 锁定**：`SessionRecorder` 引入 `_stopping` 与代际隔离防止 Stop/Start 竞态丢 Sink/Queue；录盘期间锁定对应源的 Watch/流通道配置防止数据误标；
+  - **H4 / M1 / M3 背压、1× 定时与慢客户端断开**：Watch 极速回放加入队列背压（零丢样）并将每拍 Watch 排空上限升至 2048；1× 回放改为可中断完整 deadline 等待；超时 WS 客户端主动 `close(1001)` 触发前端重连；
+  - **H5 / M2 / M4 / U1 所有权判定与 J-Link 19021 终端**：`auto` 按托管 OpenOCD 实际 `(host, port, driver)` 判定归属并修复断开后 `stream_only → auto` 徽标残留；`stream_only` 提前拦截 `openocd_launch`/`reconnect_all`；侧边栏补齐 J-Link `19021` 免扫描 Ch0 终端入口。
 - **v3.3.0 更新（v3 Phase 4：高速数据面游标优化与两阶段缓存 ELF 解析）**：
   - **高速流解码与批打包热点优化**：`FrameStreamDecoder`（`justfloat`/`cortex_seq`/`custom_bin`/`firewater`）改为单次游标裁剪与同步快路径并直接传递不可变元组，`_ChunkTimestamper` 无丢帧快路径，`protocol.py` 缓存 `Struct` 对象；`tracemalloc` 基准下 `cortex_seq` 提升 +33%（`~65 → 88–90 kHz`）、`justfloat` 提升 +16%（`~93 → 108.5 kHz`）、峰值内存降 30%；**无 `tracemalloc` 实测纯 Python 管线达 `cortex_seq` 971.9 kHz（36.2 MB/s）与 `justfloat` 1,459.8 kHz（50.1 MB/s）**；
   - **两阶段缓存 ELF 解析**：`elf_parser.py` 新增 `parse_quick_symtab()`（秒出基础符号与 `_SEGGER_RTT`）、`(abspath, mtime_ns, size)` LRU 缓存、`ELFParseCancelled` 取消机制及 DWARF 每 4 个 CU 协作让出 GIL（大 ELF 热重载不拖慢录盘）；`main.py` 补充 `multiprocessing.freeze_support()`。

@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
-import base64
-import json
-import logging
-import os
-import time
+import asyncio, base64, json, logging, os, threading, time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -109,23 +104,13 @@ class CortexScopeServer:
             on_console_status_payload=lambda: self.streams.rtt_console_status_payload(),
             on_clear_rtt_state=lambda: self.streams.clear_rtt_state(),
         )
-        self.sampler = WatchSampler(self.session, self.hub, self._session_t0)
-        self.streams = StreamSessionManager(
-            self.session,
-            self.hub,
-            self._session_t0,
-            rtt_source_cls_provider=lambda: RTTStreamSource,
-            serial_source_cls_provider=lambda: SerialStreamSource,
-            is_sampling_provider=lambda: self.sampler.is_sampling,
-        )
+        self._activity_lock = threading.RLock()
+        self._replay_snapshot: Optional[Dict[str, Any]] = None
+        self.sampler = WatchSampler(self.session, self.hub, self._session_t0, is_replay_active=lambda: self.replayer.running, watch_lock_reason=self._watch_lock_reason, activity_lock=self._activity_lock)
+        self.streams = StreamSessionManager(self.session, self.hub, self._session_t0, rtt_source_cls_provider=lambda: RTTStreamSource, serial_source_cls_provider=lambda: SerialStreamSource, is_sampling_provider=lambda: self.sampler.is_sampling, check_stream_allowed=self._check_stream_allowed, activity_lock=self._activity_lock)
         self.session.bind_stream_gen_snapshot(lambda: (self.streams.stream_gen, self.streams.console_gen))
-        self.recorder = SessionRecorder(self.hub, dir_provider=lambda: RECORDINGS_DIR, on_event=self.hub.push_event)
-        self.replayer = RecordingReplayer(
-            self.hub,
-            is_live_busy=self._replay_live_busy,
-            get_watch_gen=lambda: self.sampler.watch_gen,
-            prepare_channels=self._prepare_replay_channels,
-        )
+        self.recorder = SessionRecorder(self.hub, dir_provider=lambda: RECORDINGS_DIR, on_event=self.hub.push_event, is_replay_active=lambda: self.replayer.running)
+        self.replayer = RecordingReplayer(self.hub, is_live_busy=self._replay_live_busy, get_watch_gen=lambda: self.sampler.watch_gen, prepare_channels=self._prepare_replay_channels, on_finish=self._restore_replay_channels, has_consumers=lambda: bool(self.publisher.clients), activity_lock=self._activity_lock)
         self._last_rec_emit: float = 0.0
 
         # ELF hot-reload watch state + generation counter to prevent stale parse races
@@ -173,88 +158,70 @@ class CortexScopeServer:
     del _prop
 
     @staticmethod
-    def _safe_workspace_name(raw: str) -> str:
-        return safe_workspace_name(raw)
-
+    def _safe_workspace_name(raw: str) -> str: return safe_workspace_name(raw)
     @staticmethod
-    def _validate_workspace_payload(raw_obj: Any) -> Tuple[Dict[str, Any], Optional[str]]:
-        return validate_workspace_payload(raw_obj)
+    def _validate_workspace_payload(raw_obj: Any) -> Tuple[Dict[str, Any], Optional[str]]: return validate_workspace_payload(raw_obj)
+    def _on_openocd_exit(self, rc: int, reason: str = "exited") -> None: self.session.on_openocd_exit(rc, reason)
+    def _cleanup_after_openocd_exit(self, gen: int, rc: int, reason: str = "exited") -> None: self.session.cleanup_after_openocd_exit(gen, rc, reason)
+    def _connect_sync(self, driver: str, host: str, port: int, device: str, speed_khz: int, ownership_mode: str = OWNERSHIP_AUTO) -> Dict[str, Any]: return self.session.connect(driver, host, port, device, speed_khz, ownership_mode=ownership_mode)
+    def _disconnect_sync(self, stop_rtt_stream: bool = True) -> None: self.session.disconnect(stop_rtt_stream=stop_rtt_stream)
+    def _reset_target_sync(self) -> Dict[str, Any]: return self.session.reset_target()
+    def _resume_target_sync(self) -> Dict[str, Any]: return self.session.resume_target()
+    def _reconnect_all_sync(self, data: Dict[str, Any]) -> Dict[str, Any]: return self.session.reconnect_all(data)
+    def _set_watch_sync(self, vars_list: List[Dict[str, Any]]) -> Dict[str, Any]: return self.sampler.set_watch(vars_list)
+    def _sampling_worker(self, stop_ev, rate_hz: int) -> None: self.sampler._sampling_worker(stop_ev, rate_hz)
+    def _write_var_sync(self, data: Dict[str, Any]) -> Dict[str, Any]: return self.sampler.write_var(data)
+    def _read_registers_sync(self) -> Tuple[Dict[str, str], str]: return self.sampler.read_registers()
+    def _start_stream_sync(self, data: Dict[str, Any]) -> Dict[str, Any]: return self.streams.start_stream(data)
+    def _stop_stream_sync(self) -> None: self.streams.stop_stream()
+    def _start_serial_sync(self, data: Dict[str, Any]) -> Dict[str, Any]: return self.streams.start_serial(data)
+    def _stop_serial_sync(self) -> None: self.streams.stop_serial()
+    def _tap_raw_rx(self, source: str, chunk: bytes) -> None: self.hub.tap_raw_rx(source, chunk)
+    def _send_raw_sync(self, data: Dict[str, Any]) -> Dict[str, Any]: return self.streams.send_raw(data)
 
-    def _on_openocd_exit(self, rc: int, reason: str = "exited") -> None:
-        self.session.on_openocd_exit(rc, reason)
-
-    def _cleanup_after_openocd_exit(self, gen: int, rc: int, reason: str = "exited") -> None:
-        self.session.cleanup_after_openocd_exit(gen, rc, reason)
-
-    def _connect_sync(self, driver: str, host: str, port: int, device: str, speed_khz: int, ownership_mode: str = OWNERSHIP_AUTO) -> Dict[str, Any]:
-        return self.session.connect(driver, host, port, device, speed_khz, ownership_mode=ownership_mode)
-
-    def _disconnect_sync(self, stop_rtt_stream: bool = True) -> None:
-        self.session.disconnect(stop_rtt_stream=stop_rtt_stream)
-
-    def _reset_target_sync(self) -> Dict[str, Any]:
-        return self.session.reset_target()
-
-    def _resume_target_sync(self) -> Dict[str, Any]:
-        return self.session.resume_target()
-
-    def _reconnect_all_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        return self.session.reconnect_all(data)
-
-    def _set_watch_sync(self, vars_list: List[Dict[str, Any]]) -> Dict[str, Any]:
-        return self.sampler.set_watch(vars_list)
-
-    def _sampling_worker(self, stop_ev, rate_hz: int) -> None:
-        self.sampler._sampling_worker(stop_ev, rate_hz)
-
-    def _write_var_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        return self.sampler.write_var(data)
-
-    def _read_registers_sync(self) -> Tuple[Dict[str, str], str]:
-        return self.sampler.read_registers()
-
-    def _start_stream_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        return self.streams.start_stream(data)
-
-    def _stop_stream_sync(self) -> None:
-        self.streams.stop_stream()
-
-    def _start_serial_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        return self.streams.start_serial(data)
-
-    def _stop_serial_sync(self) -> None:
-        self.streams.stop_serial()
-
-    def _tap_raw_rx(self, source: str, chunk: bytes) -> None:
-        self.hub.tap_raw_rx(source, chunk)
-
-    def _send_raw_sync(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        return self.streams.send_raw(data)
-
-    def _replay_live_busy(self) -> Optional[str]:
-        if self.sampler.is_sampling:
-            return "请先停止 SWD 变量采样后再回放录制文件。"
-        if self.streams.active_stream and self.streams.active_stream.running:
-            return "请先停止 RTT 实时数据流后再回放录制文件。"
-        if self.streams.active_serial and self.streams.active_serial.running:
-            return "请先关闭串口后再回放录制文件。"
+    def _watch_schema(self, vars_list: List[Dict[str, Any]]) -> List[Tuple[Any, ...]]:
+        return [(v.get("name"), v.get("address"), v.get("size"), v.get("type"), v.get("bitOffset"), v.get("bitSize")) for v in vars_list if isinstance(v, dict)]
+    def _watch_lock_reason(self, next_vars: List[Dict[str, Any]]) -> Optional[str]:
+        if self.replayer.running:
+            return "离线回放期间不可修改监视列表，请先停止回放。"
+        if self.recorder.recording and self.recorder.accepts_source("watch") and self._watch_schema(next_vars) != self._watch_schema(self.sampler.watched_vars):
+            return "录制期间已锁定监视通道配置，请先停止录制后再修改变量列表。"
         return None
-
+    def _check_stream_allowed(self, src_kind: str) -> Optional[str]:
+        if self.replayer.running:
+            return "当前正在离线回放，请先停止回放后再启动实时数据流或串口。"
+        if self.recorder.recording and self.recorder.accepts_source(src_kind):
+            return "录制期间已锁定通道配置，请先停止录制后再切换数据流或串口。"
+        return None
+    def _replay_live_busy(self) -> Optional[str]:
+        if self.sampler.is_sampling: return "请先停止 SWD 变量采样后再回放录制文件。"
+        if self.streams.active_stream and self.streams.active_stream.running: return "请先停止 RTT 实时数据流后再回放录制文件。"
+        if self.streams.active_serial and self.streams.active_serial.running: return "请先关闭串口后再回放录制文件。"
+        return None
     def _prepare_replay_channels(self, meta: Dict[str, Any], filename: str) -> None:
+        if self._replay_snapshot is None:
+            self._replay_snapshot = {"watch_vars": [dict(v) for v in self.sampler.watched_vars], "stream_channels": list(self.streams.stream_channels), "stream_protocol": self.streams.stream_protocol, "serial_channels": list(self.streams.serial_channels), "serial_protocol": self.streams.serial_protocol}
         rtt_ch = meta.get("rtt_channels")
         if isinstance(rtt_ch, list) and rtt_ch:
-            self.streams.stream_channels = [str(c) for c in rtt_ch]
-            self.streams.stream_protocol = str(meta.get("rtt_protocol") or "justfloat")
+            self.streams.stream_channels, self.streams.stream_protocol = [str(c) for c in rtt_ch], str(meta.get("rtt_protocol") or "justfloat")
             self.hub.push_event({"type": "stream_status", "running": True, "source": f"Replay:{filename}", "protocol": self.streams.stream_protocol, "sample_rate_hz": float(meta.get("rtt_fs_hz") or 0), "channels": [{"chId": f"ST{i + 1}", "name": n} for i, n in enumerate(self.streams.stream_channels)]})
         ser_ch = meta.get("serial_channels")
         if isinstance(ser_ch, list) and ser_ch:
-            self.streams.serial_channels = [str(c) for c in ser_ch]
-            self.streams.serial_protocol = str(meta.get("serial_protocol") or "justfloat")
+            self.streams.serial_channels, self.streams.serial_protocol = [str(c) for c in ser_ch], str(meta.get("serial_protocol") or "justfloat")
             self.hub.push_event({"type": "serial_status", "running": True, "port": f"Replay:{filename}", "baudrate": int(meta.get("serial_baudrate") or 115200), "protocol": self.streams.serial_protocol, "sample_rate_hz": float(meta.get("serial_fs_hz") or 0), "channels": [{"chId": f"COM{i + 1}", "name": n} for i, n in enumerate(self.streams.serial_channels)]})
         w_vars = meta.get("watch_vars")
         if isinstance(w_vars, list) and w_vars:
-            self.sampler.set_watch(w_vars)
-            self.hub.push_event({"type": "watch_synced", "vars": w_vars})
+            ro_vars = [{**dict(v), "access": "read-only"} for v in w_vars if isinstance(v, dict)]
+            self.sampler.set_watch(ro_vars, _bypass_lock=True)
+            self.hub.push_event({"type": "watch_synced", "vars": ro_vars})
+    def _restore_replay_channels(self) -> None:
+        snap, self._replay_snapshot = self._replay_snapshot, None
+        if snap is None: return
+        if snap["watch_vars"] != self.sampler.watched_vars:
+            self.sampler.set_watch(snap["watch_vars"], _bypass_lock=True)
+            self.hub.push_event({"type": "watch_synced", "vars": snap["watch_vars"]})
+        self.streams.stream_channels, self.streams.stream_protocol = snap["stream_channels"], snap["stream_protocol"]
+        self.streams.serial_channels, self.streams.serial_protocol = snap["serial_channels"], snap["serial_protocol"]
 
     # ---- WebSocket transport ----
     async def broadcast_json(self, payload: Dict[str, Any]) -> None:
@@ -335,6 +302,8 @@ class CortexScopeServer:
         while self.publisher.clients:
             try:
                 batch = self.hub.drain(self.sampler.watch_gen, self.streams.serial_gen, self._session_t0)
+                stream_ch_n = len(self.streams.stream_channels)
+                serial_ch_n = len(self.streams.serial_channels)
                 for ev in batch["events"]:
                     await self.broadcast_json(ev)
 
@@ -343,16 +312,16 @@ class CortexScopeServer:
                     frame = encode_watch_batch(self.hub.watch_seq, batch["watch_ch_count"], batch["watch_batch"])
                     await self.broadcast_bytes(frame)
 
-                if batch["stream_batch"] and self.streams.stream_channels:
+                if batch["stream_batch"] and stream_ch_n > 0:
                     self.hub.stream_seq += 1
-                    frame = encode_stream_batch(self.hub.stream_seq, len(self.streams.stream_channels), batch["stream_batch"])
+                    frame = encode_stream_batch(self.hub.stream_seq, stream_ch_n, batch["stream_batch"])
                     await self.broadcast_bytes(frame)
 
-                if batch["serial_batch"] and self.streams.serial_channels:
+                if batch["serial_batch"] and serial_ch_n > 0:
                     self.hub.serial_seq += 1
                     frame = encode_stream_batch(
                         self.hub.serial_seq,
-                        len(self.streams.serial_channels),
+                        serial_ch_n,
                         batch["serial_batch"],
                         frame_type=FRAME_TYPE_SERIAL_STREAM,
                     )
@@ -614,9 +583,14 @@ class CortexScopeServer:
 
         elif cmd == "start_sampling":
             rate = max(1, min(1000, int(data.get("rate", 50))))
-            self.sampler.sampling_desired = True
-            await loop.run_in_executor(None, self.sampler.start_sampling, rate)
-            await self.broadcast_json({"type": "sampling_status", "running": True, "rate": rate})
+            started = await loop.run_in_executor(None, self.sampler.start_sampling, rate)
+            if not started:
+                self.sampler.sampling_desired = False
+                await self._send_json(ws, {"type": "error", "scope": "sampling", "message": "当前正在离线回放，请先停止回放后再开始 SWD 采样。"})
+                await self.broadcast_json({"type": "sampling_status", "running": False})
+            else:
+                self.sampler.sampling_desired = True
+                await self.broadcast_json({"type": "sampling_status", "running": True, "rate": rate})
 
         elif cmd == "stop_sampling":
             self.sampler.sampling_desired = False

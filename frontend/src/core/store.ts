@@ -314,6 +314,7 @@ export function clearMinMax(){
 }
 
 function sendWriteNow(c:WatchVar,value:number,immediate=false){
+ if(s.replay.running)throw Error('离线回放期间禁止写入目标内存')
  const spec=c.spec
  if(!s.live||spec.access==='read-only'||spec.stale)throw Error('当前变量或调试器不支持写入')
  const bits=spec.bitSize||spec.size*8,signed=spec.type.startsWith('i')
@@ -797,6 +798,11 @@ function receive(e:ServerEvent){
   toast(`已删除录制文件：${e.filename}`);return
  case 'replay_status':
   s.replay={running:e.running,filename:e.filename,path:e.path,speed:e.speed,progress:e.progress,samples_sent:e.samples_sent,total_samples:e.total_samples,truncated_tail:e.truncated_tail,error:e.error}
+  if(!e.running){
+   if(s.stream.startsWith('Replay:'))s.stream=''
+   if(s.serial.startsWith('Replay:'))s.serial=''
+   emit('status')
+  }
   emit('recording');return
  case 'openocd_log':
   return log(e.level+' '+e.text,1)

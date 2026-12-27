@@ -295,6 +295,8 @@ class OpenOCDLauncher:
         self._log_thread: Optional[threading.Thread] = None
         self._last_cmd: str = ""
         self._last_tcl_port: int = 6666
+        self._last_telnet_port: int = 0
+        self._last_gdb_port: int = 0
         self._stopping = False
         self._probe_lost = False
         self.last_exit_reason: str = ""
@@ -352,6 +354,8 @@ class OpenOCDLauncher:
     ) -> dict:
         self.stop()
         self._last_tcl_port = int(tcl_port)
+        self._last_telnet_port = int(telnet_port)
+        self._last_gdb_port = int(gdb_port)
         self._probe_lost = False
         self._probe_error_times.clear()
         self.last_exit_reason = ""

@@ -88,10 +88,12 @@ class SessionRecorder:
         on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
         max_pending_chunks: int = 256,
         batch_target_samples: int = 2048,
+        is_replay_active: Callable[[], bool] = lambda: False,
     ) -> None:
         self.hub = hub
         self._dir_provider = dir_provider
         self._on_event = on_event
+        self._is_replay_active = is_replay_active
         self._max_pending_chunks = max(8, int(max_pending_chunks))
         self._batch_target = max(16, int(batch_target_samples))
 
@@ -101,6 +103,8 @@ class SessionRecorder:
         self._writer_thread: Optional[threading.Thread] = None
         self._queue: Optional[queue.Queue[Optional[Tuple[int, int, Any]]]] = None
         self._fh: Any = None
+        self._stopping: bool = False
+        self._active_gen: int = 0
 
         self.recording: bool = False
         self.file_path: Optional[Path] = None
@@ -139,6 +143,9 @@ class SessionRecorder:
 
     def _accept_source(self, src: str) -> bool:
         return self.source_filter == "all" or self.source_filter == src
+
+    def accepts_source(self, src: str) -> bool:
+        return self._accept_source(src)
 
     def on_watch(self, ts: float, row: List[Tuple[float, int]]) -> None:
         if not self.recording or not self._accept_source("watch") or not row:
@@ -206,8 +213,10 @@ class SessionRecorder:
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         with self._lock:
-            if self.recording:
-                return {**self.status_payload(), "error": "当前已有正在进行的录制任务。"}
+            if self._is_replay_active():
+                return {**self.status_payload(), "error": "离线回放期间无法启动录制，请先停止回放。"}
+            if self.recording or self._stopping or (self._writer_thread is not None and self._writer_thread.is_alive()):
+                return {**self.status_payload(), "error": "当前已有正在进行或正在结束的录制任务，请稍候。"}
             src_filter = str(source or "all").strip().lower()
             if src_filter not in ("all", "rtt", "serial", "watch"):
                 src_filter = "all"
@@ -243,6 +252,9 @@ class SessionRecorder:
                 self.last_error = f"创建录制文件失败：{exc}"
                 return {**self.status_payload(), "error": self.last_error}
 
+            self._active_gen += 1
+            my_gen = self._active_gen
+            q: queue.Queue[Optional[Tuple[int, int, Any]]] = queue.Queue(maxsize=self._max_pending_chunks)
             self._fh = fh
             self.file_path = target
             self.filename = fname
@@ -259,12 +271,13 @@ class SessionRecorder:
                 self._watch_accum = []
                 self._rtt_accum = []
                 self._serial_accum = []
-            self._queue = queue.Queue(maxsize=self._max_pending_chunks)
+            self._queue = q
             self._stop_event.clear()
+            self._stopping = False
             self.recording = True
             self.hub.add_sink(self)
 
-            t = threading.Thread(target=self._writer_loop, daemon=True, name="CortexScope-Recorder")
+            t = threading.Thread(target=self._writer_loop, args=(my_gen, q, fh), daemon=True, name="CortexScope-Recorder")
             self._writer_thread = t
             t.start()
             _LOG.info("Recording started: path=%s source=%s", target, src_filter)
@@ -279,11 +292,15 @@ class SessionRecorder:
         if kind != CHUNK_META:
             self.samples_written += sample_count
 
-    def _writer_loop(self) -> None:
-        q = self._queue
-        fh = self._fh
+    def _writer_loop(
+        self,
+        my_gen: int,
+        q: queue.Queue[Optional[Tuple[int, int, Any]]],
+        fh: Any,
+    ) -> None:
         last_flush = time.perf_counter()
         io_failed = False
+        err_msg = ""
         try:
             while fh is not None and q is not None:
                 try:
@@ -315,21 +332,26 @@ class SessionRecorder:
                 fh.flush()
         except OSError as exc:
             io_failed = True
-            self.last_error = f"磁盘写入失败：{exc}"
+            err_msg = f"磁盘写入失败：{exc}"
             _LOG.error("Recorder I/O error: %s", exc)
-            self.hub.remove_sink(self)
-            self.recording = False
         finally:
-            self.hub.remove_sink(self)
             if fh is not None:
                 try:
                     fh.close()
                 except OSError:
                     pass
-            if self._fh is fh:
-                self._fh = None
+            with self._lock:
+                if self._active_gen == my_gen:
+                    self.hub.remove_sink(self)
+                    self.recording = False
+                    self._stopping = False
+                    self._writer_thread = None
+                    self._queue = None
+                    self._fh = None
+                    if io_failed:
+                        self.last_error = err_msg
             if io_failed:
-                self._emit({"type": "error", "scope": "recorder", "message": self.last_error})
+                self._emit({"type": "error", "scope": "recorder", "message": err_msg})
                 self._emit(self.status_payload())
 
     def _flush_one_chunk(self, fh: Any, kind: int, ch_cnt: int, samples: List[Any]) -> None:
@@ -351,6 +373,8 @@ class SessionRecorder:
         with self._lock:
             if not self.recording and self._writer_thread is None:
                 return self.status_payload()
+            my_gen = self._active_gen
+            self._stopping = True
             self.recording = False
             self.hub.remove_sink(self)
             self._stop_event.set()
@@ -368,10 +392,14 @@ class SessionRecorder:
                 except queue.Full:
                     pass
             t = self._writer_thread
-            self._writer_thread = None
         if t is not None and t.is_alive():
-            t.join(timeout=3.0)
-        self._queue = None
+            t.join(timeout=5.0)
+        with self._lock:
+            if self._active_gen == my_gen and (t is None or not t.is_alive()):
+                self._writer_thread = None
+                self._queue = None
+                self._fh = None
+                self._stopping = False
         _LOG.info(
             "Recording stopped: file=%s samples=%d bytes=%d chunks=%d dropped=%d",
             self.filename,

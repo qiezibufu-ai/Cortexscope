@@ -20,7 +20,7 @@ from backend.protocol import (
     WATCH_CELL_SIZE,
     WATCH_CELL_STRUCT,
 )
-from backend.publisher import TelemetryHub
+from backend.publisher import STREAM_QUEUE_MAX, WATCH_QUEUE_MAX, TelemetryHub
 from backend.recorder import (
     CHUNK_HEADER_STRUCT,
     CHUNK_META,
@@ -228,11 +228,17 @@ class RecordingReplayer:
         is_live_busy: Callable[[], Optional[str]],
         get_watch_gen: Callable[[], int],
         prepare_channels: Callable[[Dict[str, Any], str], None],
+        on_finish: Optional[Callable[[], None]] = None,
+        has_consumers: Callable[[], bool] = lambda: False,
+        activity_lock: Optional[threading.RLock] = None,
     ) -> None:
         self.hub = hub
         self._is_live_busy = is_live_busy
         self._get_watch_gen = get_watch_gen
         self._prepare_channels = prepare_channels
+        self._on_finish = on_finish
+        self._has_consumers = has_consumers
+        self._activity_lock = activity_lock or threading.RLock()
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -262,47 +268,76 @@ class RecordingReplayer:
             "error": self.last_error,
         }
 
+    def _wait_until(self, target_wall: float) -> bool:
+        while not self._stop_event.is_set():
+            rem = target_wall - time.perf_counter()
+            if rem <= 0.0005:
+                return True
+            if self._stop_event.wait(min(rem, 0.05)):
+                return False
+        return False
+
+    def _wait_queue_room(self, q: Any, high_water: int) -> bool:
+        while not self._stop_event.is_set() and len(q) >= high_water:
+            if self._stop_event.wait(0.005):
+                return False
+        return not self._stop_event.is_set()
+
     def start(self, path: Path, speed: float = 1.0) -> Dict[str, Any]:
-        with self._lock:
-            if self.running:
-                return {**self.status_payload(), "error": "当前已有正在进行的回放任务。"}
-            busy_reason = self._is_live_busy()
-            if busy_reason:
-                return {**self.status_payload(), "error": busy_reason}
-            if not path.is_file():
-                return {**self.status_payload(), "error": f"找不到录制文件：{path}"}
-            info = inspect_recording(path)
-            if not info.get("valid"):
-                return {**self.status_payload(), "error": info.get("error", "无效的录制文件")}
+        if not path.is_file():
+            return {**self.status_payload(), "error": f"找不到录制文件：{path}"}
+        info = inspect_recording(path)
+        if not info.get("valid"):
+            return {**self.status_payload(), "error": info.get("error", "无效的录制文件")}
+        with self._activity_lock:
+            with self._lock:
+                if self.running:
+                    return {**self.status_payload(), "error": "当前已有正在进行的回放任务。"}
+                busy_reason = self._is_live_busy()
+                if busy_reason:
+                    return {**self.status_payload(), "error": busy_reason}
 
-            self.filename = path.name
-            self.path = str(path)
-            self.speed = max(0.0, float(speed))
-            self.progress = 0.0
-            self.samples_sent = 0
-            self.total_samples = int(info["total_samples"])
-            self.truncated_tail = bool(info["truncated_tail"])
-            self.last_error = ""
-            self._stop_event.clear()
-            self.running = True
+                self.filename = path.name
+                self.path = str(path)
+                self.speed = max(0.0, float(speed))
+                self.progress = 0.0
+                self.samples_sent = 0
+                self.total_samples = int(info["total_samples"])
+                self.truncated_tail = bool(info["truncated_tail"])
+                self.last_error = ""
+                self._stop_event.clear()
+                self.running = True
 
-            self._prepare_channels(info.get("metadata") or {}, path.name)
-            t = threading.Thread(
-                target=self._replay_loop,
-                args=(path, self.speed),
-                daemon=True,
-                name="CortexScope-Replay",
-            )
-            self._thread = t
-            t.start()
-            _LOG.info("Replay started: file=%s samples=%d speed=%.2fx", path.name, self.total_samples, self.speed)
-            return self.status_payload()
+                try:
+                    self._prepare_channels(info.get("metadata") or {}, path.name)
+                    t = threading.Thread(
+                        target=self._replay_loop,
+                        args=(path, self.speed),
+                        daemon=True,
+                        name="CortexScope-Replay",
+                    )
+                    self._thread = t
+                    t.start()
+                except Exception as exc:
+                    self.running = False
+                    self._thread = None
+                    self.last_error = f"回放启动失败：{exc}"
+                    if self._on_finish is not None:
+                        try:
+                            self._on_finish()
+                        except Exception:
+                            _LOG.exception("Replay cleanup after start failure failed")
+                    return {**self.status_payload(), "error": self.last_error}
+                _LOG.info("Replay started: file=%s samples=%d speed=%.2fx", path.name, self.total_samples, self.speed)
+                return self.status_payload()
 
     def _replay_loop(self, path: Path, speed: float) -> None:
         first_ts: Optional[float] = None
         wall_t0 = time.perf_counter()
         last_status = 0.0
         state: Dict[str, Any] = {}
+        watch_hw = max(1024, WATCH_QUEUE_MAX - 2048)
+        stream_hw = max(4096, STREAM_QUEUE_MAX - 8192)
         try:
             for kind, ch_count, sample_count, _seq, payload in iter_recording_chunks(path, state):
                 if self._stop_event.is_set():
@@ -318,9 +353,11 @@ class RecordingReplayer:
                         if first_ts is None:
                             first_ts = ts
                         if speed > 0:
-                            wait = (ts - first_ts) / speed - (time.perf_counter() - wall_t0)
-                            if wait > 0.001:
-                                self._stop_event.wait(min(wait, 0.1))
+                            if not self._wait_until(wall_t0 + (ts - first_ts) / speed):
+                                break
+                        if len(self.hub.watch_queue) >= watch_hw:
+                            if not self._wait_queue_room(self.hub.watch_queue, watch_hw):
+                                break
                         self.hub.ingest_watch(wgen, ch_count, ts, row, notify_sinks=False)
                         self.samples_sent += 1
                 else:
@@ -331,17 +368,33 @@ class RecordingReplayer:
                         first_ts = rows_s[0][0]
                     target_q = self.hub.serial_queue if kind == CHUNK_SERIAL else self.hub.stream_queue
                     if speed > 0:
-                        end_ts = rows_s[-1][0]
-                        wait = (end_ts - first_ts) / speed - (time.perf_counter() - wall_t0)
-                        if wait > 0.001:
-                            self._stop_event.wait(min(wait, 0.1))
+                        max_span = 0.02 * speed
+                        idx = 0
+                        n_rows = len(rows_s)
+                        while idx < n_rows and not self._stop_event.is_set():
+                            t_start = rows_s[idx][0]
+                            end_idx = idx + 1
+                            while end_idx < n_rows and (end_idx - idx) < 256 and (rows_s[end_idx][0] - t_start) <= max_span:
+                                end_idx += 1
+                            sub = rows_s[idx:end_idx]
+                            if not self._wait_until(wall_t0 + (sub[-1][0] - first_ts) / speed):
+                                break
+                            if not self._wait_queue_room(target_q, stream_hw):
+                                break
+                            with self.hub.queue_lock:
+                                target_q.extend(sub)
+                            self.samples_sent += len(sub)
+                            idx = end_idx
                     else:
-                        # Burst mode: wait briefly if WS flusher hasn't drained queue yet
-                        while not self._stop_event.is_set() and len(target_q) > 150000:
-                            time.sleep(0.01)
-                    with self.hub.queue_lock:
-                        target_q.extend(rows_s)
-                    self.samples_sent += len(rows_s)
+                        for off in range(0, len(rows_s), 4096):
+                            if self._stop_event.is_set():
+                                break
+                            sub = rows_s[off:off + 4096]
+                            if not self._wait_queue_room(target_q, stream_hw):
+                                break
+                            with self.hub.queue_lock:
+                                target_q.extend(sub)
+                            self.samples_sent += len(sub)
 
                 if self.total_samples > 0:
                     self.progress = min(1.0, self.samples_sent / self.total_samples)
@@ -349,6 +402,15 @@ class RecordingReplayer:
                 if (now - last_status) >= 0.25:
                     last_status = now
                     self.hub.push_event(self.status_payload())
+            if not self._stop_event.is_set() and self._has_consumers():
+                drain_deadline = time.perf_counter() + 2.0
+                while (
+                    not self._stop_event.is_set()
+                    and self._has_consumers()
+                    and time.perf_counter() < drain_deadline
+                    and (self.hub.watch_queue or self.hub.stream_queue or self.hub.serial_queue)
+                ):
+                    self._stop_event.wait(0.005)
             self.truncated_tail = bool(state.get("truncated_tail", self.truncated_tail))
             if not self._stop_event.is_set():
                 self.progress = 1.0
@@ -357,7 +419,13 @@ class RecordingReplayer:
             _LOG.exception("Replay failed")
             self.hub.push_event({"type": "error", "scope": "replay", "message": self.last_error})
         finally:
-            self.running = False
+            with self._activity_lock:
+                self.running = False
+                if self._on_finish is not None:
+                    try:
+                        self._on_finish()
+                    except Exception:
+                        _LOG.exception("Replay restore callback failed")
             self.hub.push_event(self.status_payload())
             _LOG.info("Replay finished: file=%s sent=%d truncated=%s", self.filename, self.samples_sent, self.truncated_tail)
 

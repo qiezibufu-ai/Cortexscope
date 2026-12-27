@@ -220,7 +220,7 @@ class TelemetryHub:
 
         with self.queue_lock:
             if self.watch_queue:
-                while self.watch_queue and len(watch_batch) < 512:
+                while self.watch_queue and len(watch_batch) < 2048:
                     gen, ch_cnt, ts, row = self.watch_queue.popleft()
                     if gen != cur_watch_gen:
                         continue
@@ -298,6 +298,21 @@ class WebSocketPublisher:
         except Exception:
             return False
 
+    async def _close_slow_client(self, ws: ServerConnection) -> None:
+        close_fn = getattr(ws, "close", None)
+        if callable(close_fn):
+            try:
+                await asyncio.wait_for(close_fn(code=1001, reason="Slow consumer"), timeout=0.5)
+                return
+            except Exception:
+                pass
+        transport = getattr(ws, "transport", None)
+        if transport is not None:
+            try:
+                transport.close()
+            except Exception:
+                pass
+
     async def _broadcast_raw(self, data: Any) -> None:
         if not self.clients:
             return
@@ -306,6 +321,7 @@ class WebSocketPublisher:
         for ws, ok in zip(snapshot, results):
             if not ok:
                 self.clients.discard(ws)
+                asyncio.create_task(self._close_slow_client(ws))
 
     async def broadcast_json(self, payload: Dict[str, Any]) -> None:
         if not self.clients:

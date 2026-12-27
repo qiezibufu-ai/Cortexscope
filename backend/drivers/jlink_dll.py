@@ -114,15 +114,15 @@ class JLinkDLLClient(BaseDebuggerClient):
 
         self._has_rtt = all(
             hasattr(dll, sym)
-            for sym in ("JLINKARM_RTTERMINAL_Control", "JLINKARM_RTTERMINAL_Read", "JLINKARM_RTTERMINAL_Write")
+            for sym in ("JLINK_RTTERMINAL_Control", "JLINK_RTTERMINAL_Read", "JLINK_RTTERMINAL_Write")
         )
         if self._has_rtt and is_ctypes:
-            dll.JLINKARM_RTTERMINAL_Control.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
-            dll.JLINKARM_RTTERMINAL_Control.restype = ctypes.c_int
-            dll.JLINKARM_RTTERMINAL_Read.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
-            dll.JLINKARM_RTTERMINAL_Read.restype = ctypes.c_int
-            dll.JLINKARM_RTTERMINAL_Write.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
-            dll.JLINKARM_RTTERMINAL_Write.restype = ctypes.c_int
+            dll.JLINK_RTTERMINAL_Control.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+            dll.JLINK_RTTERMINAL_Control.restype = ctypes.c_int
+            dll.JLINK_RTTERMINAL_Read.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+            dll.JLINK_RTTERMINAL_Read.restype = ctypes.c_int
+            dll.JLINK_RTTERMINAL_Write.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+            dll.JLINK_RTTERMINAL_Write.restype = ctypes.c_int
 
     def connect(self) -> bool:
         self.close()
@@ -222,27 +222,27 @@ class JLinkDLLClient(BaseDebuggerClient):
     def rtt_start(self) -> bool:
         if not self.connected or self._dll is None or not self._has_rtt:
             return False
-        res = int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_START, None))
+        res = int(self._dll.JLINK_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_START, None))
         return res >= 0
 
     def rtt_stop(self) -> bool:
         if not self.connected or self._dll is None or not self._has_rtt:
             return False
-        res = int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_STOP, None))
+        res = int(self._dll.JLINK_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_STOP, None))
         return res >= 0
 
     def rtt_read(self, channel: int, max_bytes: int = 4096) -> bytes:
         if not self.connected or self._dll is None or not self._has_rtt or max_bytes <= 0:
             return b""
         buf = ctypes.create_string_buffer(max_bytes)
-        n = int(self._dll.JLINKARM_RTTERMINAL_Read(int(channel), buf, int(max_bytes)))
+        n = int(self._dll.JLINK_RTTERMINAL_Read(int(channel), buf, int(max_bytes)))
         return buf.raw[:n] if n > 0 else b""
 
     def rtt_write(self, channel: int, data: bytes) -> int:
         if not self.connected or self._dll is None or not self._has_rtt or not data:
             return 0
         buf = ctypes.create_string_buffer(data, len(data))
-        n = int(self._dll.JLINKARM_RTTERMINAL_Write(int(channel), buf, len(data)))
+        n = int(self._dll.JLINK_RTTERMINAL_Write(int(channel), buf, len(data)))
         return n if n >= 0 else 0
 
     def scan_rtt(self) -> Dict[str, Any]:
@@ -265,14 +265,14 @@ class JLinkDLLClient(BaseDebuggerClient):
 
         dir_up = ctypes.c_uint32(JLINKARM_RTTERMINAL_DIR_UP)
         dir_down = ctypes.c_uint32(JLINKARM_RTTERMINAL_DIR_DOWN)
-        num_up = max(0, int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETNUMBUF, ctypes.byref(dir_up))))
-        num_down = max(0, int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETNUMBUF, ctypes.byref(dir_down))))
+        num_up = max(0, int(self._dll.JLINK_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETNUMBUF, ctypes.byref(dir_up))))
+        num_down = max(0, int(self._dll.JLINK_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETNUMBUF, ctypes.byref(dir_down))))
 
         up_channels: List[Dict[str, Any]] = []
         down_channels: List[Dict[str, Any]] = []
         for idx in range(num_up):
             desc = _JLinkRttDesc(BufferIndex=idx, Direction=JLINKARM_RTTERMINAL_DIR_UP)
-            rc = int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETDESC, ctypes.byref(desc)))
+            rc = int(self._dll.JLINK_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETDESC, ctypes.byref(desc)))
             if rc < 0 or desc.SizeOfBuffer <= 0:
                 continue
             name = desc.acName.split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
@@ -293,7 +293,7 @@ class JLinkDLLClient(BaseDebuggerClient):
 
         for idx in range(num_down):
             desc = _JLinkRttDesc(BufferIndex=idx, Direction=JLINKARM_RTTERMINAL_DIR_DOWN)
-            rc = int(self._dll.JLINKARM_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETDESC, ctypes.byref(desc)))
+            rc = int(self._dll.JLINK_RTTERMINAL_Control(JLINKARM_RTTERMINAL_CMD_GETDESC, ctypes.byref(desc)))
             if rc < 0 or desc.SizeOfBuffer <= 0:
                 continue
             name = desc.acName.split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()

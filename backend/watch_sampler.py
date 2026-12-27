@@ -7,7 +7,7 @@ import math
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.memory_packer import NON_RMW_WRITE_MODES, MemoryBlock, MemoryPacker, WatchItemSpec
 from backend.publisher import TelemetryHub
@@ -17,10 +17,22 @@ from backend.session import OWNERSHIP_STREAM_ONLY, DebugSessionManager
 class WatchSampler:
     """Owns SWD watch configuration, sampling loop, live write verification, and CPU registers."""
 
-    def __init__(self, session: DebugSessionManager, hub: TelemetryHub, session_t0: float) -> None:
+    def __init__(
+        self,
+        session: DebugSessionManager,
+        hub: TelemetryHub,
+        session_t0: float,
+        *,
+        is_replay_active: Callable[[], bool] = lambda: False,
+        watch_lock_reason: Callable[[List[Dict[str, Any]]], Optional[str]] = lambda _v: None,
+        activity_lock: Optional[threading.RLock] = None,
+    ) -> None:
         self.session = session
         self.hub = hub
         self._session_t0 = session_t0
+        self._is_replay_active = is_replay_active
+        self._watch_lock_reason = watch_lock_reason
+        self._activity_lock = activity_lock or threading.RLock()
         self.packer = MemoryPacker(max_gap=16, max_block_size=256, align_ram=True)
 
         self.watched_vars: List[Dict[str, Any]] = []
@@ -34,7 +46,19 @@ class WatchSampler:
         self._sample_stop_event: Optional[threading.Event] = None
         self._sample_thread: Optional[threading.Thread] = None
 
-    def set_watch(self, vars_list: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def set_watch(self, vars_list: List[Dict[str, Any]], *, _bypass_lock: bool = False) -> Dict[str, Any]:
+        if not _bypass_lock:
+            lock_err = self._watch_lock_reason(vars_list)
+            if lock_err:
+                return {
+                    "type": "watch_ack",
+                    "ok": False,
+                    "error": lock_err,
+                    "count": len(self.watched_vars),
+                    "blocks": len(self.packed_blocks),
+                    "mmio_blocks": sum(1 for b in self.packed_blocks if b.is_mmio),
+                    "skipped_unsafe": sum(1 for s in self.watch_specs if not s.pollable),
+                }
         try:
             next_blocks, next_specs = self.packer.pack_watch_items(vars_list)
         except Exception as exc:
@@ -66,19 +90,23 @@ class WatchSampler:
             "skipped_unsafe": skipped_unsafe,
         }
 
-    def start_sampling(self, rate_hz: int) -> None:
-        self.stop_sampling()
-        self.sample_rate_hz = rate_hz
-        stop_ev = threading.Event()
-        self._sample_stop_event = stop_ev
-        self.is_sampling = True
-        self._sample_thread = threading.Thread(
-            target=self._sampling_worker,
-            args=(stop_ev, rate_hz),
-            daemon=True,
-            name="CortexScope-SWD-Sampler",
-        )
-        self._sample_thread.start()
+    def start_sampling(self, rate_hz: int) -> bool:
+        with self._activity_lock:
+            if self._is_replay_active():
+                return False
+            self.stop_sampling()
+            self.sample_rate_hz = rate_hz
+            stop_ev = threading.Event()
+            self._sample_stop_event = stop_ev
+            self.is_sampling = True
+            self._sample_thread = threading.Thread(
+                target=self._sampling_worker,
+                args=(stop_ev, rate_hz),
+                daemon=True,
+                name="CortexScope-SWD-Sampler",
+            )
+            self._sample_thread.start()
+            return True
 
     def stop_sampling(self) -> None:
         self.is_sampling = False
@@ -181,6 +209,9 @@ class WatchSampler:
         base_ack: Dict[str, Any] = {"type": "write_ack", "address": addr_str}
         if req_id is not None:
             base_ack["reqId"] = req_id
+
+        if self._is_replay_active():
+            return {**base_ack, "ok": False, "status": "failed", "error": "离线回放期间禁止写入目标 MCU 内存。"}
 
         if self.session.ownership_mode == OWNERSHIP_STREAM_ONLY:
             return {**base_ack, "ok": False, "status": "failed", "error": "仅数据流模式 (Stream Only) 禁止写入目标内存。"}

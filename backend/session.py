@@ -85,6 +85,8 @@ class DebugSessionManager:
 
         self.active_client: Optional[BaseDebuggerClient] = None
         self.active_driver_id: str = ""
+        self.active_host: str = ""
+        self.active_port: int = 0
         self.active_mode_label: str = "Disconnected"
         self.target_state: str = ""
         self.ownership_mode: str = OWNERSHIP_MANAGED
@@ -191,14 +193,39 @@ class DebugSessionManager:
                 self.ownership_mode = OWNERSHIP_MANAGED
                 _LOG.info("Switched ownership mode to managed")
             else:
-                # auto: reflect current OpenOCD ownership if connected
-                if self.active_client is not None and self.active_driver_id in ("openocd_tcl", "openocd_telnet", "gdb_rsp"):
-                    self.ownership_mode = OWNERSHIP_MANAGED if self.openocd.running else OWNERSHIP_EXTERNAL
+                # auto: reflect current managed OpenOCD endpoint if connected, else clear stale override
+                if self.active_client is not None:
+                    if self.active_driver_id in ("openocd_tcl", "openocd_telnet", "gdb_rsp"):
+                        self.ownership_mode = (
+                            OWNERSHIP_MANAGED
+                            if self._is_managed_openocd_endpoint(self.active_driver_id, self.active_host, self.active_port)
+                            else OWNERSHIP_EXTERNAL
+                        )
+                    else:
+                        self.ownership_mode = OWNERSHIP_MANAGED
+                else:
+                    self.ownership_mode = OWNERSHIP_MANAGED
                 _LOG.info("Switched requested ownership mode to auto (effective=%s)", self.ownership_mode)
             return {"ok": True, "connection_status": self.connection_status_payload()}
 
+    def _is_managed_openocd_endpoint(self, driver: str, host: str, port: int) -> bool:
+        if not self.openocd.running or driver not in ("openocd_tcl", "openocd_telnet", "gdb_rsp"):
+            return False
+        norm_host = str(host or "").strip().lower()
+        if norm_host not in ("127.0.0.1", "localhost", "::1"):
+            return False
+        if driver == "openocd_tcl":
+            managed_port = getattr(self.openocd, "_last_tcl_port", 0) or int((self.last_ocd_cfg or {}).get("tcl_port", 6666))
+        elif driver == "openocd_telnet":
+            managed_port = getattr(self.openocd, "_last_telnet_port", 0) or int((self.last_ocd_cfg or {}).get("telnet_port", 4444))
+        else:
+            managed_port = getattr(self.openocd, "_last_gdb_port", 0) or int((self.last_ocd_cfg or {}).get("gdb_port", 3333))
+        return int(port) == int(managed_port)
+
     def openocd_launch(self, ocd_cfg: Dict[str, Any]) -> tuple[Dict[str, Any], bool]:
         with self.lifecycle_lock:
+            if self.ownership_mode == OWNERSHIP_STREAM_ONLY or self.requested_ownership == OWNERSHIP_STREAM_ONLY:
+                return ({"running": False, "error": "当前处于仅数据流模式 (Stream Only)，已禁止启动 OpenOCD。"}, False)
             self.ocd_session_gen += 1
             self.ownership_mode = OWNERSHIP_MANAGED
             self.last_ocd_cfg = dict(ocd_cfg)
@@ -218,7 +245,7 @@ class DebugSessionManager:
                 return
             self.openocd.stop()
 
-    def _resolve_effective_ownership(self, driver: str, ownership_mode: str) -> str:
+    def _resolve_effective_ownership(self, driver: str, host: str, port: int, ownership_mode: str) -> str:
         req = str(ownership_mode or OWNERSHIP_AUTO).strip().lower()
         if req == OWNERSHIP_STREAM_ONLY:
             return OWNERSHIP_STREAM_ONLY
@@ -229,7 +256,7 @@ class DebugSessionManager:
         if self.requested_ownership in (OWNERSHIP_MANAGED, OWNERSHIP_EXTERNAL):
             return self.requested_ownership
         if driver in ("openocd_tcl", "openocd_telnet", "gdb_rsp"):
-            return OWNERSHIP_MANAGED if self.openocd.running else OWNERSHIP_EXTERNAL
+            return OWNERSHIP_MANAGED if self._is_managed_openocd_endpoint(driver, host, port) else OWNERSHIP_EXTERNAL
         return OWNERSHIP_MANAGED
 
     def connect(
@@ -253,7 +280,7 @@ class DebugSessionManager:
         speed_khz: int,
         ownership_mode: str = OWNERSHIP_AUTO,
     ) -> Dict[str, Any]:
-        eff_mode = self._resolve_effective_ownership(driver, ownership_mode)
+        eff_mode = self._resolve_effective_ownership(driver, host, port, ownership_mode)
         if eff_mode == OWNERSHIP_STREAM_ONLY:
             return {
                 "type": "connection_status",
@@ -306,6 +333,8 @@ class DebugSessionManager:
             if ok:
                 self.active_client = client
                 self.active_driver_id = driver
+                self.active_host = str(host)
+                self.active_port = int(port)
                 self.active_mode_label = label
                 self.ownership_mode = eff_mode
                 self.session_state = STATE_READY
@@ -369,6 +398,8 @@ class DebugSessionManager:
                 self.active_client.close()
                 self.active_client = None
             self.active_driver_id = ""
+            self.active_host = ""
+            self.active_port = 0
             self.active_mode_label = "Disconnected"
             self.target_state = ""
         self.session_state = STATE_DISCONNECTED
@@ -518,18 +549,30 @@ class DebugSessionManager:
                         conn_cfg[k] = conn_in[k]
 
             prev_mode = self.ownership_mode
-            self.ocd_session_gen += 1
-            self._disconnect_unlocked(stop_rtt_stream=True)
-
-            ocd_status: Dict[str, Any] = {"type": "openocd_status", "running": self.openocd.running}
             conn_driver = str(conn_cfg.get("driver", "openocd_tcl"))
             conn_host = str(conn_cfg.get("host", "127.0.0.1"))
             conn_port = int(conn_cfg.get("port", 6666))
             req_mode = str(conn_cfg.get("ownership_mode", prev_mode if prev_mode == OWNERSHIP_EXTERNAL else OWNERSHIP_AUTO))
+            eff_mode = self._resolve_effective_ownership(conn_driver, conn_host, conn_port, req_mode)
+            if eff_mode == OWNERSHIP_STREAM_ONLY:
+                return {
+                    "ok": False,
+                    "error": "当前处于仅数据流模式 (Stream Only)，不启动 OpenOCD 或连接调试器。",
+                    "openocd_status": {"type": "openocd_status", "running": self.openocd.running},
+                    "connection_status": self.connection_status_payload(),
+                    "sampling_status": {"type": "sampling_status", "running": False},
+                    "stream_status": self._on_stream_status_payload(),
+                    "console_status": self._on_console_status_payload(),
+                }
+            self.ocd_session_gen += 1
+            self._disconnect_unlocked(stop_rtt_stream=True)
+
+            ocd_status: Dict[str, Any] = {"type": "openocd_status", "running": self.openocd.running}
             # Never spawn or kill OpenOCD in external mode or when attaching to an already-open unmanaged port
             need_launch_ocd = (
                 prev_mode != OWNERSHIP_EXTERNAL
                 and req_mode != OWNERSHIP_EXTERNAL
+                and eff_mode != OWNERSHIP_EXTERNAL
                 and conn_driver in ("openocd_tcl", "openocd_telnet", "gdb_rsp")
                 and ocd_cfg is not None
                 and (self.last_ocd_cfg is not None or not _is_port_open(conn_port, conn_host))
@@ -578,10 +621,11 @@ class DebugSessionManager:
             sampling_status: Dict[str, Any] = {"type": "sampling_status", "running": False}
             if want_sampling:
                 rate_hz = self._on_get_sample_rate()
-                self._on_set_sampling_desired(True)
-                self._on_start_sampling(rate_hz)
-                self.was_sampling_before_drop = False
-                sampling_status = {"type": "sampling_status", "running": True, "rate": rate_hz}
+                started = self._on_start_sampling(rate_hz)
+                if started is not False:
+                    self._on_set_sampling_desired(True)
+                    self.was_sampling_before_drop = False
+                    sampling_status = {"type": "sampling_status", "running": True, "rate": rate_hz}
 
             restored = self._on_restore_streams_on_reconnect(saved_stream, saved_console)
             partial_errs = restored["errors"]

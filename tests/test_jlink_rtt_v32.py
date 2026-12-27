@@ -93,7 +93,7 @@ class _FakeJLinkDLL:
     def JLINKARM_WriteMem(self, _addr: int, length: int, _buf):
         return length
 
-    def JLINKARM_RTTERMINAL_Control(self, cmd: int, p):
+    def JLINK_RTTERMINAL_Control(self, cmd: int, p):
         self._enter()
         try:
             if cmd == JLINKARM_RTTERMINAL_CMD_START:
@@ -123,7 +123,7 @@ class _FakeJLinkDLL:
         finally:
             self._exit()
 
-    def JLINKARM_RTTERMINAL_Read(self, _ch: int, buf, max_bytes: int):
+    def JLINK_RTTERMINAL_Read(self, _ch: int, buf, max_bytes: int):
         self._enter()
         try:
             time.sleep(0.001)
@@ -137,7 +137,7 @@ class _FakeJLinkDLL:
         finally:
             self._exit()
 
-    def JLINKARM_RTTERMINAL_Write(self, ch: int, buf, length: int):
+    def JLINK_RTTERMINAL_Write(self, ch: int, buf, length: int):
         self._enter()
         try:
             raw = ctypes.string_at(buf, length)

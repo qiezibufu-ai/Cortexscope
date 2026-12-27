@@ -252,6 +252,10 @@ function connection(r:HTMLElement){
     <button type="button" data-id="scanRtt" class="rtt-scan-btn"${tipAttr('连接 OpenOCD 或 J-Link 调试器后扫描 RTT 控制块，自动发现终端与高速波形通道。')}>${icon('Search',13)}扫描 RTT 通道</button>
     <div class="rtt-badge-row">${rttBadge}</div>
     ${rttCards?`<div class="rtt-ch-list">${rttCards}</div>`:''}
+    <div id="jlinkConCard" class="rtt-ch-card console" hidden>
+     <div class="rtt-ch-meta"><span class="rtt-ch-badge console">Ch0</span><strong>Terminal · J-Link 19021</strong></div>
+     <button type="button" class="rtt-console-btn ${s.rttConsole.running&&s.rttConsole.channel===0?'active':''}" data-console-ch="0">${s.rttConsole.running&&s.rttConsole.channel===0?'关闭终端':'终端'}</button>
+    </div>
     <details class="rtt-adv">
      <summary${tipAttr('手动指定 RAM 扫描范围、轮询间隔以及 RTT TCP 端口等高级参数。')}>高级 RTT 参数</summary>
      ${field('RAM 起址','ram','0x20000000',undefined,undefined,'','RTT 控制块扫描起始地址（十六进制）。')}
@@ -290,6 +294,8 @@ function connection(r:HTMLElement){
    const comWave=cp!=='raw_text'
    for(const [key,show] of Object.entries({comFs:comWave,comLabels:comWave,device:d==='jlink',host:d!=='jlink',port:d!=='jlink'}))
     el(key).parentElement!.hidden=!show
+   const jc=r.querySelector<HTMLElement>('#jlinkConCard')
+   if(jc)jc.hidden=(v('rttSrc')!=='jlink_rtt_tcp'||!!scan?.found)
    syncTips()
   }
   r.oninput=e=>{
@@ -297,7 +303,11 @@ function connection(r:HTMLElement){
    if(!a.name)return
    cfg[a.name]=a.type==='checkbox'?(a.checked?'1':'0'):a.value
    if(a.name==='driver')el('port').value=cfg.port=({openocd_telnet:'4444',gdb_rsp:'3333'} as Record<string,string>)[a.value]||'6666'
-   if(a.name==='rttSrc')el('tcpPort').value=cfg.tcpPort=(a.value==='jlink_rtt_tcp'?'19021':'9090')
+   if(a.name==='rttSrc'){
+    const isJLinkTcp=a.value==='jlink_rtt_tcp'
+    el('tcpPort').value=cfg.tcpPort=isJLinkTcp?'19021':'9090'
+    el('conPort').value=cfg.conPort=isJLinkTcp?'19021':'9091'
+   }
    if(a.name==='ownership')send({cmd:'set_ownership_mode',mode:a.value as OwnershipMode})
    if(a.name==='target'&&!s.rttCb){
     const def=targetRamDefaults(a.value)
@@ -333,10 +343,12 @@ function connection(r:HTMLElement){
     if(s.rttConsole.running&&s.rttConsole.channel===idx){
      send({cmd:'stop_rtt_console'})
     }else{
+     const rttSrc=(v('rttSrc')||'rtt_tcp') as 'rtt_tcp'|'jlink_rtt_tcp'|'jlink_rtt_native'
      send({
       cmd:'start_rtt_console',
+      source:rttSrc,
       host:v('tcp')||'127.0.0.1',
-      port:num('conPort',9091),
+      port:num('conPort',rttSrc==='jlink_rtt_tcp'?19021:9091),
       channel:idx,
       ram_start:v('ram')||'0x20000000',
       ram_size:v('size')||'0x8000',
