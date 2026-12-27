@@ -11,7 +11,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v3.3.6</small>
+   <small>v3.3.7</small>
   </div>
   <button id="conn" class="tb-chip"${tipAttr('点击展开调试器连接与高速数据流设置。')}></button>
   <i></i>

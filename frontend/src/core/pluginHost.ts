@@ -874,7 +874,7 @@ function clearPlugins(){
 export function host(){
  pluginApi=createPluginApi(markDirty)
  stage.innerHTML=`
-  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v3.3.6</small><h2>开始调试</h2><p>连接 OpenOCD / J-Link 原生 DLL（20 kHz+ RTT）或高速串口并导入 ELF / SVD，开始实时变量监视与 FOC 波形分析</p>${btn('connect','PlugZap','','连接调试器','primary','支持 DAPLink / ST-Link / J-Link 原生 DLL（20 kHz+ RTT）与高速串口，内置 xPack OpenOCD v0.12.0-7')}<div class="row">${btn('elf','FileCode2','','导入 ELF 镜像','','解析 ELF / AXF 符号表与 DWARF 结构体类型')}${btn('scope','Plus','','添加示波器','','在工作区新增一个多通道实时示波器窗口')}</div></div>
+  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v3.3.7</small><h2>开始调试</h2><p>连接 OpenOCD / J-Link 原生 DLL（20 kHz+ RTT）或高速串口并导入 ELF / SVD，开始实时变量监视与 FOC 波形分析</p>${btn('connect','PlugZap','','连接调试器','primary','支持 DAPLink / ST-Link / J-Link 原生 DLL（20 kHz+ RTT）与高速串口，内置 xPack OpenOCD v0.12.0-7')}<div class="row">${btn('elf','FileCode2','','导入 ELF 镜像','','解析 ELF / AXF 符号表与 DWARF 结构体类型')}${btn('scope','Plus','','添加示波器','','在工作区新增一个多通道实时示波器窗口')}</div></div>
   <div class="stage-seams"></div>
   <div class="snap-preview" hidden></div>
   <div class="snap-bar"></div>
@@ -931,14 +931,14 @@ export function host(){
   const now=performance.now()
   const ver=s.dataVersion
   if(!dirty&&ver===lastRenderedVer){
-   let hasScope=false,hasCont=false
+   let hasLiveAnim=false,hasCont=false
    mounted.forEach((_,l)=>{
     if(l.fold)return
-    if(l.kind==='scope')hasScope=true
+    if(l.kind==='scope'||l.kind==='vector')hasLiveAnim=true
     else if(getPlugin(l.kind)?.continuousRender)hasCont=true
    })
-   const liveScope=hasScope&&(s.sampling||!!s.stream||!!s.serial)
-   if(!liveScope){
+   const liveAnim=hasLiveAnim&&(s.sampling||!!s.stream||!!s.serial)
+   if(!liveAnim){
     // Plugins with continuousRender (e.g. damped gauge) animate smoothly at low rate while idle
     if(!hasCont||now-lastGaugeTick<60)return
     lastGaugeTick=now

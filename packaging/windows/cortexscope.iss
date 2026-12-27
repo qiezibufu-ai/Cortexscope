@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "3.3.6"
+  #define AppVersion "3.3.7"
 #endif
 
 #define AppName "CortexScope Studio"
