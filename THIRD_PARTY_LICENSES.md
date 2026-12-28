@@ -1,6 +1,6 @@
 # Third-Party Licenses & Notices
 
-CortexScope Studio (`Apache-2.0` for the main application; `MIT` for `firmware_snippets/` and `plugin_sdk/`) distributes or dynamically integrates the following third-party components.
+CortexScope Studio (`GPL-3.0-or-later` for the main application; `MIT` for `firmware_snippets/` and `plugin_sdk/`) distributes or dynamically integrates the following third-party components.
 
 ## 1. xPack OpenOCD (`v0.12.0-7`) — Bundled Subprocess
 
@@ -43,6 +43,8 @@ Users may override the bundled OpenOCD executable at any time by setting the `CO
 ## 4. Optional User-Installed Proprietary Libraries
 
 - **SEGGER J-Link (`JLink_x64.dll` / `libjlinkarm.so`)**: **NOT bundled** with CortexScope Studio. If installed separately by the user, CortexScope Studio may dynamically load it from the user's official SEGGER installation subject to SEGGER's own license terms.
+
+**GPLv3 Section 7 Additional Permission**: As an additional permission under Section 7 of the GNU General Public License, version 3 (or any later version), the copyright holder grants you permission to combine or dynamically link the main CortexScope Studio application with optional, separately installed third-party debug probe vendor libraries (such as SEGGER J-Link `JLink_x64.dll` / `libjlinkarm.so`) solely for the purpose of communicating with debug probe hardware, provided that such proprietary libraries are not bundled with or distributed as part of CortexScope Studio.
 
 ## 5. Maintainer & Contact
 

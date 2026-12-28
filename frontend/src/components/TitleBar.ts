@@ -252,7 +252,7 @@ export function titleBar(){
    <div class="easter-credits">
     <div><span>Crafted by</span><strong>CrowieHuang &amp; Antigravity</strong></div>
     <div><span>Contact</span><a href="mailto:qiezibufu@gmail.com">qiezibufu@gmail.com</a></div>
-    <div><span>License</span><span>Apache-2.0 · SDK/Snippets MIT</span></div>
+    <div><span>License</span><span>GPL-3.0 · SDK/Snippets MIT</span></div>
    </div>
    <div class="row end"><button type="button" data-close class="primary">继续调试</button></div>
   </form>`

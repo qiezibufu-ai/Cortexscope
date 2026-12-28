@@ -23,9 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 class TestLaunchReadinessV347(unittest.TestCase):
     def test_licenses_and_docs_present(self) -> None:
         root_lic = (ROOT / "LICENSE").read_text(encoding="utf-8")
-        self.assertIn("Apache License", root_lic)
-        self.assertIn("CrowieHuang", root_lic)
-        self.assertIn("qiezibufu@gmail.com", root_lic)
+        self.assertIn("GNU GENERAL PUBLIC LICENSE", root_lic)
+        self.assertIn("Version 3, 29 June 2007", root_lic)
 
         fw_lic = (ROOT / "firmware_snippets" / "LICENSE").read_text(encoding="utf-8")
         sdk_lic = (ROOT / "plugin_sdk" / "LICENSE").read_text(encoding="utf-8")
@@ -33,6 +32,9 @@ class TestLaunchReadinessV347(unittest.TestCase):
         self.assertIn("MIT License", sdk_lic)
 
         third = (ROOT / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8")
+        self.assertIn("GPL-3.0-or-later", third)
+        self.assertIn("Section 7", third)
+        self.assertIn("CrowieHuang", third)
         self.assertIn("GPL-2.0-or-later", third)
         self.assertIn("libusb-1.0", third)
         self.assertIn("LGPL-2.1-or-later", third)

@@ -28,7 +28,7 @@ export const scope:PluginManifest={
   p.edge??='Rising';p.level??='0';p.hyst??='0';p.pre??='30';p.holdoff??='0';p.ymode??='Shared'
   let traces:StreamChannel[]=[],frozen:StreamChannel[]|undefined,singleLocked=false,windowStart=0,span=.05,range=1,mid=0,lastActMid=0,hold=false,statusEl:HTMLElement|null=null
   let playheadT:number|undefined=undefined,lastRawLast=-Infinity,lastAdvanceWall=0,lastFrameWall=0,burstPeriodS=.02
-  let lastStripLeft='',lastStripWidth='',lastStatusKey=''
+  let lastStripLeft='',lastStripWidth='',lastStatusKey='',chipScrollLeft=0,suppressClickUntil=0,cleanupChipDrag:()=>void=()=>{}
   function setStrip(lPct:string,wPct:string){
    if(lPct!==lastStripLeft){lastStripLeft=lPct;strip.style.left=lPct}
    if(wPct!==lastStripWidth){lastStripWidth=wPct;strip.style.width=wPct}
@@ -121,6 +121,9 @@ export const scope:PluginManifest={
    setup()
   }
   function setup(){
+   cleanupChipDrag();cleanupChipDrag=()=>{}
+   const prevStrip=tools.querySelector<HTMLElement>('.chip-strip')
+   if(prevStrip)chipScrollLeft=prevStrip.scrollLeft
    const all=channels()
    if(p.src?.startsWith('ST')&&!find(p.src))delete p.src
    if(p.span===undefined){
@@ -136,6 +139,70 @@ export const scope:PluginManifest={
    const spanChoices=SPANS.includes(p.span)?SPANS:[...SPANS,p.span]
    const paused=hold||!!frozen
    tools.innerHTML=`<div class="row scope-ch-row"><div class="chip-strip">${all.map(c=>`<button class="chip ${traces.includes(c)?'lit':''}" style="--ch:${c.color}" title="${c.chId} · ${esc(c.name)}" data-ch="${esc(chKey(c))}">${c.chId} ${esc(c.name.replace(/^foc\./,''))}</button>`).join('')}</div><div class="scope-acts">${select('span',spanChoices)}${select('ymode',['Shared','Stacked'])}${btn('hold',paused?'Play':'Radio',paused?'波形已暂停，点击恢复实时跟随':'正在实时跟随最新波形（点击暂停/冻结）',paused?'恢复跟随':'跟随中',paused?'follow-btn paused':'follow-btn live')}${btn('auto','Expand','自动 Y 轴并居中触发电平','AutoSet')}${btn('cursor','Crosshair','A/B 游标','',p.cursor==='1'?'active':'')}${btn('snap','Camera','导出 PNG')}</div></div><div class="row trig-row"><small>MODE</small>${select('mode',['Roll','Auto','Normal','Single'])}${select('edge',['Rising','Falling'])}${pick('src')}${field('level','电平',0)}${field('hyst','迟滞',0)}${field('pre','前置%',30)}${field('holdoff','Holdoff ms',0)}${btn('arm','RefreshCw','重置触发并返回实时跟随','Rearm')}<small class="status"></small></div>`
+   const chipStrip=tools.querySelector<HTMLElement>('.chip-strip')
+   if(chipStrip){
+    chipStrip.scrollLeft=chipScrollLeft
+    chipStrip.addEventListener('scroll',()=>{chipScrollLeft=chipStrip.scrollLeft},{passive:true})
+    chipStrip.addEventListener('wheel',e=>{
+     if(chipStrip.scrollWidth<=chipStrip.clientWidth)return
+     const unit=e.deltaMode===1?28:e.deltaMode===2?chipStrip.clientWidth:1
+     const delta=(Math.abs(e.deltaY)>=Math.abs(e.deltaX)?e.deltaY:e.deltaX)*unit
+     if(delta!==0){
+      e.preventDefault()
+      chipStrip.scrollLeft+=delta
+      chipScrollLeft=chipStrip.scrollLeft
+     }
+    },{passive:false})
+    chipStrip.addEventListener('contextmenu',e=>{
+     e.preventDefault()
+    })
+    chipStrip.addEventListener('click',e=>{
+     if(performance.now()<suppressClickUntil){
+      e.preventDefault()
+      e.stopPropagation()
+      suppressClickUntil=0
+     }
+    },true)
+    chipStrip.addEventListener('mousedown',e=>{
+     if(e.button!==0&&e.button!==2)return
+     if(chipStrip.scrollWidth<=chipStrip.clientWidth)return
+     cleanupChipDrag()
+     const startX=e.clientX,startScroll=chipStrip.scrollLeft,dragBtn=e.button
+     let moved=false
+     if(dragBtn===2)e.preventDefault()
+     const onMove=(ev:MouseEvent)=>{
+      const dx=ev.clientX-startX
+      if(!moved&&Math.abs(dx)>=4){
+       moved=true
+       chipStrip.classList.add('dragging')
+      }
+      if(moved){
+       ev.preventDefault()
+       chipStrip.scrollLeft=startScroll-dx
+       chipScrollLeft=chipStrip.scrollLeft
+      }
+     }
+     const finish=()=>{
+      window.removeEventListener('mousemove',onMove)
+      window.removeEventListener('mouseup',finish)
+      window.removeEventListener('blur',finish)
+      chipStrip.classList.remove('dragging')
+      if(moved&&dragBtn===0){
+       suppressClickUntil=performance.now()+250
+      }
+      cleanupChipDrag=()=>{}
+     }
+     cleanupChipDrag=()=>{
+      window.removeEventListener('mousemove',onMove)
+      window.removeEventListener('mouseup',finish)
+      window.removeEventListener('blur',finish)
+      chipStrip.classList.remove('dragging')
+     }
+     window.addEventListener('mousemove',onMove)
+     window.addEventListener('mouseup',finish)
+     window.addEventListener('blur',finish)
+    })
+   }
    statusEl=q('.status',tools)
    lastStatusKey=''
    statusEl.onclick=()=>{if(statusEl!.classList.contains('clickable'))switchToAutoLock()}
@@ -292,7 +359,7 @@ export const scope:PluginManifest={
     syncFollowBtn()
    })
   }
-  return life(()=>setup(),(c,w,h)=>{
+  const inst=life(()=>setup(),(c,w,h)=>{
    grid(c,w,h)
    const status=statusEl
    const activeTraces=traces.filter(a=>a.buf.count>0)
@@ -442,5 +509,8 @@ export const scope:PluginManifest={
     lines.forEach((l,i)=>text(c,l,bx+maxW-7,16+i*15,i?amber:active.color,'right'))
    }
   },()=>reset())
+  const baseDestroy=inst.onDestroy
+  inst.onDestroy=()=>{cleanupChipDrag();cleanupChipDrag=()=>{};baseDestroy?.()}
+  return inst
  }
 }

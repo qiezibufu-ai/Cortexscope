@@ -6,7 +6,7 @@
 
 > **用你手边的 DAPLink / CMSIS-DAP 调试器，免 OpenOCD 把 STM32 内部变量和 20 kHz 高速 RTT 数据变成可观察、可分析、可调参的波形。**
 
-![License](https://img.shields.io/badge/License-Apache--2.0%20%7C%20MIT%20SDK-blue)
+![License](https://img.shields.io/badge/License-GPLv3%20%7C%20MIT%20SDK-blue)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x86__64-informational)
 ![Version](https://img.shields.io/badge/Version-v3.4.10-0ea5e9)
 ![Offline](https://img.shields.io/badge/Offline-100%25%20No%20CDN-16a34a)
@@ -111,7 +111,7 @@ python build_dist.py --bundle-openocd --archive          # Linux 可追加 --deb
 
 ## 开源许可与维护
 
-- **主程序**：[Apache License 2.0](LICENSE)
+- **主程序**：[GNU General Public License v3.0 (GPL-3.0-or-later)](LICENSE)（含针对用户本机自装调试器厂商动态库的 GPLv3 第 7 条附加许可，见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)）
 - **固件示例与插件 SDK**：[firmware_snippets/LICENSE](firmware_snippets/LICENSE) · [plugin_sdk/LICENSE](plugin_sdk/LICENSE)（**MIT License**）
 - **第三方组件**：见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)（xPack OpenOCD `GPL-2.0-or-later` 独立子进程、`libusb-1.0` `LGPL-2.1-or-later` 动态加载；不含 SEGGER J-Link DLL）
 - **维护者**：CrowieHuang (`qiezibufu@gmail.com`) · Co-crafted with Antigravity

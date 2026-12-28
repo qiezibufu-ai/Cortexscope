@@ -1258,10 +1258,20 @@ p { color: var(--jb-text-muted); margin: 0 0 20px; line-height: 1.5; }
   overflow-y: hidden;
   flex: 1;
   min-width: 0;
-  padding-bottom: 2px;
-  scrollbar-width: none;
+  padding-bottom: 3px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--jb-scroll-thumb) transparent;
+  user-select: none;
+  cursor: grab;
 }
-.chip-strip::-webkit-scrollbar { display: none; }
+.chip-strip.dragging, .chip-strip.dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+.chip-strip::-webkit-scrollbar { height: 5px; }
+.chip-strip::-webkit-scrollbar-track { background: transparent; }
+.chip-strip::-webkit-scrollbar-thumb { background: var(--jb-scroll-thumb); border-radius: 3px; }
+.chip-strip::-webkit-scrollbar-thumb:hover { background: var(--jb-scroll-hover); }
 .scope-acts { display: flex; align-items: center; gap: 4px; flex: none; margin-left: 2px; }
 .trig-row { flex-wrap: wrap; row-gap: 3px; }
 .trig-row > * { flex: none; }
@@ -1270,7 +1280,7 @@ p { color: var(--jb-text-muted); margin: 0 0 20px; line-height: 1.5; }
 .trig-row .status.clickable:hover { background: var(--jb-tint-amber-bg-hover); color: var(--jb-tint-amber-fg) !important; }
 .tools input, .tools select, .tools button { font-size: 11px; height: 22px; padding: 0 5px; flex: none; }
 .tools input { width: 46px; }
-.tools select { max-width: 128px; width: auto; }
+.tools select { max-width: 128px; width: auto; overflow: hidden; text-overflow: ellipsis; }
 .tools label { color: var(--jb-text-secondary); gap: 3px; flex: none; }
 .chip { opacity: .6; flex: none; padding: 0 6px; border-color: var(--jb-border); }
 .chip.lit {
