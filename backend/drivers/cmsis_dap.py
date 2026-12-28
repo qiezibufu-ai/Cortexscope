@@ -1471,6 +1471,9 @@ class CMSISDAPv2Client(BaseDebuggerClient):
         ch = self._rtt_cb["up"].get(int(channel))
         if not ch:
             return b""
+        if ch.get("desynced"):
+            self.rtt_sync_channel(int(channel), discard_backlog=False)
+            ch["desynced"] = False
         size = int(ch["size"])
         rd = int(ch["rd"]) % size
         wr = int(ch["next_wr"]) % size
@@ -1491,25 +1494,35 @@ class CMSISDAPv2Client(BaseDebuggerClient):
         cmds1, exp1, off1 = self._build_aligned_seg_cmds(p_buf + rd, first_len)
         tail_cmd = self._build_tail_commit_cmd(ch["rdoff_addr"], new_rd, ch["wroff_addr"])
 
-        if second_len == 0:
-            cmds = cmds1 + [tail_cmd]
-            resps = self.pipeline_exchange(cmds)
-            tail_r = resps.pop()
-            raw1 = self._parse_block_responses(resps, exp1)
-            data = bytes(raw1[off1 : off1 + first_len])
-        else:
-            cmds2, exp2, off2 = self._build_aligned_seg_cmds(p_buf, second_len)
-            cmds = cmds1 + cmds2 + [tail_cmd]
-            resps = self.pipeline_exchange(cmds)
-            tail_r = resps.pop()
-            split = len(cmds1)
-            raw1 = self._parse_block_responses(resps[:split], exp1)
-            raw2 = self._parse_block_responses(resps[split:], exp2)
-            data = bytes(raw1[off1 : off1 + first_len]) + bytes(raw2[off2 : off2 + second_len])
+        try:
+            if second_len == 0:
+                cmds = cmds1 + [tail_cmd]
+                resps = self.pipeline_exchange(cmds)
+                tail_r = resps.pop()
+                raw1 = self._parse_block_responses(resps, exp1)
+                data = bytes(raw1[off1 : off1 + first_len])
+            else:
+                cmds2, exp2, off2 = self._build_aligned_seg_cmds(p_buf, second_len)
+                cmds = cmds1 + cmds2 + [tail_cmd]
+                resps = self.pipeline_exchange(cmds)
+                tail_r = resps.pop()
+                split = len(cmds1)
+                raw1 = self._parse_block_responses(resps[:split], exp1)
+                raw2 = self._parse_block_responses(resps[split:], exp2)
+                data = bytes(raw1[off1 : off1 + first_len]) + bytes(raw2[off2 : off2 + second_len])
 
-        if len(tail_r) < 7 or tail_r[0] != 0x05 or (tail_r[2] & 0x07) != 0x01:
-            self._clear_abort()
-            raise RuntimeError(f"RTT tail RdOff/WrOff ACK error: {tail_r.hex()}")
+            if len(tail_r) < 7 or tail_r[0] != 0x05 or (tail_r[2] & 0x07) != 0x01:
+                raise RuntimeError(f"RTT tail RdOff/WrOff ACK error: {tail_r.hex()}")
+        except Exception as exc:
+            ch["desynced"] = True
+            try:
+                self._clear_abort()
+                self.rtt_sync_channel(int(channel), discard_backlog=False)
+                ch["desynced"] = False
+            except Exception:
+                pass
+            raise RuntimeError(f"{exc}（已尝试重同步设备 RdOff，数据连续性未知）") from exc
+
         ch["rd"] = new_rd
         ch["next_wr"] = struct.unpack("<I", tail_r[3:7])[0] % size
         return data

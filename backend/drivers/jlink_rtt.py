@@ -159,7 +159,7 @@ class JLinkNativeRTTStreamSource(BaseStreamSource):
         )
         self.decoder = decoder
         t0 = self.t0 if self.t0 is not None else time.perf_counter()
-        stamper = _ChunkTimestamper(self.sample_rate_hz, t0)
+        stamper = _ChunkTimestamper(self.sample_rate_hz, t0, on_diag=on_diag)
         chunk_frames: List[List[float]] = []
         chunk_gaps: List[int] = []
 

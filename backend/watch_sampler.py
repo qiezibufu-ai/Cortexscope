@@ -199,7 +199,7 @@ class WatchSampler:
         addr_str = f"0x{addr:08X}"
         size = int(data.get("size", 4))
         var_type = str(data.get("type", "float"))
-        value = float(data.get("value", 0.0))
+        raw_value = data.get("value", 0)
         bit_offset = data.get("bitOffset")
         bit_size = data.get("bitSize")
         access = str(data.get("access") or "read-write").strip().lower()
@@ -235,6 +235,13 @@ class WatchSampler:
                 ),
             }
 
+        try:
+            validated_value, packed_payload = MemoryPacker.validate_write_value(
+                raw_value, size, var_type, bit_offset, bit_size
+            )
+        except ValueError as exc:
+            return {**base_ack, "ok": False, "status": "failed", "error": str(exc)}
+
         with self.session.io_lock:
             client = self.session.active_client
             if client is None or not client.connected:
@@ -251,9 +258,10 @@ class WatchSampler:
                         "status": "failed",
                         "error": client.last_error or "Read-modify-write failed: could not read register.",
                     }
-                payload = MemoryPacker.apply_bitfield_write(existing, int(round(value)), bo, bs)
+                payload = MemoryPacker.apply_bitfield_write(existing, int(validated_value), bo, bs)
             else:
-                payload = MemoryPacker.pack_value(value, size, var_type)
+                assert packed_payload is not None
+                payload = packed_payload
 
             ok = client.write_memory(addr, payload)
             if not ok:
@@ -281,7 +289,7 @@ class WatchSampler:
                 bs = int(bit_size)
                 mask = (1 << bs) - 1
                 rb_int = int.from_bytes(rb, "little", signed=False)
-                matched = ((rb_int >> bo) & mask) == (int(round(value)) & mask)
+                matched = ((rb_int >> bo) & mask) == (int(validated_value) & mask)
             else:
                 matched = rb == payload
 

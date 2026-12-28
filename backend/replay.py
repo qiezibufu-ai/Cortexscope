@@ -1,9 +1,10 @@
-"""Crash-safe `.csrec` reader, inspector, and offline WebSocket replay engine."""
+"""Crash-safe `.csrec` reader, inspector, and k-way time-merged offline WebSocket replay engine."""
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import struct
 import sys
 import threading
@@ -13,10 +14,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from backend.protocol import (
-    FRAME_TYPE_SERIAL_STREAM,
-    FRAME_TYPE_STREAM,
-    FRAME_TYPE_WATCH,
-    HEADER_SIZE,
     TS_STRUCT,
     WATCH_CELL_SIZE,
     WATCH_CELL_STRUCT,
@@ -36,7 +33,11 @@ from backend.recorder import (
 MAX_HEADER_BYTES = 4 * 1024 * 1024
 MAX_CHUNK_BYTES = 64 * 1024 * 1024
 DEMO_FILENAME = "demo_foc_20khz.csrec"
+_KIND_ORDER: Dict[int, int] = {CHUNK_WATCH: 0, CHUNK_RTT: 1, CHUNK_SERIAL: 2}
 _LOG = logging.getLogger("cortexscope.replay")
+
+# (payload_offset, kind, ch_count, sample_count, payload_len, t_first, t_last)
+_ChunkIndexEntry = Tuple[int, int, int, int, int, float, float]
 
 
 def bundled_demo_path() -> Optional[Path]:
@@ -179,6 +180,113 @@ def decode_stream_payload(ch_count: int, sample_count: int, payload: bytes) -> L
     return out
 
 
+def index_recording_streams(path: Path) -> Dict[str, Any]:
+    """Single-pass CRC32-verified scan producing lightweight per-source chunk offset indexes."""
+    streams: Dict[int, List[_ChunkIndexEntry]] = {
+        CHUNK_WATCH: [],
+        CHUNK_RTT: [],
+        CHUNK_SERIAL: [],
+    }
+    meta_events: List[Tuple[float, Dict[str, Any]]] = []
+    detected_channels: Dict[str, int] = {}
+    t_min: Optional[float] = None
+    t_max: Optional[float] = None
+    truncated = False
+    valid_chunks = 0
+    watch_samples = 0
+    rtt_samples = 0
+    serial_samples = 0
+    gap_events = 0
+    last_seen_ts = 0.0
+
+    with open(path, "rb") as fh:
+        meta = read_recording_header(fh)
+        while True:
+            hdr_b = fh.read(CHUNK_HEADER_STRUCT.size)
+            if not hdr_b:
+                break
+            if len(hdr_b) != CHUNK_HEADER_STRUCT.size:
+                truncated = True
+                break
+            kind, _flags, ch_count, sample_count, _chunk_seq, payload_len = CHUNK_HEADER_STRUCT.unpack(hdr_b)
+            if payload_len > MAX_CHUNK_BYTES:
+                truncated = True
+                break
+            payload_off = fh.tell()
+            payload = fh.read(payload_len)
+            if len(payload) != payload_len:
+                truncated = True
+                break
+            crc_b = fh.read(CRC_STRUCT.size)
+            if len(crc_b) != CRC_STRUCT.size:
+                truncated = True
+                break
+            (stored_crc,) = CRC_STRUCT.unpack(crc_b)
+            if stored_crc != (zlib.crc32(hdr_b + payload) & 0xFFFFFFFF):
+                truncated = True
+                break
+
+            valid_chunks += 1
+            if kind == CHUNK_META:
+                gap_events += 1
+                try:
+                    ev_obj = json.loads(payload.decode("utf-8"))
+                except Exception:
+                    ev_obj = {"event": "drop_gap"}
+                if isinstance(ev_obj, dict):
+                    anchor = ev_obj.get("first_ts")
+                    try:
+                        anchor_ts = float(anchor) if anchor is not None else last_seen_ts
+                    except (TypeError, ValueError):
+                        anchor_ts = last_seen_ts
+                    meta_events.append((anchor_ts, ev_obj))
+                continue
+
+            if kind not in streams or sample_count <= 0 or ch_count <= 0:
+                continue
+
+            if kind == CHUNK_WATCH:
+                watch_samples += sample_count
+                row_size = 8 + ch_count * WATCH_CELL_SIZE
+                detected_channels.setdefault("watch", ch_count)
+            else:
+                if kind == CHUNK_RTT:
+                    rtt_samples += sample_count
+                    detected_channels.setdefault("rtt", ch_count)
+                elif kind == CHUNK_SERIAL:
+                    serial_samples += sample_count
+                    detected_channels.setdefault("serial", ch_count)
+                row_size = 8 + ch_count * 4
+
+            if len(payload) < 8:
+                continue
+            (t0,) = TS_STRUCT.unpack_from(payload, 0)
+            last_off = (sample_count - 1) * row_size
+            (t1,) = TS_STRUCT.unpack_from(payload, last_off) if last_off + 8 <= len(payload) else (t0,)
+            last_seen_ts = max(last_seen_ts, t1)
+            t_min = t0 if t_min is None else min(t_min, t0)
+            t_max = t1 if t_max is None else max(t_max, t1)
+            streams[kind].append((payload_off, kind, ch_count, sample_count, payload_len, t0, t1))
+
+    meta_events.sort(key=lambda item: item[0])
+    return {
+        "metadata": meta,
+        "truncated_tail": truncated,
+        "valid_chunks": valid_chunks,
+        "watch_samples": watch_samples,
+        "rtt_samples": rtt_samples,
+        "serial_samples": serial_samples,
+        "total_samples": watch_samples + rtt_samples + serial_samples,
+        "gap_events": gap_events,
+        "global_first_ts": t_min,
+        "global_last_ts": t_max,
+        "duration_s": round(t_max - t_min, 3) if (t_min is not None and t_max is not None and t_max >= t_min) else 0.0,
+        "detected_channels": detected_channels,
+        "streams": streams,
+        "meta_events": meta_events,
+    }
+
+
 def inspect_recording(path: Path) -> Dict[str, Any]:
     st = path.stat()
     base: Dict[str, Any] = {
@@ -195,41 +303,77 @@ def inspect_recording(path: Path) -> Dict[str, Any]:
         "total_samples": 0,
         "gap_events": 0,
         "duration_s": 0.0,
+        "detected_channels": {},
         "valid": False,
     }
     try:
-        state: Dict[str, Any] = {}
-        t_min: Optional[float] = None
-        t_max: Optional[float] = None
-        for kind, ch_count, sample_count, _seq, payload in iter_recording_chunks(path, state):
-            base["valid_chunks"] += 1
-            if kind == CHUNK_META:
-                base["gap_events"] += 1
-                continue
-            if kind == CHUNK_WATCH:
-                base["watch_samples"] += sample_count
-                row_size = 8 + ch_count * WATCH_CELL_SIZE
-            else:
-                if kind == CHUNK_RTT:
-                    base["rtt_samples"] += sample_count
-                elif kind == CHUNK_SERIAL:
-                    base["serial_samples"] += sample_count
-                row_size = 8 + ch_count * 4
-            if sample_count > 0 and len(payload) >= 8:
-                (t0,) = TS_STRUCT.unpack_from(payload, 0)
-                last_off = (sample_count - 1) * row_size
-                (t1,) = TS_STRUCT.unpack_from(payload, last_off) if last_off + 8 <= len(payload) else (t0,)
-                t_min = t0 if t_min is None else min(t_min, t0)
-                t_max = t1 if t_max is None else max(t_max, t1)
-        base["metadata"] = state.get("metadata", {})
-        base["truncated_tail"] = bool(state.get("truncated_tail", False))
-        base["total_samples"] = base["watch_samples"] + base["rtt_samples"] + base["serial_samples"]
-        if t_min is not None and t_max is not None and t_max >= t_min:
-            base["duration_s"] = round(t_max - t_min, 3)
+        idx = index_recording_streams(path)
+        for key in (
+            "metadata",
+            "valid_chunks",
+            "truncated_tail",
+            "watch_samples",
+            "rtt_samples",
+            "serial_samples",
+            "total_samples",
+            "gap_events",
+            "duration_s",
+            "detected_channels",
+        ):
+            base[key] = idx[key]
         base["valid"] = True
     except Exception as exc:
         base["error"] = str(exc)
     return base
+
+
+class _SourceCursor:
+    """Lazy per-source chunk reader keeping at most one decoded chunk per active source."""
+
+    def __init__(self, fh: Any, kind: int, entries: List[_ChunkIndexEntry]) -> None:
+        self._fh = fh
+        self.kind = kind
+        self._entries = entries
+        self._entry_idx = 0
+        self.rows: List[Any] = []
+        self.row_idx = 0
+        self.ch_count = 0
+        self._load_next()
+
+    def _load_next(self) -> bool:
+        while self._entry_idx < len(self._entries):
+            payload_off, _kind, ch_count, sample_count, payload_len, _t0, _t1 = self._entries[self._entry_idx]
+            self._entry_idx += 1
+            self._fh.seek(payload_off)
+            payload = self._fh.read(payload_len)
+            if len(payload) != payload_len:
+                continue
+            rows = (
+                decode_watch_payload(ch_count, sample_count, payload)
+                if self.kind == CHUNK_WATCH
+                else decode_stream_payload(ch_count, sample_count, payload)
+            )
+            if rows:
+                self.rows = rows
+                self.row_idx = 0
+                self.ch_count = ch_count
+                return True
+        self.rows = []
+        self.row_idx = 0
+        return False
+
+    def has_next(self) -> bool:
+        if self.row_idx < len(self.rows):
+            return True
+        return self._load_next()
+
+    def next_ts(self) -> float:
+        return float(self.rows[self.row_idx][0])
+
+    def advance(self, new_idx: int) -> None:
+        self.row_idx = new_idx
+        if self.row_idx >= len(self.rows):
+            self._load_next()
 
 
 class RecordingReplayer:
@@ -307,10 +451,19 @@ class RecordingReplayer:
         info = inspect_recording(path)
         if not info.get("valid"):
             return {**self.status_payload(), "error": info.get("error", "无效的录制文件")}
-        meta = info.get("metadata") or {}
+        meta = dict(info.get("metadata") or {})
+        det = info.get("detected_channels") or {}
+        det_rtt = int(det.get("rtt") or 0)
+        if det_rtt > 0 and (not isinstance(meta.get("rtt_channels"), list) or len(meta["rtt_channels"]) != det_rtt):
+            meta["rtt_channels"] = [f"ch{i + 1}" for i in range(det_rtt)]
+        det_ser = int(det.get("serial") or 0)
+        if det_ser > 0 and (not isinstance(meta.get("serial_channels"), list) or len(meta["serial_channels"]) != det_ser):
+            meta["serial_channels"] = [f"ch{i + 1}" for i in range(det_ser)]
+
         cycle_span = float(meta.get("cycle_duration_s") or 0.0)
         if cycle_span <= 0.0:
             cycle_span = max(float(info.get("duration_s") or 0.0) + 5e-5, 0.05)
+
         with self._activity_lock:
             with self._lock:
                 if self.running:
@@ -361,6 +514,17 @@ class RecordingReplayer:
                 )
                 return self.status_payload()
 
+    def _emit_gap_event(self, ev_obj: Dict[str, Any]) -> None:
+        self.hub.push_event({
+            "type": "replay_gap",
+            "filename": self.filename,
+            "source": ev_obj.get("source", ""),
+            "dropped_samples": int(ev_obj.get("dropped_samples", 0)),
+            "dropped_chunks": int(ev_obj.get("dropped_chunks", 0)),
+            "first_ts": ev_obj.get("first_ts"),
+            "last_ts": ev_obj.get("last_ts"),
+        })
+
     def _replay_loop(
         self,
         path: Path,
@@ -369,89 +533,133 @@ class RecordingReplayer:
         loop: bool = False,
         cycle_span: float = 1.0,
     ) -> None:
-        first_ts: Optional[float] = None
         wall_t0 = time.perf_counter()
         last_status = 0.0
-        state: Dict[str, Any] = {}
         watch_hw = max(1024, WATCH_QUEUE_MAX - 2048)
         stream_hw = max(4096, STREAM_QUEUE_MAX - 8192)
         pass_idx = 0
         try:
-            while not self._stop_event.is_set():
-                pass_sent = 0
-                for kind, ch_count, sample_count, _seq, payload in iter_recording_chunks(path, state):
-                    if self._stop_event.is_set():
-                        break
-                    if kind == CHUNK_META:
-                        continue
-                    if kind == CHUNK_WATCH:
-                        rows_w = decode_watch_payload(ch_count, sample_count, payload)
-                        wgen = self._get_watch_gen()
-                        for ts, row in rows_w:
-                            if self._stop_event.is_set():
-                                break
-                            if first_ts is None:
-                                first_ts = ts
-                            rel_t = (ts - first_ts) + pass_idx * cycle_span
-                            if speed > 0:
-                                if not self._wait_until(wall_t0 + rel_t / speed):
-                                    break
-                            if len(self.hub.watch_queue) >= watch_hw:
-                                if not self._wait_queue_room(self.hub.watch_queue, watch_hw):
-                                    break
-                            self.hub.ingest_watch(wgen, ch_count, rel_t if loop else ts, row, notify_sinks=False)
-                            self.samples_sent += 1
-                            pass_sent += 1
-                    else:
-                        rows_s = decode_stream_payload(ch_count, sample_count, payload)
-                        if not rows_s:
+            idx = index_recording_streams(path)
+            self.truncated_tail = bool(idx.get("truncated_tail", self.truncated_tail))
+            if self.total_samples <= 0:
+                self.total_samples = int(idx.get("total_samples", 0))
+            first_ts_opt = idx.get("global_first_ts")
+            streams_map: Dict[int, List[_ChunkIndexEntry]] = idx["streams"]
+            meta_events: List[Tuple[float, Dict[str, Any]]] = idx["meta_events"]
+
+            with open(path, "rb") as fh:
+                while not self._stop_event.is_set():
+                    pass_sent = 0
+                    meta_idx = 0
+                    active: Dict[int, _SourceCursor] = {}
+                    for kind in (CHUNK_WATCH, CHUNK_RTT, CHUNK_SERIAL):
+                        entries = streams_map.get(kind)
+                        if not entries:
                             continue
-                        if first_ts is None:
-                            first_ts = rows_s[0][0]
-                        target_q = self.hub.serial_queue if kind == CHUNK_SERIAL else self.hub.stream_queue
-                        ts_shift = (-first_ts + pass_idx * cycle_span) if loop else 0.0
-                        if speed > 0:
-                            max_span = 0.02 * speed
-                            idx = 0
-                            n_rows = len(rows_s)
-                            while idx < n_rows and not self._stop_event.is_set():
-                                t_start = rows_s[idx][0]
-                                end_idx = idx + 1
-                                while end_idx < n_rows and (end_idx - idx) < 256 and (rows_s[end_idx][0] - t_start) <= max_span:
-                                    end_idx += 1
-                                sub_raw = rows_s[idx:end_idx]
-                                last_rel_t = (sub_raw[-1][0] - first_ts) + pass_idx * cycle_span
+                        cur = _SourceCursor(fh, kind, entries)
+                        if cur.has_next():
+                            active[kind] = cur
+
+                    if first_ts_opt is None or not active:
+                        # Still emit any meta events present in a metadata-only file
+                        while meta_idx < len(meta_events) and not self._stop_event.is_set():
+                            self._emit_gap_event(meta_events[meta_idx][1])
+                            meta_idx += 1
+                        break
+
+                    first_ts = float(first_ts_opt)
+                    ts_shift = (-first_ts + pass_idx * cycle_span) if loop else 0.0
+                    slice_span = min(0.02 * speed, 0.05) if speed > 0 else 0.05
+
+                    while active and not self._stop_event.is_set():
+                        # Select source with minimum next timestamp (deterministic tie-break)
+                        best_kind = min(active, key=lambda k: (active[k].next_ts(), _KIND_ORDER.get(k, 9)))
+                        best_cur = active[best_kind]
+                        t_start = best_cur.next_ts()
+
+                        while meta_idx < len(meta_events) and meta_events[meta_idx][0] <= t_start:
+                            self._emit_gap_event(meta_events[meta_idx][1])
+                            meta_idx += 1
+
+                        other_min_ts = math.inf
+                        for k, other in active.items():
+                            if k != best_kind:
+                                ot = other.next_ts()
+                                if ot < other_min_ts:
+                                    other_min_ts = ot
+                        cutoff = min(t_start + slice_span, other_min_ts)
+
+                        if best_kind == CHUNK_WATCH:
+                            wgen = self._get_watch_gen()
+                            rows = best_cur.rows
+                            r_idx = best_cur.row_idx
+                            n_rows = len(rows)
+                            sent_any = False
+                            while r_idx < n_rows and not self._stop_event.is_set():
+                                ts, row = rows[r_idx]
+                                if sent_any and ts > cutoff:
+                                    break
+                                rel_t = (ts - first_ts) + pass_idx * cycle_span
+                                if speed > 0:
+                                    if not self._wait_until(wall_t0 + rel_t / speed):
+                                        break
+                                if len(self.hub.watch_queue) >= watch_hw:
+                                    if not self._wait_queue_room(self.hub.watch_queue, watch_hw):
+                                        break
+                                self.hub.ingest_watch(
+                                    wgen, best_cur.ch_count, rel_t if loop else ts, row, notify_sinks=False
+                                )
+                                self.samples_sent += 1
+                                pass_sent += 1
+                                r_idx += 1
+                                sent_any = True
+                            best_cur.advance(r_idx)
+                        else:
+                            rows = best_cur.rows
+                            r_idx = best_cur.row_idx
+                            n_rows = len(rows)
+                            max_batch = 256 if speed > 0 else 4096
+                            end_idx = r_idx + 1
+                            while (
+                                end_idx < n_rows
+                                and (end_idx - r_idx) < max_batch
+                                and rows[end_idx][0] <= cutoff
+                            ):
+                                end_idx += 1
+                            sub_raw = rows[r_idx:end_idx]
+                            last_rel_t = (sub_raw[-1][0] - first_ts) + pass_idx * cycle_span
+                            if speed > 0:
                                 if not self._wait_until(wall_t0 + last_rel_t / speed):
                                     break
-                                if not self._wait_queue_room(target_q, stream_hw):
-                                    break
-                                sub = [(t + ts_shift, vals) for t, vals in sub_raw] if loop else sub_raw
-                                with self.hub.queue_lock:
-                                    target_q.extend(sub)
-                                self.samples_sent += len(sub)
-                                pass_sent += len(sub)
-                                idx = end_idx
-                        else:
-                            for off in range(0, len(rows_s), 4096):
-                                if self._stop_event.is_set():
-                                    break
-                                sub = rows_s[off:off + 4096]
-                                if not self._wait_queue_room(target_q, stream_hw):
-                                    break
-                                with self.hub.queue_lock:
-                                    target_q.extend(sub)
-                                self.samples_sent += len(sub)
-                                pass_sent += len(sub)
+                            target_q = self.hub.serial_queue if best_kind == CHUNK_SERIAL else self.hub.stream_queue
+                            if not self._wait_queue_room(target_q, stream_hw):
+                                break
+                            sub = [(t + ts_shift, vals) for t, vals in sub_raw] if loop else sub_raw
+                            with self.hub.queue_lock:
+                                target_q.extend(sub)
+                            self.samples_sent += len(sub)
+                            pass_sent += len(sub)
+                            best_cur.advance(end_idx)
 
-                    if self.total_samples > 0:
-                        self.progress = min(1.0, pass_sent / self.total_samples)
-                    now = time.perf_counter()
-                    if (now - last_status) >= 0.25:
-                        last_status = now
-                        self.hub.push_event(self.status_payload())
-                if not loop or self._stop_event.is_set() or pass_sent == 0:
-                    break
-                pass_idx += 1
+                        if not best_cur.has_next():
+                            active.pop(best_kind, None)
+
+                        if self.total_samples > 0:
+                            self.progress = min(1.0, pass_sent / self.total_samples)
+                        now = time.perf_counter()
+                        if (now - last_status) >= 0.25:
+                            last_status = now
+                            self.hub.push_event(self.status_payload())
+
+                    # Emit trailing meta events (e.g. drop_gap when final chunk overflowed)
+                    while meta_idx < len(meta_events) and not self._stop_event.is_set():
+                        self._emit_gap_event(meta_events[meta_idx][1])
+                        meta_idx += 1
+
+                    if not loop or self._stop_event.is_set() or pass_sent == 0:
+                        break
+                    pass_idx += 1
+
             if not self._stop_event.is_set() and self._has_consumers():
                 drain_deadline = time.perf_counter() + 2.0
                 while (
@@ -461,7 +669,6 @@ class RecordingReplayer:
                     and (self.hub.watch_queue or self.hub.stream_queue or self.hub.serial_queue)
                 ):
                     self._stop_event.wait(0.005)
-            self.truncated_tail = bool(state.get("truncated_tail", self.truncated_tail))
             if not self._stop_event.is_set():
                 self.progress = 1.0
         except Exception as exc:

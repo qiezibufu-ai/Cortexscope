@@ -23,6 +23,7 @@ export const state={
  live:false,
  ocd:false,
  stream:'',
+ streamProtocol:'justfloat' as Protocol,
  serial:'',
  serialPort:'',
  serialBaud:115200,
@@ -602,6 +603,7 @@ function receive(e:ServerEvent){
   emit('workspaces');break
  case 'stream_status':
   s.stream=e.running?e.source:''
+  s.streamProtocol=e.protocol||'justfloat'
   s.streamReqFs=e.running?(e.sample_rate_hz||0):0
   s.streamStats={dropped_queue:0,dropped_seq:0,mismatch_count:0,detected_channels:0,ws_gaps:client.wsGaps}
   if(e.running){

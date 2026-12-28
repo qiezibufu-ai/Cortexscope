@@ -146,7 +146,7 @@ class AuditFixesV331Tests(unittest.TestCase):
 
             def fake_open(file, mode="r", *args, **kwargs):
                 fh = real_open(file, mode, *args, **kwargs)
-                if str(file).endswith(".csrec") and "wb" in mode:
+                if str(file).endswith(".csrec") and ("wb" in mode or "xb" in mode):
                     return SlowCloseFile(fh)
                 return fh
 
@@ -163,7 +163,7 @@ class AuditFixesV331Tests(unittest.TestCase):
                 t_start.join(timeout=2.0)
 
             if start_res.get("running"):
-                self.assertIn(rec, hub._sinks)
+                self.assertEqual(len(hub._sinks), 1)
                 self.assertIsNotNone(rec._queue)
                 rec.stop()
             else:
@@ -172,7 +172,7 @@ class AuditFixesV331Tests(unittest.TestCase):
                 # Starting fresh after stop completes works cleanly
                 st3 = rec.start(name="r3")
                 self.assertTrue(st3["running"])
-                self.assertIn(rec, hub._sinks)
+                self.assertEqual(len(hub._sinks), 1)
                 self.assertIsNotNone(rec._queue)
                 rec.stop()
 

@@ -16,7 +16,49 @@ from __future__ import annotations
 import math
 import struct
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+
+INT_BOUNDS: Dict[str, Tuple[int, int]] = {
+    "bool": (0, 1),
+    "uint8": (0, 0xFF),
+    "int8": (-128, 127),
+    "uint16": (0, 0xFFFF),
+    "int16": (-32768, 32767),
+    "uint32": (0, 0xFFFFFFFF),
+    "uint32*": (0, 0xFFFFFFFF),
+    "int32": (-2147483648, 2147483647),
+    "uint64": (0, 0xFFFFFFFFFFFFFFFF),
+    "int64": (-(1 << 63), (1 << 63) - 1),
+}
+JS_MAX_SAFE_INT = 9007199254740991
+
+
+def parse_exact_int(raw_value: Any, *, allow_bool: bool = False) -> int:
+    """Parse an integer strictly without silent float truncation or precision loss."""
+    if isinstance(raw_value, bool):
+        if allow_bool:
+            return 1 if raw_value else 0
+        raise ValueError("整数类型不接受布尔值，请传入明确数值。")
+    if isinstance(raw_value, int):
+        return raw_value
+    if isinstance(raw_value, float):
+        if not math.isfinite(raw_value):
+            raise ValueError(f"整数写入值必须为有限数值：{raw_value}")
+        if not raw_value.is_integer():
+            raise ValueError(f"整数写入值不能包含小数部分：{raw_value}")
+        if abs(raw_value) > JS_MAX_SAFE_INT:
+            raise ValueError("超出 IEEE-754 安全整数范围 (±2^53-1)，请使用十进制或十六进制字符串传入精确整数。")
+        return int(raw_value)
+    if isinstance(raw_value, str):
+        s = raw_value.strip()
+        if not s:
+            raise ValueError("整数写入值不能为空。")
+        try:
+            return int(s, 0)
+        except ValueError as exc:
+            raise ValueError(f"无法解析整数写入值：{raw_value!r}") from exc
+    raise ValueError(f"不支持的整数写入值类型：{type(raw_value).__name__}")
 
 
 TYPE_FORMATS: Dict[str, Tuple[str, int]] = {
@@ -332,7 +374,88 @@ class MemoryPacker:
         return (float(val), raw_bits)
 
     @staticmethod
-    def pack_value(value: float, size: int, var_type: str) -> bytes:
+    def validate_write_value(
+        raw_value: Any,
+        size: int,
+        var_type: str,
+        bit_offset: Optional[int] = None,
+        bit_size: Optional[int] = None,
+    ) -> Tuple[Union[int, float], Optional[bytes]]:
+        """Validate write type/size/bounds strictly before touching target memory."""
+        if size not in (1, 2, 4, 8):
+            raise ValueError(f"不支持的写入长度：{size} 字节（仅支持 1/2/4/8）。")
+
+        raw_type = (var_type or "").strip().lower()
+        canonical, _ = normalize_var_type(var_type, size)
+        is_bitfield = bit_offset is not None and bit_size is not None
+
+        if is_bitfield:
+            bo = parse_exact_int(bit_offset)
+            bs = parse_exact_int(bit_size)
+            if bo < 0 or bs < 1 or (bo + bs) > (size * 8):
+                raise ValueError(f"位域参数越界：bitOffset={bo}, bitSize={bs}, size={size}B。")
+            if raw_type == "bool" and bs == 1:
+                if isinstance(raw_value, str) and raw_value.strip().lower() in ("true", "false"):
+                    int_val = 1 if raw_value.strip().lower() == "true" else 0
+                else:
+                    int_val = parse_exact_int(raw_value, allow_bool=True)
+            else:
+                int_val = parse_exact_int(raw_value, allow_bool=(raw_type == "bool"))
+            if canonical.startswith("int"):
+                lo = -(1 << (bs - 1))
+                hi = (1 << (bs - 1)) - 1
+            else:
+                lo = 0
+                hi = (1 << bs) - 1
+            if int_val < lo or int_val > hi:
+                raise ValueError(f"位域写入值 {int_val} 超出范围 [{lo}, {hi}]。")
+            return (int_val, None)
+
+        if canonical in ("float", "double"):
+            if isinstance(raw_value, bool):
+                raise ValueError(f"浮点类型 {canonical} 不接受布尔值。")
+            try:
+                fval = float(raw_value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"无法解析浮点写入值：{raw_value!r}") from exc
+            fmt, expected = TYPE_FORMATS[canonical]
+            if size != expected:
+                raise ValueError(f"类型 {canonical} 长度应为 {expected} 字节，收到 {size} 字节。")
+            try:
+                packed = struct.pack(fmt, fval)
+            except OverflowError as exc:
+                raise ValueError(f"浮点写入值 {fval} 超出 {canonical} 表示范围。") from exc
+            return (fval, packed)
+
+        if raw_type == "bool":
+            if isinstance(raw_value, str) and raw_value.strip().lower() in ("true", "false"):
+                int_val = 1 if raw_value.strip().lower() == "true" else 0
+            else:
+                int_val = parse_exact_int(raw_value, allow_bool=True)
+            if int_val not in (0, 1):
+                raise ValueError(f"bool 写入值仅允许 0/1 或 true/false，收到 {raw_value!r}。")
+            return (int_val, int_val.to_bytes(size, byteorder="little", signed=False))
+
+        int_val = parse_exact_int(raw_value)
+        bounds = INT_BOUNDS.get(canonical)
+        if bounds is None:
+            raise ValueError(f"不支持的写入类型：{var_type!r}")
+        lo, hi = bounds
+        signed = canonical.startswith("int")
+        if signed:
+            eff_lo = -(1 << (size * 8 - 1))
+            eff_hi = (1 << (size * 8 - 1)) - 1
+        else:
+            eff_lo = 0
+            eff_hi = (1 << (size * 8)) - 1
+        lo = max(lo, eff_lo)
+        hi = min(hi, eff_hi)
+        if int_val < lo or int_val > hi:
+            raise ValueError(f"类型 {canonical} ({size}B) 写入值 {int_val} 超出范围 [{lo}, {hi}]。")
+        return (int_val, int_val.to_bytes(size, byteorder="little", signed=signed))
+
+    @staticmethod
+    def pack_value(value: Union[int, float], size: int, var_type: str) -> bytes:
         """Encode a numeric value into little-endian bytes for target memory write."""
         canonical, fmt_size = normalize_var_type(var_type, size)
         fmt, expected = TYPE_FORMATS.get(canonical, ("<I", 4))
@@ -341,28 +464,20 @@ class MemoryPacker:
         if canonical in ("float", "double"):
             return struct.pack(fmt, float(value))[:target_size]
 
-        int_val = int(round(value))
-        if canonical == "uint8":
-            int_val &= 0xFF
-        elif canonical == "int8":
-            int_val = max(-128, min(127, int_val))
-        elif canonical == "uint16":
-            int_val &= 0xFFFF
-        elif canonical == "int16":
-            int_val = max(-32768, min(32767, int_val))
-        elif canonical in ("uint32", "uint32*"):
-            int_val &= 0xFFFFFFFF
-        elif canonical == "int32":
-            int_val = max(-2147483648, min(2147483647, int_val))
-        elif canonical == "uint64":
-            int_val &= 0xFFFFFFFFFFFFFFFF
-        elif canonical == "int64":
-            int_val = max(-(1 << 63), min((1 << 63) - 1, int_val))
-
-        packed = struct.pack(fmt, int_val)
+        int_val = value if isinstance(value, int) and not isinstance(value, bool) else parse_exact_int(value, allow_bool=True)
+        signed = canonical.startswith("int")
+        bounds = INT_BOUNDS.get(canonical)
+        if bounds is not None:
+            lo, hi = bounds
+            eff_lo = -(1 << (target_size * 8 - 1)) if signed else 0
+            eff_hi = ((1 << (target_size * 8 - 1)) - 1) if signed else ((1 << (target_size * 8)) - 1)
+            lo = max(lo, eff_lo)
+            hi = min(hi, eff_hi)
+            if int_val < lo or int_val > hi:
+                raise ValueError(f"类型 {canonical} ({target_size}B) 写入值 {int_val} 超出范围 [{lo}, {hi}]。")
         if expected != target_size:
-            return int_val.to_bytes(target_size, byteorder="little", signed=canonical.startswith("int"))
-        return packed
+            return int_val.to_bytes(target_size, byteorder="little", signed=signed)
+        return struct.pack(fmt, int_val)
 
     @staticmethod
     def apply_bitfield_write(

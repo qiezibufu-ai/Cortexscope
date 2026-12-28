@@ -950,7 +950,7 @@ function startDemoPreset(){
 export function host(){
  pluginApi=createPluginApi(markDirty)
  stage.innerHTML=`
-  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v3.4.9</small><h2>开始调试</h2><p>用你手边的调试器，免 OpenOCD 把 STM32 内部变量与 20 kHz 高速 RTT 数据变成可分析波形</p><div class="welcome-grid">${btn('demo','Play','','无硬件体验 Demo','primary','一键循环回放内置 STM32F411 4 通道 20 kHz FOC + 200 Hz Watch 示例数据，无需连接任何硬件')}${btn('connect','PlugZap','','连接调试器','','支持 CMSIS-DAP v2 原生直驱（免 OpenOCD，20 kHz+ RTT）、ST-Link / OpenOCD、J-Link 原生 DLL 与高速串口')}${btn('elf','FileCode2','','导入 ELF 镜像','','解析 ELF / AXF 符号表与 DWARF 结构体类型')}${btn('scope','Plus','','添加示波器','','在工作区新增一个多通道实时示波器窗口')}</div><button type="button" data-id="welcomeDocs" class="welcome-doc-link">查看内置使用文档与 RTT 接入源码 →</button></div>
+  <div id="welcome"><div class="hero">${brandLogo(60,'hero-logo')}</div><small>CORTEXSCOPE　/　STUDIO v3.4.10</small><h2>开始调试</h2><p>用你手边的调试器，免 OpenOCD 把 STM32 内部变量与 20 kHz 高速 RTT 数据变成可分析波形</p><div class="welcome-grid">${btn('demo','Play','','无硬件体验 Demo','primary','一键循环回放内置 STM32F411 4 通道 20 kHz FOC + 200 Hz Watch 示例数据，无需连接任何硬件')}${btn('connect','PlugZap','','连接调试器','','支持 CMSIS-DAP v2 原生直驱（免 OpenOCD，20 kHz+ RTT）、ST-Link / OpenOCD、J-Link 原生 DLL 与高速串口')}${btn('elf','FileCode2','','导入 ELF 镜像','','解析 ELF / AXF 符号表与 DWARF 结构体类型')}${btn('scope','Plus','','添加示波器','','在工作区新增一个多通道实时示波器窗口')}</div><button type="button" data-id="welcomeDocs" class="welcome-doc-link">查看内置使用文档与 RTT 接入源码 →</button></div>
   <div class="stage-seams"></div>
   <div class="snap-preview" hidden></div>
   <div class="snap-bar"></div>

@@ -2,6 +2,20 @@
 
 All notable changes to **CortexScope Studio** are documented here.
 
+## v3.4.10 — Codex Audit Remediation (Session Isolation, K-Way Replay, Exact FFT Harmonics & Data Integrity)
+- **Recorder session isolation (`backend/recorder.py`)**: Replaced shared mutable queue/accumulators with immutable per-run `_RecordingSession` + `_SessionSink` wrappers; `on_watch`/`on_stream_batch` seal and non-blocking enqueue under a single session lock, and `stop()` drains accepted tails atomically before joining outside locks. Eliminates cross-session contamination and silent tail drops.
+- **Multi-rate interleaving & k-way replay (`backend/recorder.py`, `backend/replay.py`)**: Added `50 ms` time-windowed chunk sealing in the recorder (checked even under continuous `20 kHz` RTT load) and single-pass CRC32 indexing + min-timestamp k-way merge replay across Watch, RTT, and Serial (keeps legacy un-interleaved `.csrec` files synchronized within `<= 50 ms`).
+- **Exact FFT harmonic analysis (`frontend/src/plugins/fftSpectrum.ts`)**: Replaced integer-bin harmonic indexing with exact 2-bin Hann ratio interpolation and scalloping gain correction (`H5` on the bundled demo now reads `250.0 Hz / -34.0 dBc` at `4096`/`8192` points and `249.6 Hz / -34.0 dBc` at `1024` points). Added non-overlapping narrowband local-peak search, local SNR & resolution guards, optional manual `基频` (`f0`) input, and tightened gap detection (`1.85× avgStep`).
+- **Strict integer & bitfield write validation (`backend/memory_packer.py`, `backend/watch_sampler.py`)**: Validated exact integer parsing (`int`, decimal/hex `str`, safe integral `float`), signed/unsigned bounds, `bool`, and bitfield offsets/widths before calling `write_memory()`, preserving `reqId` and eliminating silent wrap/truncation.
+- **Atomic recording creation, symmetric mutex & exact `drop_gap` (`backend/recorder.py`, `backend/server.py`)**: Defaulted explicit recording creation to atomic `"xb"` (`overwrite=False`) to prevent silent truncation on duplicate/sanitized-collision names; shared `_activity_lock` + `is_busy()` so record→replay and replay→record are symmetrically blocked; bound `drop_gap` metadata to exact chronological enqueue points (including trailing gaps) and emitted `replay_gap` events during playback.
+- **Protocol, caching & UI accuracy (`backend/drivers/rtt_stream.py`, `cmsis_dap.py`, `recorder.py`, `replay.py`, `TitleBar.ts`, `store.ts`)**:
+  - JustFloat decoder holds oversized initial pre-sync frames for confirmation before emitting/locking and flags persistent mismatches.
+  - Fixed-Fs timestamper tracks drift and emits throttled diagnostics when sustained mismatch exceeds `0.5%` and `0.25 s`.
+  - CMSIS-DAP native RTT read path marks desync and re-reads target `RdOff` on partial pipeline errors without adding normal-path overhead.
+  - Added `(path, size, mtime_ns)` inspection cache in `list_recordings()` and fallback channel-label inference on replay when headers lack auto-detected channels.
+  - Updated `TitleBar.ts` RTT tooltip bandwidth to use measured `rxBps` (`KiB/s`) or protocol-aware frame size (`cortex_seq` `+7`, `custom_bin` `+3`, `justfloat` `+4`, text variable).
+- **Docs**: Clarified solo `10.00 s` wall-clock (`10.16 s` nominal) vs `3.0 s` concurrent Watch rows, synthetic demo origin, and PWM-disabled benchmark scope in `docs/BENCHMARKS.md`.
+
 ## v3.4.9 — Raw Monitor Anti-Freeze Fix, Built-in User Guide & MIT `SEGGER_RTT.c/.h`
 - **Fixed Raw Monitor freezing & WS slow-consumer disconnects under 20 kHz RTT streams**:
   - `backend/publisher.py`: capped `rtt_stream` preview buffer to `512 B` and throttled `rtt_stream` flushes to `10 Hz` (`serial` `2048 B` / `20 Hz`, `rtt_console` `4096 B` immediate) while keeping exact `rx_bytes` / `dropped_preview` counters and strict RX→TX chronological ordering.

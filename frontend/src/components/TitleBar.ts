@@ -12,7 +12,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v3.4.9</small>
+   <small>v3.4.10</small>
   </div>
   <button id="conn" class="tb-chip"${tipAttr('点击展开调试器连接与高速数据流设置。')}></button>
   <i></i>
@@ -56,8 +56,17 @@ export function titleBar(){
    const hasDrop=!isDemoStream&&(s.streamStats.dropped_seq>0||s.streamStats.mismatch_count>0||s.streamStats.dropped_queue>0)
    stream.classList.toggle('amber',isDemoStream||lagging||hasDrop)
    stream.classList.toggle('live',!isDemoStream&&!(lagging||hasDrop))
-   const kbps=(s.actualStreamHz*(chCount*4+4)/1024).toFixed(1)
-   const lines=[`来源：${s.stream}`,`通道：${chTxt}`,`速率：${s.actualStreamHz} Hz（约 ${kbps} KB/s）`]
+   const rxBps=s.rawStats.rtt_stream?.rxBps||0
+   let bwTxt=''
+   if(!isDemoStream&&rxBps>0){
+    bwTxt=`${(rxBps/1024).toFixed(1)} KiB/s（实测）`
+   }else if(s.streamProtocol==='firewater'||s.streamProtocol==='raw_text'){
+    bwTxt='可变（文本协议）'
+   }else{
+    const frameBytes=s.streamProtocol==='cortex_seq'?chCount*4+7:s.streamProtocol==='custom_bin'?chCount*4+3:chCount*4+4
+    bwTxt=`约 ${(s.actualStreamHz*frameBytes/1024).toFixed(1)} KiB/s（${s.streamProtocol} 估算）`
+   }
+   const lines=[`来源：${s.stream}`,`协议：${s.streamProtocol}`,`通道：${chTxt}`,`样本率：${s.actualStreamHz} Hz`,`带宽：${bwTxt}`]
    if(isDemoStream)lines.unshift('内置无硬件循环演示（STM32F411CE 4ch 20 kHz FOC）')
    if(!isDemoStream&&s.streamStats.dropped_seq>0)lines.push(`丢帧：${s.streamStats.dropped_seq}`)
    if(!isDemoStream&&s.streamStats.mismatch_count>0)lines.push(`帧错：${s.streamStats.mismatch_count}`)
@@ -238,7 +247,7 @@ export function titleBar(){
   d.className='about-easter-dialog'
   d.innerHTML=`<form>
    <div class="easter-logo">${brandLogo(48,'hero-logo')}</div>
-   <h3>CortexScope Studio <span class="badge">v3.4.9</span></h3>
+   <h3>CortexScope Studio <span class="badge">v3.4.10</span></h3>
    <p class="easter-tagline">20 kHz Zero-Drop · Forged across sleepless SWD nights</p>
    <div class="easter-credits">
     <div><span>Crafted by</span><strong>CrowieHuang &amp; Antigravity</strong></div>

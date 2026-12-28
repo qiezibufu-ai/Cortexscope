@@ -111,7 +111,7 @@ class CortexScopeServer:
         self.sampler = WatchSampler(self.session, self.hub, self._session_t0, is_replay_active=lambda: self.replayer.running, watch_lock_reason=self._watch_lock_reason, activity_lock=self._activity_lock)
         self.streams = StreamSessionManager(self.session, self.hub, self._session_t0, rtt_source_cls_provider=lambda: RTTStreamSource, serial_source_cls_provider=lambda: SerialStreamSource, is_sampling_provider=lambda: self.sampler.is_sampling, check_stream_allowed=self._check_stream_allowed, activity_lock=self._activity_lock)
         self.session.bind_stream_gen_snapshot(lambda: (self.streams.stream_gen, self.streams.console_gen))
-        self.recorder = SessionRecorder(self.hub, dir_provider=lambda: RECORDINGS_DIR, on_event=self.hub.push_event, is_replay_active=lambda: self.replayer.running)
+        self.recorder = SessionRecorder(self.hub, dir_provider=lambda: RECORDINGS_DIR, on_event=self.hub.push_event, is_replay_active=lambda: self.replayer.running, activity_lock=self._activity_lock)
         self.replayer = RecordingReplayer(self.hub, is_live_busy=self._replay_live_busy, get_watch_gen=lambda: self.sampler.watch_gen, prepare_channels=self._prepare_replay_channels, on_finish=self._restore_replay_channels, has_consumers=lambda: bool(self.publisher.clients), activity_lock=self._activity_lock)
         self._last_rec_emit: float = 0.0
 
@@ -196,6 +196,7 @@ class CortexScopeServer:
             return "录制期间已锁定通道配置，请先停止录制后再切换数据流或串口。"
         return None
     def _replay_live_busy(self) -> Optional[str]:
+        if self.recorder.is_busy(): return "请先停止录制后再回放录制文件。"
         if self.sampler.is_sampling: return "请先停止 SWD 变量采样后再回放录制文件。"
         if self.streams.active_stream and self.streams.active_stream.running: return "请先停止 RTT 实时数据流后再回放录制文件。"
         if self.streams.active_serial and self.streams.active_serial.running: return "请先关闭串口后再回放录制文件。"
@@ -720,7 +721,7 @@ class CortexScopeServer:
 
         elif cmd == "start_recording":
             meta = {"watch_vars": list(self.sampler.watched_vars), "rtt_channels": list(self.streams.stream_channels), "rtt_protocol": self.streams.stream_protocol, "rtt_fs_hz": self.streams.stream_sample_rate_req, "serial_channels": list(self.streams.serial_channels), "serial_protocol": self.streams.serial_protocol, "serial_fs_hz": self.streams.serial_sample_rate_req, "serial_baudrate": self.streams.serial_baudrate, "sample_rate_hz": self.sampler.sample_rate_hz}
-            st = await loop.run_in_executor(None, lambda: self.recorder.start(name=str(data.get("name", "")), path=str(data.get("path", "")), source=str(data.get("source", "all")), metadata=meta))
+            st = await loop.run_in_executor(None, lambda: self.recorder.start(name=str(data.get("name", "")), path=str(data.get("path", "")), source=str(data.get("source", "all")), metadata=meta, overwrite=bool(data.get("overwrite", False))))
             await self.broadcast_json(st)
             await self._send_json(ws, await loop.run_in_executor(None, self.recorder.list_recordings))
 

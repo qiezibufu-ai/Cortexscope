@@ -138,7 +138,7 @@ class RecorderV31Tests(unittest.TestCase):
 
             def fake_open(file, mode="r", *args, **kwargs):
                 fh = real_open(file, mode, *args, **kwargs)
-                if Path(file) == target_path and "wb" in mode:
+                if Path(file) == target_path and ("wb" in mode or "xb" in mode):
                     return FailOnChunkFile(fh)
                 return fh
 
@@ -150,7 +150,7 @@ class RecorderV31Tests(unittest.TestCase):
                     time.sleep(0.02)
 
             self.assertFalse(rec2.recording)
-            self.assertNotIn(rec2, hub._sinks)
+            self.assertEqual(len(hub._sinks), 0)
             self.assertTrue(any(e.get("type") == "error" and "磁盘写入失败" in e.get("message", "") for e in events))
             self.assertTrue(any(e.get("type") == "recording_status" and not e.get("running") for e in events))
 

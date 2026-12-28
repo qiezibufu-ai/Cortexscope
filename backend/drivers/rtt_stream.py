@@ -50,6 +50,7 @@ class FrameStreamDecoder:
             self._init_structs(self.channel_count)
 
         self._synced = False
+        self._pending_sync_frame: Optional[Tuple[float, ...]] = None
         self._pending_auto_ch = 0
         self._last_seq: Optional[int] = None
         self._last_diag_ts = 0.0
@@ -119,6 +120,7 @@ class FrameStreamDecoder:
         if len(self._buf) > 131072:
             del self._buf[:-4096]
             self._synced = False
+            self._pending_sync_frame = None
 
     def _decode_justfloat(self, on_frame: Callable[[Any], None]) -> None:
         buf = self._buf
@@ -143,16 +145,33 @@ class FrameStreamDecoder:
                     break
                 frame_len = tail_idx - pos
                 if frame_len == expected:
+                    if self._pending_sync_frame is not None:
+                        on_frame(self._pending_sync_frame)
+                        self._pending_sync_frame = None
+                        frames_added += 1
                     on_frame(unpack_from(buf, pos))
                     pos = tail_idx + 4
                     synced = True
                     frames_added += 1
                 elif not synced and frame_len > expected:
-                    on_frame(unpack_from(buf, tail_idx - expected))
+                    if self._pending_sync_frame is None:
+                        # Hold candidate tail until next exact-width frame confirms alignment.
+                        self._pending_sync_frame = unpack_from(buf, tail_idx - expected)
+                    else:
+                        self._pending_sync_frame = None
+                        self.mismatch_count += 1
+                        if frame_len > 0 and (frame_len & 3) == 0:
+                            self.last_detected_channels = frame_len >> 2
+                            self._emit_diag(
+                                f"JustFloat 通道数不匹配：检测到 {self.last_detected_channels} 路，当前配置 {self.channel_count} 路"
+                            )
+                        else:
+                            self._emit_diag(
+                                f"JustFloat 帧宽异常：{frame_len}B，预期 {expected}B（{self.channel_count} 路）"
+                            )
                     pos = tail_idx + 4
-                    synced = True
-                    frames_added += 1
                 else:
+                    self._pending_sync_frame = None
                     self.mismatch_count += 1
                     if frame_len > 0 and (frame_len & 3) == 0:
                         self.last_detected_channels = frame_len >> 2
@@ -390,11 +409,22 @@ class _ChunkTimestamper:
     - Auto clock mode: dual-window (3.0 s steady / 0.35 s step-detect) rate
       estimator + low-pass damped DPLL so OpenOCD RTT bursts never wobble."""
 
-    def __init__(self, sample_rate_hz: float, t0: float):
+    def __init__(
+        self,
+        sample_rate_hz: float,
+        t0: float,
+        on_diag: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ):
         self.sample_rate_hz = float(sample_rate_hz) if sample_rate_hz and sample_rate_hz > 0 else 0.0
         self.t0 = t0
+        self._on_diag = on_diag
         self._initialized = False
         self._fixed_init_t = 0.0
+        self._fixed_win_t = 0.0
+        self._fixed_win_slots = 0
+        self._last_drift_diag_t = -1e9
+        self.clock_drift_s = 0.0
+        self.measured_fs_hz = 0.0
         self._cursor_t = 0.0
         self._last_recv_t = 0.0
         self._est_dt = 0.0
@@ -423,6 +453,8 @@ class _ChunkTimestamper:
             if not self._initialized:
                 self._initialized = True
                 self._fixed_init_t = now_t
+                self._fixed_win_t = now_t
+                self._fixed_win_slots = total_slots
                 self._cursor_t = max(0.0, now_t - total_slots * inv_fs)
                 self._last_recv_t = now_t
                 self._err_lpf = 0.0
@@ -431,9 +463,12 @@ class _ChunkTimestamper:
                 chunk_elapsed = now_t - self._last_recv_t
                 if chunk_elapsed > 0.45:
                     self._cursor_t = max(self._cursor_t, now_t - total_slots * inv_fs)
+                    self._fixed_win_t = now_t
+                    self._fixed_win_slots = total_slots
                     self._err_lpf = 0.0
                     step = inv_fs
                 else:
+                    self._fixed_win_slots += total_slots
                     err = now_t - (self._cursor_t + total_slots * inv_fs)
                     ce = max(0.001, min(0.2, chunk_elapsed))
                     alpha = min(0.25, ce / (0.5 + ce))
@@ -453,15 +488,37 @@ class _ChunkTimestamper:
             self._last_recv_t = now_t
             if not has_gaps:
                 self._cursor_t = cursor + n * step
-                return [(cursor + (i + 1) * step, frames[i]) for i in range(n)]
-            out: List[Tuple[float, List[float]]] = []
-            for vals, gap in zip(frames, gaps):
-                if gap > 0:
-                    cursor += gap * step
-                cursor += step
-                out.append((cursor, vals))
-            self._cursor_t = cursor
-            return out
+                out_pts = [(cursor + (i + 1) * step, frames[i]) for i in range(n)]
+            else:
+                out_pts = []
+                for vals, gap in zip(frames, gaps):
+                    if gap > 0:
+                        cursor += gap * step
+                    cursor += step
+                    out_pts.append((cursor, vals))
+                self._cursor_t = cursor
+
+            self.clock_drift_s = self._cursor_t - now_t
+            win_elapsed = now_t - self._fixed_win_t
+            if win_elapsed >= 5.0 and self._fixed_win_slots > 0:
+                measured_fs = self._fixed_win_slots / win_elapsed
+                self.measured_fs_hz = measured_fs
+                rel_err = abs(measured_fs - self.sample_rate_hz) / self.sample_rate_hz
+                if rel_err > 0.005 and abs(self.clock_drift_s) > 0.25 and (now_t - self._last_drift_diag_t) >= 15.0:
+                    self._last_drift_diag_t = now_t
+                    if self._on_diag is not None:
+                        self._on_diag({
+                            "protocol": "clock",
+                            "configured_fs_hz": self.sample_rate_hz,
+                            "measured_fs_hz": round(measured_fs, 1),
+                            "clock_drift_s": round(self.clock_drift_s, 3),
+                            "message": (
+                                f"固定采样率时钟偏移：配置 {self.sample_rate_hz:.0f} Hz，"
+                                f"主机实测 {measured_fs:.1f} Hz，累计偏移 {self.clock_drift_s:+.3f} s；"
+                                "建议将固定 Fs Hz 设为 0（自动 DPLL）或修正配置值。"
+                            ),
+                        })
+            return out_pts
 
         if not self._initialized:
             self._initialized = True
@@ -654,7 +711,7 @@ class RTTStreamSource(BaseStreamSource):
         )
         self.decoder = decoder
         t0 = self.t0 if self.t0 is not None else time.perf_counter()
-        stamper = _ChunkTimestamper(self.sample_rate_hz, t0)
+        stamper = _ChunkTimestamper(self.sample_rate_hz, t0, on_diag=on_diag)
         chunk_frames: List[List[float]] = []
         chunk_gaps: List[int] = []
 
