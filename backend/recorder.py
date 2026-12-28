@@ -341,7 +341,7 @@ class SessionRecorder:
         hub: TelemetryHub,
         dir_provider: Callable[[], Path],
         on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
-        max_pending_chunks: int = 256,
+        max_pending_chunks: int = 512,
         batch_target_samples: int = 2048,
         batch_max_age_s: float = 0.05,
         is_replay_active: Callable[[], bool] = lambda: False,

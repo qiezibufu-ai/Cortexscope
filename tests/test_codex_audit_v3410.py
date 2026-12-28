@@ -226,6 +226,8 @@ console.log(JSON.stringify(out))
             ["node", "--input-type=module", "-e", script, str(REPO_ROOT)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
         )
         res = json.loads(proc.stdout.strip().splitlines()[-1])
