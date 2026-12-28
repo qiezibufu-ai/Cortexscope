@@ -21,11 +21,13 @@
  *   - NOTE for STM32F7 / STM32H7 with D-Cache enabled:
  *     Place `_SEGGER_RTT` and `cortexscope_rtt_up_buf` in a non-cacheable MPU region / DTCM!
  *
- * Quickstart (4CH @ 20 kHz):
+ * Quickstart (4CH @ 20 kHz — drop `SEGGER_RTT.h`, `SEGGER_RTT.c` and this header
+ * from `firmware_snippets/` into your Cortex-M project; all MIT-licensed):
  *   #define USE_SEGGER_RTT
  *   #include "cortexscope_foc_rtt.h"
  *
  *   // Init once after system clocks:
+ *   SEGGER_RTT_Init();
  *   cortexscope_rtt_init();
  *
  *   // In your 20 kHz current-loop ISR:

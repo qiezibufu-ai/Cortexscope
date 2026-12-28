@@ -2,6 +2,15 @@
 
 All notable changes to **CortexScope Studio** are documented here.
 
+## v3.4.9 — Raw Monitor Anti-Freeze Fix, Built-in User Guide & MIT `SEGGER_RTT.c/.h`
+- **Fixed Raw Monitor freezing & WS slow-consumer disconnects under 20 kHz RTT streams**:
+  - `backend/publisher.py`: capped `rtt_stream` preview buffer to `512 B` and throttled `rtt_stream` flushes to `10 Hz` (`serial` `2048 B` / `20 Hz`, `rtt_console` `4096 B` immediate) while keeping exact `rx_bytes` / `dropped_preview` counters and strict RX→TX chronological ordering.
+  - `frontend/src/core/store.ts` & `frontend/src/plugins/rawMonitor.ts`: capped live DOM preview to `60` chunks / `12 KB` / `512 B` per chunk (full buffered bytes remain available for Copy/Export), throttled redraws to `150 ms`, added `WeakMap` formatted-string caching, and displayed an automatic throttle notice when high-speed preview is capped.
+- **Built-in clean-room MIT `SEGGER_RTT.h` / `SEGGER_RTT.c`**:
+  - Added dependency-free, commercial-friendly MIT-licensed `firmware_snippets/SEGGER_RTT.h` and `firmware_snippets/SEGGER_RTT.c` (portable Cortex-M `DMB` barrier for GCC/Clang/ArmCC/IAR, reverse-order magic write, Up/Down ring buffers) and exposed them locally via whitelisted `/firmware-snippets/<name>`.
+- **Built-in offline User Guide (`HelpModal.ts`)**:
+  - Added **「文档」** button in `TitleBar` and quick link on `#welcome`, covering quick start, SWD wiring & debugger modes, watch/SVD/filters, step-by-step `20 kHz` RTT setup, one-click copy/export of built-in MIT RTT source files, recording/replay, and plugin safety.
+
 ## v3.4.8 — Welcome 2×2 Grid Polish & Dual-Platform Release
 - Aligned the 4 action buttons on `#welcome` (`无硬件体验 Demo`, `连接调试器`, `导入 ELF 镜像`, `添加示波器`) into a strict equal-sized 2×2 CSS Grid (`182 × 36 px` each at `1440×900`).
 - Published Windows x64 (`setup.exe`, `.zip`) and Linux x86_64 (`.deb`, `.tar.gz`) dual-platform release packages with `SHA256SUMS.txt`.

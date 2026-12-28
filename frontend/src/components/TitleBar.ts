@@ -3,6 +3,7 @@ import {csv} from '../core/exportCsv'
 import {btn,bind,q,icon,esc,options,modal,input,tipAttr} from './ModalToast'
 import {brandLogo} from './BrandLogo'
 import {openSaveWorkspaceModal,openWorkspaceManager,initWorkspaceExport} from './WorkspaceModal'
+import {openHelpModal} from './HelpModal'
 import {THEMES,applyTheme,getThemeId,syncNativeChromeTheme,type ThemeId} from '../core/theme'
 
 export function titleBar(){
@@ -11,7 +12,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v3.4.8</small>
+   <small>v3.4.9</small>
   </div>
   <button id="conn" class="tb-chip"${tipAttr('点击展开调试器连接与高速数据流设置。')}></button>
   <i></i>
@@ -30,6 +31,7 @@ export function titleBar(){
   ${btn('csv','Download','','CSV','','导出采样记录为带 UTF-8 BOM 的 CSV 文件')}
   ${btn('save','Save','','','','保存当前变量监视表、插件布局与连接参数为工作区')}
   ${btn('load','FolderOpen','','','','工作区管理：加载、重命名、导入、导出或删除已保存的工作区')}
+  ${btn('helpBtn','BookOpen','','文档','','打开内置离线使用文档、20 kHz RTT 接入教程与 MIT SEGGER_RTT.c/.h 源码')}
   ${btn('themeBtn','Palette','','','','切换界面主题：JetBrains Dark / Light / Classic Darcula / Arctic Nord')}
   <div id="win" hidden>
    ${btn('min','Minus','最小化')}
@@ -187,6 +189,7 @@ export function titleBar(){
   csv:()=>modal('导出 CSV',`<select name="type"${tipAttr('导出前会自动冻结当前环形缓冲区快照，防止采样线程覆盖正在写入的行。')}><option value="watch">Watch · SWD</option><option value="stream">RTT 高速流</option><option value="serial">串口 COM</option></select>`,d=>csv(d.type as 'watch'|'stream'|'serial'),'导出'),
   save:()=>openSaveWorkspaceModal(),
   load:()=>openWorkspaceManager(),
+  helpBtn:()=>openHelpModal('start'),
   themeBtn:()=>toggleThemeMenu(),
  })
 
@@ -235,7 +238,7 @@ export function titleBar(){
   d.className='about-easter-dialog'
   d.innerHTML=`<form>
    <div class="easter-logo">${brandLogo(48,'hero-logo')}</div>
-   <h3>CortexScope Studio <span class="badge">v3.4.8</span></h3>
+   <h3>CortexScope Studio <span class="badge">v3.4.9</span></h3>
    <p class="easter-tagline">20 kHz Zero-Drop · Forged across sleepless SWD nights</p>
    <div class="easter-credits">
     <div><span>Crafted by</span><strong>CrowieHuang &amp; Antigravity</strong></div>

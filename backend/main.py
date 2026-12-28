@@ -114,9 +114,57 @@ def _save_window_state(window, is_max: bool, normal_bounds: Optional[dict] = Non
         pass
 
 
+_FIRMWARE_SNIPPET_FILES = frozenset({
+    "SEGGER_RTT.h",
+    "SEGGER_RTT.c",
+    "cortexscope_foc_rtt.h",
+    "LICENSE",
+})
+
+
+def _get_firmware_snippets_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / "firmware_snippets"  # type: ignore[attr-defined]
+    return _ROOT / "firmware_snippets"
+
+
 class _QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         return
+
+    def _try_serve_firmware_snippet(self, send_body: bool) -> bool:
+        parsed_path = urllib.parse.urlsplit(self.path).path
+        prefix = "/firmware-snippets/"
+        if not parsed_path.startswith(prefix):
+            return False
+        raw_name = urllib.parse.unquote(parsed_path[len(prefix):])
+        if (
+            not raw_name
+            or "/" in raw_name
+            or "\\" in raw_name
+            or ".." in raw_name
+            or raw_name not in _FIRMWARE_SNIPPET_FILES
+        ):
+            self.send_error(404, "Snippet not found")
+            return True
+        root = _get_firmware_snippets_dir().resolve()
+        target = root / raw_name
+        if target.parent != root or not target.is_file():
+            self.send_error(404, "Snippet not found")
+            return True
+        try:
+            payload = target.read_bytes()
+        except OSError:
+            self.send_error(404, "Snippet unreadable")
+            return True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        if send_body:
+            self.wfile.write(payload)
+        return True
 
     def _try_serve_user_plugin(self, send_body: bool) -> bool:
         parsed_path = urllib.parse.urlsplit(self.path).path
@@ -154,12 +202,12 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         return True
 
     def do_GET(self) -> None:
-        if self._try_serve_user_plugin(True):
+        if self._try_serve_firmware_snippet(True) or self._try_serve_user_plugin(True):
             return
         super().do_GET()
 
     def do_HEAD(self) -> None:
-        if self._try_serve_user_plugin(False):
+        if self._try_serve_firmware_snippet(False) or self._try_serve_user_plugin(False):
             return
         super().do_HEAD()
 
@@ -623,10 +671,10 @@ def _redact_ui_url(url: str) -> str:
 def main() -> int:
     _sanitize_frozen_linux_gtk_env()
     try:
-        setup_logging(version="3.4.8")
+        setup_logging(version="3.4.9")
     except OSError:
         pass
-    parser = argparse.ArgumentParser(description="CortexScope Studio v3.4.8")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v3.4.9")
     parser.add_argument("--version", "--about", action="store_true", dest="show_version", help="Print version and credits then exit")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--browser", action="store_true", help="Serve UI locally and open it in the default web browser")
@@ -640,7 +688,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.show_version:
-        print("CortexScope Studio v3.4.8 — Crafted by CrowieHuang <qiezibufu@gmail.com> & Antigravity", flush=True)
+        print("CortexScope Studio v3.4.9 — Crafted by CrowieHuang <qiezibufu@gmail.com> & Antigravity", flush=True)
         return 0
 
     web_dir = _get_web_dir()
@@ -663,7 +711,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v3.4.8] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v3.4.9] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -684,14 +732,14 @@ def main() -> int:
     )
     expose_token = bool(args.headless or args.browser or no_display_linux)
     printed_url = url if expose_token else _redact_ui_url(url)
-    print(f"[CortexScope v3.4.8] UI={printed_url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    print(f"[CortexScope v3.4.9] UI={printed_url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v3.4.8] SELF-TEST OK", flush=True)
+        print("[CortexScope v3.4.9] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
@@ -705,7 +753,7 @@ def main() -> int:
 
     if no_display_linux:
         print(
-            "[CortexScope v3.4.8] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
+            "[CortexScope v3.4.9] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
             flush=True,
         )
         _serve_until_interrupt(stop_event, httpd, server)
@@ -721,11 +769,11 @@ def main() -> int:
         if use_chromium:
             chromium_bin = discover_linux_chromium()
             if chromium_bin:
-                print(f"[CortexScope v3.4.8] Desktop shell: chromium-app ({chromium_bin})", flush=True)
+                print(f"[CortexScope v3.4.9] Desktop shell: chromium-app ({chromium_bin})", flush=True)
                 if _run_linux_chromium_app(chromium_bin, url, win_state, stop_event, httpd, server):
                     return 0
                 print(
-                    "[CortexScope v3.4.8] Chromium --app exited early; falling back to GTK/WebKit2GTK.",
+                    "[CortexScope v3.4.9] Chromium --app exited early; falling back to GTK/WebKit2GTK.",
                     flush=True,
                 )
 
@@ -738,7 +786,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v3.4.8] Desktop shell unavailable ({exc}); falling back to browser mode.",
+                f"[CortexScope v3.4.9] Desktop shell unavailable ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)
@@ -751,7 +799,7 @@ def main() -> int:
 
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v3.4.8",
+        title="CortexScope Studio v3.4.9",
         url=url,
         width=win_state["width"],
         height=win_state["height"],
@@ -834,7 +882,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v3.4.8] pywebview failed to start ({exc}); falling back to browser mode.",
+                f"[CortexScope v3.4.9] pywebview failed to start ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)

@@ -2,13 +2,13 @@
   <img src="assets/icon.svg" width="56" height="56" alt="CortexScope Studio logo" />
 </p>
 
-# CortexScope Studio v3.4.8
+# CortexScope Studio v3.4.9
 
 > **用你手边的 DAPLink / CMSIS-DAP 调试器，免 OpenOCD 把 STM32 内部变量和 20 kHz 高速 RTT 数据变成可观察、可分析、可调参的波形。**
 
 ![License](https://img.shields.io/badge/License-Apache--2.0%20%7C%20MIT%20SDK-blue)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20x86__64-informational)
-![Version](https://img.shields.io/badge/Version-v3.4.8-0ea5e9)
+![Version](https://img.shields.io/badge/Version-v3.4.9-0ea5e9)
 ![Offline](https://img.shields.io/badge/Offline-100%25%20No%20CDN-16a34a)
 
 ![CortexScope Studio — Built-in 20 kHz FOC Demo](assets/screenshot_demo.png)
@@ -26,10 +26,10 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `CortexScope-v3.4.8-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、可选桌面快捷方式） |
-| Windows x64 | `CortexScope-v3.4.8-windows-x64.zip` | 绿色便携版，解压直接运行 `CortexScope.exe` |
-| Linux x86_64 | `cortexscope_3.4.8_amd64.deb` | Debian / Ubuntu 安装包（含桌面图标与调试器 udev 规则） |
-| Linux x86_64 | `CortexScope-v3.4.8-linux-x86_64.tar.gz` | 通用便携包，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
+| Windows x64 | `CortexScope-v3.4.9-windows-x64-setup.exe` | Inno Setup 安装向导（支持无管理员安装、可选桌面快捷方式） |
+| Windows x64 | `CortexScope-v3.4.9-windows-x64.zip` | 绿色便携版，解压直接运行 `CortexScope.exe` |
+| Linux x86_64 | `cortexscope_3.4.9_amd64.deb` | Debian / Ubuntu 安装包（含桌面图标与调试器 udev 规则） |
+| Linux x86_64 | `CortexScope-v3.4.9-linux-x86_64.tar.gz` | 通用便携包，附 `install.sh`、`cortexscope.desktop` 与 udev 规则 |
 
 ### Windows 安装提示
 - **SmartScreen 提醒**：当前发行版为**未签名**个人开源构建，Windows 首次运行可能提示“Windows 已保护你的电脑”。请从官方 GitHub Releases 下载并核对 `SHA256SUMS.txt` 后，点击“更多信息 → 仍要运行”。
@@ -38,12 +38,12 @@
 ### Linux 安装提示
 ```bash
 # 方式 A：Debian / Ubuntu（推荐使用 apt 自动解析依赖）
-sudo apt install ./cortexscope_3.4.8_amd64.deb
+sudo apt install ./cortexscope_3.4.9_amd64.deb
 sudo usermod -aG dialout,plugdev "$USER"   # 重新登录后生效
 cortexscope
 
 # 方式 B：通用 .tar.gz（安装至 ~/.local/share/cortexscope）
-tar -xzf CortexScope-v3.4.8-linux-x86_64.tar.gz
+tar -xzf CortexScope-v3.4.9-linux-x86_64.tar.gz
 cd CortexScope && ./install.sh
 sudo cp ~/.local/share/cortexscope/99-cortexscope-debuggers.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
@@ -63,12 +63,13 @@ python build_dist.py --bundle-openocd --archive          # Linux 可追加 --deb
 
 ## 3 分钟 STM32 实机接入（`4CH @ 20 kHz`）
 
-1. **固件侧**：将 [firmware_snippets/cortexscope_foc_rtt.h](firmware_snippets/cortexscope_foc_rtt.h)（`MIT` 许可，可直接放入商业工程）与 SEGGER RTT 源文件加入工程，初始化一次并在电流环 ISR 中发送：
+1. **固件侧**：内置洁净 **MIT 许可**的 [SEGGER_RTT.h](firmware_snippets/SEGGER_RTT.h)、[SEGGER_RTT.c](firmware_snippets/SEGGER_RTT.c) 与 [cortexscope_foc_rtt.h](firmware_snippets/cortexscope_foc_rtt.h)（也可在软件右上角 **「文档 → 内置 RTT 源码」** 中一键复制/导出），加入工程并调用：
    ```c
    #define USE_SEGGER_RTT
    #include "cortexscope_foc_rtt.h"
 
    // 初始化阶段（默认 4 通道、16384 B 缓冲、通道名 "ia,ib,ic,theta_e"）
+   SEGGER_RTT_Init();
    cortexscope_rtt_init();
 
    // 20 kHz 电流环 ISR（400 KB/s，适配 64B USB-FS CMSIS-DAP）
@@ -84,7 +85,7 @@ python build_dist.py --bundle-openocd --archive          # Linux 可追加 --deb
 - **ELF / DWARF + CMSIS-SVD**：两阶段缓存符号解析、多厂商 Cortex-M（STM32 / GD32 / AT32 / APM32 / MM32 / RP2040 等）与位域级读改写。
 - **`.csrec` 持续录盘与离线回放**：直连 `TelemetryHub` 独立落盘、CRC32 断电截断恢复、`1×` 实时/极速/循环回放。
 - **7 个内置可视化插件**：`Raw Monitor`、`Oscilloscope`（Min-Max 降采样、边沿触发、双游标、时间轴拖拽、PNG 快照）、`FOC Vector`（平滑播放头与时间窗彗尾拖影）、`XY Phase Plot`、`FFT 频谱`、`Live Tuner`（类型感知范围/步进）、`Gauge 指针仪表盘`。
-- **4 套联动主题与 100% 离线**：JetBrains Dark / Light / Classic Darcula / Arctic Nord；前端经 Vite + TypeScript 编译（**`204 KB` JS / `54 KB` CSS**，零外部 CDN 依赖）。
+- **4 套联动主题与 100% 离线**：JetBrains Dark / Light / Classic Darcula / Arctic Nord；前端经 Vite + TypeScript 编译（**`220 KB` JS / `58 KB` CSS**，零外部 CDN 依赖）。
 
 ## 实机性能摘要
 
@@ -104,7 +105,7 @@ python build_dist.py --bundle-openocd --archive          # Linux 可追加 --deb
 
 ## 文档与版本记录
 
-- [CHANGELOG.md](CHANGELOG.md) — 完整版本更新记录（`v2.3` – `v3.4.8`）
+- [CHANGELOG.md](CHANGELOG.md) — 完整版本更新记录（`v2.3` – `v3.4.9`）
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — 实机基准报告、零丢帧判定方法与协议带宽预算
 - [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) — 第三方许可、xPack OpenOCD `v0.12.0-7` 与 `libusb-1.0` 源码说明
 

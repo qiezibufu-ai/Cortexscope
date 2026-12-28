@@ -67,9 +67,19 @@ class TelemetryHub:
             "serial": bytearray(),
         }
         self.raw_rx_caps: Dict[str, int] = {
-            "rtt_console": 16384,
-            "rtt_stream": 4096,
-            "serial": 16384,
+            "rtt_console": 4096,
+            "rtt_stream": 512,
+            "serial": 2048,
+        }
+        self._raw_flush_intervals: Dict[str, float] = {
+            "rtt_console": 0.0,
+            "rtt_stream": 0.10,   # 10 Hz preview cap (~5 KB/s max)
+            "serial": 0.05,       # 20 Hz preview cap
+        }
+        self._raw_last_flush: Dict[str, float] = {
+            "rtt_console": 0.0,
+            "rtt_stream": 0.0,
+            "serial": 0.0,
         }
         self.raw_events: Deque[Dict[str, Any]] = deque(maxlen=256)
         self.raw_preview_enabled: bool = True
@@ -167,6 +177,8 @@ class TelemetryHub:
     def set_raw_preview(self, enabled: bool) -> None:
         with self.queue_lock:
             self.raw_preview_enabled = bool(enabled)
+            for k in self._raw_last_flush:
+                self._raw_last_flush[k] = 0.0
             if not self.raw_preview_enabled:
                 for buf in self.raw_rx_bufs.values():
                     buf.clear()
@@ -208,6 +220,7 @@ class TelemetryHub:
                     "dropped": st["dropped_preview"],
                 })
                 rbuf.clear()
+                self._raw_last_flush[source] = time.perf_counter()
             st["tx_bytes"] += written
             self.raw_events.append({
                 "source": source,
@@ -252,21 +265,28 @@ class TelemetryHub:
             if self.serial_text_queue:
                 while self.serial_text_queue:
                     serial_chunks.append(self.serial_text_queue.popleft())
-            now_ts = time.perf_counter() - session_t0
+            mono_now = time.perf_counter()
+            now_ts = mono_now - session_t0
             for src_key in ("rtt_console", "rtt_stream", "serial"):
                 rbuf = self.raw_rx_bufs[src_key]
-                if rbuf:
-                    st = self.raw_stats[src_key]
-                    self.raw_events.append({
-                        "source": src_key,
-                        "dir": "rx",
-                        "ts": round(now_ts, 4),
-                        "b64": base64.b64encode(bytes(rbuf)).decode("ascii"),
-                        "total_rx": st["rx_bytes"],
-                        "total_tx": st["tx_bytes"],
-                        "dropped": st["dropped_preview"],
-                    })
-                    rbuf.clear()
+                if not rbuf:
+                    continue
+                interval = self._raw_flush_intervals.get(src_key, 0.0)
+                last_fl = self._raw_last_flush.get(src_key, 0.0)
+                if interval > 0.0 and last_fl > 0.0 and (mono_now - last_fl) < interval:
+                    continue
+                st = self.raw_stats[src_key]
+                self.raw_events.append({
+                    "source": src_key,
+                    "dir": "rx",
+                    "ts": round(now_ts, 4),
+                    "b64": base64.b64encode(bytes(rbuf)).decode("ascii"),
+                    "total_rx": st["rx_bytes"],
+                    "total_tx": st["tx_bytes"],
+                    "dropped": st["dropped_preview"],
+                })
+                rbuf.clear()
+                self._raw_last_flush[src_key] = mono_now
             if self.raw_events:
                 while self.raw_events:
                     ev_item = self.raw_events.popleft()

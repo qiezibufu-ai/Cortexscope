@@ -2,7 +2,11 @@ import type {PluginManifest,RawChunk,RawSource} from '../core/types'
 import {state as s,on,send,clearRawFeed} from '../core/store'
 import {q,esc,toast,icon} from '../components/ModalToast'
 
-const MAX_RENDER_CHUNKS=400
+const MAX_RENDER_CHUNKS=60
+const MAX_RENDER_BYTES=12*1024
+const MAX_CHUNK_PREVIEW_BYTES=512
+const REDRAW_INTERVAL_MS=150
+const formatCache=new WeakMap<RawChunk,Record<string,string>>()
 
 function fmtBytes(n:number):string{
  if(n<1024)return n+' B'
@@ -52,11 +56,25 @@ function sourceTag(src:RawSource,dir:'rx'|'tx'):{label:string;cls:string}{
  return {label:'COM',cls:'com'}
 }
 
-function formatChunkBody(c:RawChunk,mode:string):string{
- if(mode==='hex')return toHex(c.bytes)
- if(mode==='hexdump')return toHexDump(c.bytes)
- // UTF-8 text: display control bytes (except \n \r \t) clearly
- return c.text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,ch=>'\\x'+ch.charCodeAt(0).toString(16).toUpperCase().padStart(2,'0'))
+function formatChunkBody(c:RawChunk,mode:string,limit=0):string{
+ const key=`${mode}:${limit}`
+ let entry=formatCache.get(c)
+ if(entry&&entry[key]!==undefined)return entry[key]
+ const clipped=limit>0&&c.bytes.length>limit
+ const bytes=clipped?c.bytes.subarray(0,limit):c.bytes
+ let out:string
+ if(mode==='hex'){
+  out=toHex(bytes)
+ }else if(mode==='hexdump'){
+  out=toHexDump(bytes)
+ }else{
+  const rawText=clipped?new TextDecoder('utf-8',{fatal:false}).decode(bytes):c.text
+  out=rawText.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,ch=>'\\x'+ch.charCodeAt(0).toString(16).toUpperCase().padStart(2,'0'))
+ }
+ if(clipped)out+=` … (+${c.bytes.length-limit} B，导出查看完整数据)`
+ if(!entry){entry={};formatCache.set(c,entry)}
+ entry[key]=out
+ return out
 }
 
 function formatChunkTime(wallTs:number):string{
@@ -88,7 +106,7 @@ export const monitor:PluginManifest={
   const scheduleRedraw=()=>{
    if(paused)return
    dirty=true
-   const wait=Math.max(0,65-(performance.now()-lastRenderTs))
+   const wait=Math.max(0,REDRAW_INTERVAL_MS-(performance.now()-lastRenderTs))
    if(wait===0){
     if(redrawTimer){clearTimeout(redrawTimer);redrawTimer=0}
     api?.markDirty()
@@ -138,6 +156,7 @@ export const monitor:PluginManifest={
      <button type="button" data-act="copy" title="复制当前显示内容">复制</button>
      <button type="button" data-act="export" title="导出原始数据为 .txt">${icon('Download',12)}</button>
     </div>
+    <div class="rm-throttle-note" data-el="throttleNote" hidden>高速流原始预览已自动限流（10 Hz / 512 B）以保障 60+ FPS 流畅，波形采集与录盘均为全速无损。</div>
     <div class="rm-view" data-el="view"></div>
     <form class="rm-send" data-el="sendForm">
      <select data-el="txTarget" title="发送目标">
@@ -158,6 +177,7 @@ export const monitor:PluginManifest={
   const tsChk=q<HTMLInputElement>('[data-el="ts"]',root)
   const scrollChk=q<HTMLInputElement>('[data-el="scroll"]',root)
   const pauseBtn=q<HTMLButtonElement>('[data-act="pause"]',root)
+  const throttleNote=q<HTMLDivElement>('[data-el="throttleNote"]',root)
   const view=q<HTMLDivElement>('[data-el="view"]',root)
   const txTarget=q<HTMLSelectElement>('[data-el="txTarget"]',root)
   const txInput=q<HTMLInputElement>('[data-el="txInput"]',root)
@@ -175,29 +195,34 @@ export const monitor:PluginManifest={
    serial:q<HTMLButtonElement>('[data-kpi="serial"]',root),
   }
 
-  function filteredChunks():RawChunk[]{
+  function filteredChunks(forExport=false):RawChunk[]{
    if(paused&&pausedSnapshot)return pausedSnapshot
    const low=filterText.trim().toLowerCase()
    const out:RawChunk[]=[]
-   for(let i=s.rawFeed.length-1;i>=0&&out.length<MAX_RENDER_CHUNKS;i--){
+   let totalBytes=0
+   const maxItems=forExport?400:MAX_RENDER_CHUNKS
+   for(let i=s.rawFeed.length-1;i>=0&&out.length<maxItems;i--){
     const c=s.rawFeed[i]
     if(srcFilter!=='all'&&c.source!==srcFilter)continue
+    const sz=forExport?c.bytes.length:Math.min(c.bytes.length,MAX_CHUNK_PREVIEW_BYTES)
+    if(!forExport&&out.length>0&&totalBytes+sz>MAX_RENDER_BYTES)break
     if(low){
-     const body=formatChunkBody(c,mode)
+     const body=formatChunkBody(c,mode,forExport?0:MAX_CHUNK_PREVIEW_BYTES)
      if(!body.toLowerCase().includes(low))continue
     }
     out.push(c)
+    totalBytes+=sz
    }
    out.reverse()
    return out
   }
 
   function exportText():string{
-   const chunks=filteredChunks()
+   const chunks=filteredChunks(true)
    return chunks.map(c=>{
     const tg=sourceTag(c.source,c.dir)
     const tsPart=showTs?`[${formatChunkTime(c.wallTs)}] `:''
-    return `${tsPart}[${tg.label}] ${formatChunkBody(c,mode)}`
+    return `${tsPart}[${tg.label}] ${formatChunkBody(c,mode,0)}`
    }).join('\n')
   }
 
@@ -217,6 +242,7 @@ export const monitor:PluginManifest={
     const dropNote=st.droppedPreview>0?` · 限流 ${fmtBytes(st.droppedPreview)}`:''
     sub.innerHTML=`<span>RX ${fmtBytes(st.rxBytes)}${dropNote}</span><span>TX ${fmtBytes(st.txBytes)}</span>`
    }
+   throttleNote.hidden=!(s.rawStats.rtt_stream.droppedPreview>0||s.rawStats.serial.droppedPreview>0)
   }
 
   function renderView(){
@@ -224,7 +250,7 @@ export const monitor:PluginManifest={
    lastRawVer=s.rawVersion
    lastRenderTs=performance.now()
    updateKpis()
-   const chunks=filteredChunks()
+   const chunks=filteredChunks(false)
    if(!chunks.length){
     view.innerHTML=`<div class="rm-empty">暂无原始数据<br><small>连接 RTT 终端 / RTT 高速流 / 串口 COM 后将在此实时显示</small></div>`
     return
@@ -232,7 +258,7 @@ export const monitor:PluginManifest={
    const nearBottom=view.scrollHeight-view.scrollTop-view.clientHeight<40
    const html=chunks.map(c=>{
     const tg=sourceTag(c.source,c.dir)
-    const body=formatChunkBody(c,mode)
+    const body=formatChunkBody(c,mode,MAX_CHUNK_PREVIEW_BYTES)
     const tsHtml=showTs?`<span class="rm-ts">${formatChunkTime(c.wallTs)}</span>`:''
     return `<div class="rm-row ${c.dir==='tx'?'is-tx':''}">${tsHtml}<span class="rm-tag ${tg.cls}">${tg.label}</span><pre>${esc(body)}</pre></div>`
    }).join('')
@@ -343,7 +369,7 @@ export const monitor:PluginManifest={
    onChannelsChanged(){updateKpis()},
    onRender(){
     if(paused)return
-    if((dirty||lastRawVer!==s.rawVersion)&&performance.now()-lastRenderTs>=65){
+    if((dirty||lastRawVer!==s.rawVersion)&&performance.now()-lastRenderTs>=REDRAW_INTERVAL_MS){
      renderView()
     }
    },

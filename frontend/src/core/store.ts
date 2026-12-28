@@ -140,8 +140,8 @@ export function syncRawPreview(enabled:boolean){
 }
 let rawChunkSeq=1
 let rawFeedBytes=0
-const RAW_FEED_MAX_CHUNKS=1500
-const RAW_FEED_MAX_BYTES=512*1024
+const RAW_FEED_MAX_CHUNKS=400
+const RAW_FEED_MAX_BYTES=128*1024
 
 function b64ToBytes(b64:string):Uint8Array{
  const bin=atob(b64)
