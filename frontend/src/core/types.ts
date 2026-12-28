@@ -86,7 +86,7 @@ export interface WorkspaceState{schemaVersion?:number;elfPath?:string;svdPath?:s
 export interface UserPluginFile{filename:string;url:string;mtime:number;size:number}
 export interface RecordingStatus{running:boolean;filename:string;path:string;source:string;elapsed_s:number;samples_written:number;bytes_written:number;chunks_written:number;dropped_samples:number;error?:string}
 export interface RecordingSummary{filename:string;path:string;size:number;mtime:number;valid_chunks:number;truncated_tail:boolean;watch_samples:number;rtt_samples:number;serial_samples:number;total_samples:number;gap_events:number;duration_s:number;valid:boolean;error?:string}
-export interface ReplayStatus{running:boolean;filename:string;path:string;speed:number;progress:number;samples_sent:number;total_samples:number;truncated_tail:boolean;error?:string}
+export interface ReplayStatus{running:boolean;filename:string;path:string;speed:number;loop?:boolean;demo?:boolean;progress:number;samples_sent:number;total_samples:number;truncated_tail:boolean;error?:string}
 export interface ExternalPluginError{filename:string;error:string}
 export interface ChannelSnapshot{chId:string;name:string;color:string;unit:string;value:number;min:number;max:number;isStream:boolean;writable:boolean;address?:string;type?:string}
 export interface PluginAPI{
@@ -131,7 +131,7 @@ export type Protocol='justfloat'|'cortex_seq'|'firewater'|'custom_bin'|'raw_text
 export type Command={cmd:'get_env'|'disconnect_debugger'|'stop_sampling'|'stop_stream'|'stop_serial'|'openocd_stop'|'read_registers'|'list_workspaces'|'list_plugins'|'open_plugins_dir'|'stop_rtt_console'|'reset_target'|'resume_target'|'clear_elf'|'stop_recording'|'list_recordings'|'open_recordings_dir'|'stop_replay'}|
 {cmd:'start_recording';name?:string;path?:string;source?:'all'|'rtt'|'serial'|'watch'}|
 {cmd:'delete_recording';filename:string}|
-{cmd:'start_replay';filename?:string;path?:string;speed?:number}|
+{cmd:'start_replay';filename?:string;path?:string;speed?:number;loop?:boolean;demo?:boolean}|
 {cmd:'set_ownership_mode';mode:OwnershipMode}|
 {cmd:'start_serial';serial_port:string;baudrate:number;protocol:Protocol;channels?:string[];sample_rate_hz?:number}|
 {cmd:'send_raw';target:RawSource;data:string;is_hex?:boolean;append_crlf?:boolean}|

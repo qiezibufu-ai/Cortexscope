@@ -1,10 +1,10 @@
 #ifndef AppVersion
-  #define AppVersion "3.4.6"
+  #define AppVersion "3.4.7"
 #endif
 
 #define AppName "CortexScope Studio"
 #define AppExeName "CortexScope.exe"
-#define AppPublisher "CortexScope"
+#define AppPublisher "CrowieHuang"
 #define AppURL "https://github.com/qiezibufu-ai/Cortexscope"
 #define DistDir "..\..\dist\CortexScope"
 

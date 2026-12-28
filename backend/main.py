@@ -148,7 +148,6 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/javascript; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         if send_body:
             self.wfile.write(payload)
@@ -611,13 +610,24 @@ def _sanitize_frozen_linux_gtk_env() -> None:
             os.environ.pop("XDG_DATA_DIRS", None)
 
 
+def _redact_ui_url(url: str) -> str:
+    """Replace `token=<secret>` in UI URL with `<redacted>` for non-headless console logs."""
+    parsed = urllib.parse.urlsplit(url)
+    if not parsed.query:
+        return url
+    pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    redacted = [(k, "<redacted>" if k == "token" else v) for k, v in pairs]
+    return urllib.parse.urlunsplit(parsed._replace(query=urllib.parse.urlencode(redacted, safe="<>")))
+
+
 def main() -> int:
     _sanitize_frozen_linux_gtk_env()
     try:
-        setup_logging(version="3.4.6")
+        setup_logging(version="3.4.7")
     except OSError:
         pass
-    parser = argparse.ArgumentParser(description="CortexScope Studio v3.4.6")
+    parser = argparse.ArgumentParser(description="CortexScope Studio v3.4.7")
+    parser.add_argument("--version", "--about", action="store_true", dest="show_version", help="Print version and credits then exit")
     parser.add_argument("--headless", action="store_true", help="Run HTTP+WS servers without opening pywebview window")
     parser.add_argument("--browser", action="store_true", help="Serve UI locally and open it in the default web browser")
     parser.add_argument("--http-port", type=int, default=0, help="HTTP port (0 = auto)")
@@ -628,6 +638,10 @@ def main() -> int:
     parser.add_argument("--webkit", action="store_true", help="Force GTK/WebKit2GTK desktop shell on Linux")
     parser.add_argument("--chromium", action="store_true", help="Force Chromium --app standalone desktop window on Linux")
     args = parser.parse_args()
+
+    if args.show_version:
+        print("CortexScope Studio v3.4.7 — Crafted by CrowieHuang <qiezibufu@gmail.com> & Antigravity", flush=True)
+        return 0
 
     web_dir = _get_web_dir()
     ws_token = secrets.token_urlsafe(16)
@@ -649,7 +663,7 @@ def main() -> int:
     if ws_port <= 0:
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v3.4.6] ERROR: WebSocket server failed to bind", flush=True)
+        print("[CortexScope v3.4.7] ERROR: WebSocket server failed to bind", flush=True)
         return 1
 
     params = {"ws_port": str(ws_port)}
@@ -663,14 +677,21 @@ def main() -> int:
     if use_win_chrome:
         params["chrome"] = "win"
     url = f"http://127.0.0.1:{http_port}/?{urllib.parse.urlencode(params)}"
-    print(f"[CortexScope v3.4.6] UI={url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
+    no_display_linux = (
+        not sys.platform.startswith("win")
+        and sys.platform != "darwin"
+        and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    )
+    expose_token = bool(args.headless or args.browser or no_display_linux)
+    printed_url = url if expose_token else _redact_ui_url(url)
+    print(f"[CortexScope v3.4.7] UI={printed_url}  WS=ws://127.0.0.1:{ws_port}  web_dist={web_dir}", flush=True)
 
     if args.self_test:
         time.sleep(0.25)
         stop_event.set()
         httpd.shutdown()
         server.shutdown()
-        print("[CortexScope v3.4.6] SELF-TEST OK", flush=True)
+        print("[CortexScope v3.4.7] SELF-TEST OK", flush=True)
         return 0
 
     if args.headless:
@@ -682,14 +703,13 @@ def main() -> int:
         _serve_until_interrupt(stop_event, httpd, server)
         return 0
 
-    if not sys.platform.startswith("win") and sys.platform != "darwin":
-        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            print(
-                "[CortexScope v3.4.6] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
-                flush=True,
-            )
-            _serve_until_interrupt(stop_event, httpd, server)
-            return 0
+    if no_display_linux:
+        print(
+            "[CortexScope v3.4.7] No DISPLAY/WAYLAND_DISPLAY detected; running in headless server mode.",
+            flush=True,
+        )
+        _serve_until_interrupt(stop_event, httpd, server)
+        return 0
 
     is_linux_wayland = sys.platform.startswith("linux") and bool(os.environ.get("WAYLAND_DISPLAY"))
     win_state = _load_window_state()
@@ -701,11 +721,11 @@ def main() -> int:
         if use_chromium:
             chromium_bin = discover_linux_chromium()
             if chromium_bin:
-                print(f"[CortexScope v3.4.6] Desktop shell: chromium-app ({chromium_bin})", flush=True)
+                print(f"[CortexScope v3.4.7] Desktop shell: chromium-app ({chromium_bin})", flush=True)
                 if _run_linux_chromium_app(chromium_bin, url, win_state, stop_event, httpd, server):
                     return 0
                 print(
-                    "[CortexScope v3.4.6] Chromium --app exited early; falling back to GTK/WebKit2GTK.",
+                    "[CortexScope v3.4.7] Chromium --app exited early; falling back to GTK/WebKit2GTK.",
                     flush=True,
                 )
 
@@ -718,7 +738,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v3.4.6] Desktop shell unavailable ({exc}); falling back to browser mode.",
+                f"[CortexScope v3.4.7] Desktop shell unavailable ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)
@@ -731,7 +751,7 @@ def main() -> int:
 
     api = WindowAPI()
     create_kwargs = dict(
-        title="CortexScope Studio v3.4.6",
+        title="CortexScope Studio v3.4.7",
         url=url,
         width=win_state["width"],
         height=win_state["height"],
@@ -814,7 +834,7 @@ def main() -> int:
     except Exception as exc:
         if not sys.platform.startswith("win"):
             print(
-                f"[CortexScope v3.4.6] pywebview failed to start ({exc}); falling back to browser mode.",
+                f"[CortexScope v3.4.7] pywebview failed to start ({exc}); falling back to browser mode.",
                 flush=True,
             )
             webbrowser.open(url)

@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <desc>CortexScope Studio — Crafted by CrowieHuang (qiezibufu@gmail.com) &amp; Antigravity</desc>
   <defs>
     <linearGradient id="a-bg" x1="16" y1="16" x2="240" y2="240" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#3574f0" />

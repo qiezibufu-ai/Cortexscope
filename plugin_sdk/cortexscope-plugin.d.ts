@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * CortexScope Studio v2.8.0 — Runtime Plugin SDK TypeScript Declarations
  *

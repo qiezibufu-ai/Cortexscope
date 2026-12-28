@@ -117,14 +117,17 @@ def build_frontend() -> None:
 
 
 def _copy_common_extras() -> None:
-    if THIRD_PARTY_LICENSES.is_file():
-        shutil.copy2(THIRD_PARTY_LICENSES, DIST_DIR / "THIRD_PARTY_LICENSES.md")
-    sdk_dir = ROOT / "plugin_sdk"
-    if sdk_dir.is_dir():
-        dst_sdk = DIST_DIR / "plugin_sdk"
-        if dst_sdk.exists():
-            shutil.rmtree(dst_sdk)
-        shutil.copytree(sdk_dir, dst_sdk)
+    for fname in ("LICENSE", "CHANGELOG.md", "THIRD_PARTY_LICENSES.md"):
+        src_file = ROOT / fname
+        if src_file.is_file():
+            shutil.copy2(src_file, DIST_DIR / fname)
+    for dname in ("plugin_sdk", "firmware_snippets"):
+        src_dir = ROOT / dname
+        if src_dir.is_dir():
+            dst_dir = DIST_DIR / dname
+            if dst_dir.exists():
+                shutil.rmtree(dst_dir)
+            shutil.copytree(src_dir, dst_dir)
     if os.name == "nt":
         return
     if ICON_PNG.is_file():
@@ -291,6 +294,7 @@ def build_exe() -> None:
         "--add-data", f"{WEB_DIST}{sep}web_dist",
         "--add-data", f"{ROOT / 'firmware_snippets'}{sep}firmware_snippets",
         "--add-data", f"{ROOT / 'backend' / 'targets'}{sep}targets",
+        "--add-data", f"{ROOT / 'backend' / 'demo_assets'}{sep}demo_assets",
         "--collect-all", "webview",
         "--collect-all", "elftools",
         "--hidden-import", "serial.tools.list_ports",
@@ -420,7 +424,7 @@ def create_deb() -> Path:
             "Section: devel\n"
             "Priority: optional\n"
             f"Architecture: {arch}\n"
-            "Maintainer: CortexScope <noreply@github.com>\n"
+            "Maintainer: CrowieHuang <qiezibufu@gmail.com>\n"
             "Depends: libc6, libusb-1.0-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, gir1.2-gtk-3.0\n"
             f"{recommends_line}"
             "Description: Embedded SWD/RTT Debugger and High-Speed FOC Oscilloscope\n"

@@ -18,3 +18,8 @@ logs()
 statusBar()
 host()
 start()
+console.log(
+ '%c CortexScope Studio v3.4.7 %c Crafted by CrowieHuang & Antigravity · qiezibufu@gmail.com ',
+ 'background:#3574f0;color:#fff;font-weight:600;padding:2px 6px;border-radius:3px 0 0 3px',
+ 'background:#1e222a;color:#9da5b4;padding:2px 6px;border-radius:0 3px 3px 0'
+)

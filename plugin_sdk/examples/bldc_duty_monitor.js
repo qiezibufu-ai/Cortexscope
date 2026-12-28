@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * CortexScope Studio v2.8.0 — Example External Runtime Plugin
  * BLDC 3-Phase Duty Vector Monitor

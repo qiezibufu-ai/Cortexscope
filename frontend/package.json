@@ -1,6 +1,6 @@
 {
   "name": "cortexscope-v2-frontend",
-  "version": "3.4.6",
+  "version": "3.4.7",
   "private": true,
   "type": "module",
   "scripts": {

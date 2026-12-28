@@ -64,7 +64,7 @@ export const state={
  recording:{running:false,filename:'',path:'',source:'all',elapsed_s:0,samples_written:0,bytes_written:0,chunks_written:0,dropped_samples:0} as RecordingStatus,
  recordingsDir:'',
  recordings:[] as RecordingSummary[],
- replay:{running:false,filename:'',path:'',speed:1,progress:0,samples_sent:0,total_samples:0,truncated_tail:false} as ReplayStatus,
+ replay:{running:false,filename:'',path:'',speed:1,loop:false,demo:false,progress:0,samples_sent:0,total_samples:0,truncated_tail:false} as ReplayStatus,
  symbols:[] as SymbolNode[],
  peripherals:[] as SVDPeripheral[],
  watch:[] as WatchVar[],
@@ -838,7 +838,7 @@ function receive(e:ServerEvent){
  case 'recording_deleted':
   toast(`已删除录制文件：${e.filename}`);return
  case 'replay_status':
-  s.replay={running:e.running,filename:e.filename,path:e.path,speed:e.speed,progress:e.progress,samples_sent:e.samples_sent,total_samples:e.total_samples,truncated_tail:e.truncated_tail,error:e.error}
+  s.replay={running:e.running,filename:e.filename,path:e.path,speed:e.speed,loop:!!e.loop,demo:!!e.demo,progress:e.progress,samples_sent:e.samples_sent,total_samples:e.total_samples,truncated_tail:e.truncated_tail,error:e.error}
   if(!e.running){
    if(s.stream.startsWith('Replay:'))s.stream=''
    if(s.serial.startsWith('Replay:'))s.serial=''

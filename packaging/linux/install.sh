@@ -41,7 +41,7 @@ if [[ -f "${APP_DIR}/icon.png" ]]; then
   cp -f "${APP_DIR}/icon.png" "${ICON_FILE}"
 fi
 if [[ -f "${APP_DIR}/cortexscope.desktop" ]]; then
-  cp -f "${APP_DIR}/cortexscope.desktop" "${DESKTOP_FILE}"
+  sed "s|^Exec=cortexscope$|Exec=${LAUNCHER}|" "${APP_DIR}/cortexscope.desktop" > "${DESKTOP_FILE}"
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "${DESKTOP_DIR}" >/dev/null 2>&1 || true

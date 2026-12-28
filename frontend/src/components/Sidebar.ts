@@ -751,7 +751,19 @@ export function sidebar(){
   }
   d.showModal()
  }
+ const confirmPluginTrust=():Promise<boolean>=>new Promise(resolve=>{
+  const d=document.createElement('dialog')
+  d.className='ws-dialog plugin-trust-dialog'
+  d.innerHTML=`<form><h3>导入外部插件 · 安全提示</h3><p class="sdk-dir-hint">外部插件（<code>.js</code> / <code>.mjs</code>）将在应用前端页面上下文中直接执行 JavaScript，可读取当前调试数据并向已连接设备发送写入或控制命令。</p><p class="sdk-dir-hint">请仅导入来自可信作者或已自行审查源码的插件。</p><div class="row end"><button type="button" data-cancel>取消</button><button type="button" data-ok class="primary">我了解风险，继续导入</button></div></form>`
+  document.body.append(d)
+  let ok=false
+  d.onclose=()=>{d.remove();resolve(ok)}
+  q('[data-cancel]',d).onclick=()=>d.close()
+  q('[data-ok]',d).onclick=()=>{ok=true;d.close()}
+  d.showModal()
+ })
  const importPluginFlow=async()=>{
+  if(!(await confirmPluginTrust()))return
   if(window.pywebview?.api?.pick_plugin_file){
    const picked=await window.pywebview.api.pick_plugin_file()
    if(picked)send({cmd:'import_plugin',path:picked})

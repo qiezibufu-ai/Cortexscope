@@ -11,7 +11,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v3.4.6</small>
+   <small>v3.4.7</small>
   </div>
   <button id="conn" class="tb-chip"${tipAttr('点击展开调试器连接与高速数据流设置。')}></button>
   <i></i>
@@ -46,17 +46,20 @@ export function titleBar(){
   if(s.stream){
    const chCount=s.streams.length
    const chTxt=chCount?`${chCount}ch`:'检测中…'
+   const isDemoStream=s.replay.running&&s.replay.demo&&s.stream.startsWith('Replay:')
+   const prefix=isDemoStream?'DEMO':'RTT'
    const rateTxt=s.streamReqFs>0?`${Math.round(s.streamReqFs)}/${s.actualStreamHz} Hz`:`${s.actualStreamHz} Hz`
-   stream.textContent=`RTT · ${chTxt} · ${rateTxt}`
-   const lagging=s.streamReqFs>0&&s.actualStreamHz>0&&s.actualStreamHz<s.streamReqFs*0.85
-   const hasDrop=s.streamStats.dropped_seq>0||s.streamStats.mismatch_count>0||s.streamStats.dropped_queue>0
-   stream.classList.toggle('amber',lagging||hasDrop)
-   stream.classList.toggle('live',!(lagging||hasDrop))
+   stream.textContent=`${prefix} · ${chTxt} · ${rateTxt}`
+   const lagging=!isDemoStream&&s.streamReqFs>0&&s.actualStreamHz>0&&s.actualStreamHz<s.streamReqFs*0.85
+   const hasDrop=!isDemoStream&&(s.streamStats.dropped_seq>0||s.streamStats.mismatch_count>0||s.streamStats.dropped_queue>0)
+   stream.classList.toggle('amber',isDemoStream||lagging||hasDrop)
+   stream.classList.toggle('live',!isDemoStream&&!(lagging||hasDrop))
    const kbps=(s.actualStreamHz*(chCount*4+4)/1024).toFixed(1)
    const lines=[`来源：${s.stream}`,`通道：${chTxt}`,`速率：${s.actualStreamHz} Hz（约 ${kbps} KB/s）`]
-   if(s.streamStats.dropped_seq>0)lines.push(`丢帧：${s.streamStats.dropped_seq}`)
-   if(s.streamStats.mismatch_count>0)lines.push(`帧错：${s.streamStats.mismatch_count}`)
-   if(s.streamStats.dropped_queue>0)lines.push(`队列溢出：${s.streamStats.dropped_queue}`)
+   if(isDemoStream)lines.unshift('内置无硬件循环演示（STM32F411CE 4ch 20 kHz FOC）')
+   if(!isDemoStream&&s.streamStats.dropped_seq>0)lines.push(`丢帧：${s.streamStats.dropped_seq}`)
+   if(!isDemoStream&&s.streamStats.mismatch_count>0)lines.push(`帧错：${s.streamStats.mismatch_count}`)
+   if(!isDemoStream&&s.streamStats.dropped_queue>0)lines.push(`队列溢出：${s.streamStats.dropped_queue}`)
    stream.dataset.tip=lines.join('\n')
   }else{
    stream.textContent='RTT'
@@ -115,14 +118,21 @@ export function titleBar(){
   const rb=q<HTMLButtonElement>('[data-id=recBtn]',h)
   if(s.recording.running){
    rb.classList.add('rec-active')
+   rb.classList.remove('demo-active')
    rb.innerHTML=icon('Square',12)+`<span>${fmtBytes(s.recording.bytes_written)}</span>`
    rb.dataset.tip=`正在录制：${s.recording.filename}\n已写入 ${s.recording.samples_written} 点（${fmtBytes(s.recording.bytes_written)}）\n丢弃样本：${s.recording.dropped_samples}`
+  }else if(s.replay.running&&s.replay.demo){
+   rb.classList.remove('rec-active')
+   rb.classList.add('demo-active')
+   rb.innerHTML=icon('Square',11)+`<span>DEMO · 停止</span>`
+   rb.dataset.tip=`正在循环播放内置无硬件 Demo：${s.replay.filename}\n点击停止演示并恢复工作区`
   }else if(s.replay.running){
    rb.classList.remove('rec-active')
-   rb.innerHTML=icon('CircleDot',13)+`<span>${Math.round(s.replay.progress*100)}%</span>`
-   rb.dataset.tip=`正在回放：${s.replay.filename}（${s.replay.samples_sent}/${s.replay.total_samples}）`
+   rb.classList.add('demo-active')
+   rb.innerHTML=icon('Square',11)+`<span>${Math.round(s.replay.progress*100)}%</span>`
+   rb.dataset.tip=`正在回放：${s.replay.filename}（${s.replay.samples_sent}/${s.replay.total_samples}）\n点击停止回放`
   }else{
-   rb.classList.remove('rec-active')
+   rb.classList.remove('rec-active','demo-active')
    rb.innerHTML=icon('CircleDot',13)+'<span>录制</span>'
    rb.dataset.tip='持续将采样流直接写入分块二进制 .csrec 文件（独立于前端显示，支持断电 CRC32 恢复）'
   }
@@ -156,7 +166,7 @@ export function titleBar(){
   send({cmd:'list_recordings'})
   const d=document.createElement('dialog')
   d.className='ws-dialog'
-  d.innerHTML=`<form><h3>录制与回放管理 <span class="badge">.csrec</span></h3><p class="sdk-dir-hint">录制目录：${esc(s.recordingsDir||'~/.cortexscope/recordings')}</p><div class="rec-list"></div><div class="row end"><button type="button" data-stop-replay class="danger-btn" hidden>停止回放</button><button type="button" data-open-dir>打开目录</button><button type="button" data-refresh>刷新</button><button type="button" data-close>关闭</button></div></form>`
+  d.innerHTML=`<form><h3>录制与回放管理 <span class="badge">.csrec</span></h3><p class="sdk-dir-hint">录制目录：${esc(s.recordingsDir||'~/.cortexscope/recordings')}</p><div class="rec-list"></div><div class="row end"><button type="button" data-start-demo class="primary">▶ 体验内置 FOC Demo</button><button type="button" data-stop-replay class="danger-btn" hidden>停止回放</button><button type="button" data-open-dir>打开目录</button><button type="button" data-refresh>刷新</button><button type="button" data-close>关闭</button></div></form>`
   document.body.append(d)
   recDialog=d
   d.onclose=()=>{recDialog=null;d.remove()}
@@ -164,6 +174,7 @@ export function titleBar(){
   q('[data-refresh]',d).onclick=()=>send({cmd:'list_recordings'})
   q('[data-open-dir]',d).onclick=()=>send({cmd:'open_recordings_dir'})
   q('[data-stop-replay]',d).onclick=()=>send({cmd:'stop_replay'})
+  q('[data-start-demo]',d).onclick=()=>{d.close();emit('start-demo')}
   renderRecList()
   d.showModal()
  }
@@ -171,7 +182,7 @@ export function titleBar(){
   play:()=>{if(!s.driver)throw Error('请先连接调试器');send(s.sampling?{cmd:'stop_sampling'}:{cmd:'start_sampling',rate:s.rate})},
   tile:()=>emit('tile'),
   clearPlugins:()=>emit('clear-plugins'),
-  recBtn:()=>send(s.recording.running?{cmd:'stop_recording'}:{cmd:'start_recording',source:'all'}),
+  recBtn:()=>{if(s.replay.running){send({cmd:'stop_replay'});return}send(s.recording.running?{cmd:'stop_recording'}:{cmd:'start_recording',source:'all'})},
   recMgr:()=>openRecManager(),
   csv:()=>modal('导出 CSV',`<select name="type"${tipAttr('导出前会自动冻结当前环形缓冲区快照，防止采样线程覆盖正在写入的行。')}><option value="watch">Watch · SWD</option><option value="stream">RTT 高速流</option><option value="serial">串口 COM</option></select>`,d=>csv(d.type as 'watch'|'stream'|'serial'),'导出'),
   save:()=>openSaveWorkspaceModal(),
@@ -215,6 +226,39 @@ export function titleBar(){
   document.addEventListener('pointerdown',onDocPointerDown,true)
   document.addEventListener('keydown',onDocKeyDown)
  }
+
+ // Subtle Easter Egg: clicking the brand mark 5 times within 2.5s opens secret credits
+ let easterClicks=0
+ let easterTimer=0
+ function openEasterCredits(){
+  const d=document.createElement('dialog')
+  d.className='about-easter-dialog'
+  d.innerHTML=`<form>
+   <div class="easter-logo">${brandLogo(48,'hero-logo')}</div>
+   <h3>CortexScope Studio <span class="badge">v3.4.7</span></h3>
+   <p class="easter-tagline">20 kHz Zero-Drop · Forged across sleepless SWD nights</p>
+   <div class="easter-credits">
+    <div><span>Crafted by</span><strong>CrowieHuang &amp; Antigravity</strong></div>
+    <div><span>Contact</span><a href="mailto:qiezibufu@gmail.com">qiezibufu@gmail.com</a></div>
+    <div><span>License</span><span>Apache-2.0 · SDK/Snippets MIT</span></div>
+   </div>
+   <div class="row end"><button type="button" data-close class="primary">继续调试</button></div>
+  </form>`
+  document.body.append(d)
+  d.onclose=()=>d.remove()
+  q('[data-close]',d).onclick=()=>d.close()
+  d.showModal()
+ }
+ q('#brand',h).addEventListener('click',()=>{
+  easterClicks++
+  if(easterTimer)window.clearTimeout(easterTimer)
+  if(easterClicks>=5){
+   easterClicks=0
+   openEasterCredits()
+   return
+  }
+  easterTimer=window.setTimeout(()=>{easterClicks=0;easterTimer=0},2500)
+ })
 
  initWorkspaceExport()
 

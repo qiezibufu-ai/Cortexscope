@@ -30,7 +30,7 @@ from backend.plugin_service import PluginService
 from backend.protocol import FRAME_TYPE_SERIAL_STREAM, encode_stream_batch, encode_watch_batch
 from backend.publisher import STREAM_QUEUE_MAX, WATCH_QUEUE_MAX, TelemetryHub, WebSocketPublisher
 from backend.recorder import SessionRecorder, recording_path
-from backend.replay import RecordingReplayer
+from backend.replay import RecordingReplayer, bundled_demo_path
 from backend.session import (
     OWNERSHIP_AUTO,
     OWNERSHIP_EXTERNAL,
@@ -750,9 +750,16 @@ class CortexScopeServer:
 
         elif cmd == "start_replay":
             try:
+                is_demo = bool(data.get("demo", False))
                 p_raw = str(data.get("path", "")).strip()
-                target = Path(p_raw) if p_raw else recording_path(RECORDINGS_DIR, str(data.get("filename", "")).strip())
-                st = await loop.run_in_executor(None, self.replayer.start, target, float(data.get("speed", 1.0)))
+                if is_demo:
+                    demo_p = bundled_demo_path()
+                    if demo_p is None:
+                        raise FileNotFoundError("未找到内置 Demo 录制文件")
+                    target = demo_p
+                else:
+                    target = Path(p_raw) if p_raw else recording_path(RECORDINGS_DIR, str(data.get("filename", "")).strip())
+                st = await loop.run_in_executor(None, lambda: self.replayer.start(target, float(data.get("speed", 1.0)), loop=bool(data.get("loop", is_demo)), demo=is_demo))
                 await self.broadcast_json(st)
             except Exception as exc:
                 await self._send_json(ws, {"type": "error", "scope": "replay", "message": f"回放启动失败：{exc}"})

@@ -933,7 +933,7 @@ tbody tr:hover { background: var(--jb-bg-elevated); }
   position: absolute;
   inset: 0;
   margin: auto;
-  width: 400px;
+  width: 440px;
   height: fit-content;
   max-height: 100%;
   overflow: auto;
@@ -943,6 +943,21 @@ tbody tr:hover { background: var(--jb-bg-elevated); }
   background: var(--jb-bg-panel);
   padding: 28px 32px;
   box-shadow: 0 12px 32px #0006;
+}
+#welcome .cta-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+#welcome .cta-row button {
+  flex: 1;
+  height: 36px;
+  font-size: 13px;
+  font-weight: 600;
+}
+#welcome .cta-row .primary {
+  width: auto;
+  margin-bottom: 0;
 }
 .hero {
   width: 60px;
@@ -1953,6 +1968,66 @@ header [data-id=recBtn].rec-active {
 .rec-meta small { font-size: 11px; color: var(--jb-text-muted); font-family: var(--jb-mono); }
 .rec-acts { display: flex; align-items: center; gap: 4px; flex: none; }
 .rec-acts button { height: 24px; padding: 0 8px; font-size: 11px; }
+header button.demo-active {
+  background: var(--jb-tint-amber-bg, rgba(245, 158, 11, 0.16));
+  border-color: var(--jb-orange, #f59e0b);
+  color: var(--jb-orange, #f59e0b);
+}
+header button.demo-active:hover {
+  background: rgba(245, 158, 11, 0.24);
+}
+dialog.about-easter-dialog {
+  width: 380px;
+  max-width: 92vw;
+  text-align: center;
+}
+dialog.about-easter-dialog .easter-logo {
+  display: grid;
+  place-items: center;
+  margin: 0 auto 10px;
+  filter: drop-shadow(0 6px 18px rgba(53, 116, 240, 0.28));
+}
+dialog.about-easter-dialog h3 {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0 0 6px;
+}
+dialog.about-easter-dialog .easter-tagline {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: var(--jb-text-muted);
+  font-style: italic;
+}
+dialog.about-easter-dialog .easter-credits {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--jb-border);
+  border-radius: 6px;
+  background: var(--jb-bg-editor);
+  font-size: 12px;
+}
+dialog.about-easter-dialog .easter-credits > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+dialog.about-easter-dialog .easter-credits > div > span:first-child {
+  color: var(--jb-text-muted);
+}
+dialog.about-easter-dialog .easter-credits a {
+  color: var(--jb-blue-soft);
+  text-decoration: none;
+  font-family: var(--jb-mono);
+}
+dialog.about-easter-dialog .easter-credits a:hover {
+  text-decoration: underline;
+}
 
 @media (prefers-reduced-motion: reduce) {
   aside, #watch, #watch .scroll, #watch > .bar [data-id="fold"] svg, #cpu, #dock, footer, footer pre, footer .bar [data-id="fold"] svg, .jb-tip {
