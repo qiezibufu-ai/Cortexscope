@@ -2,6 +2,10 @@
 
 All notable changes to **CortexScope Studio** are documented here.
 
+## v3.4.8 — Welcome 2×2 Grid Polish & Dual-Platform Release
+- Aligned the 4 action buttons on `#welcome` (`无硬件体验 Demo`, `连接调试器`, `导入 ELF 镜像`, `添加示波器`) into a strict equal-sized 2×2 CSS Grid (`182 × 36 px` each at `1440×900`).
+- Published Windows x64 (`setup.exe`, `.zip`) and Linux x86_64 (`.deb`, `.tar.gz`) dual-platform release packages with `SHA256SUMS.txt`.
+
 ## v3.4.7 — Launch Readiness, Licenses, Zero-Hardware Demo & Compliance
 - **Open-source licensing & third-party compliance**:
   - Added root `LICENSE` (**Apache-2.0**, Copyright 2026 CrowieHuang `<qiezibufu@gmail.com>`).

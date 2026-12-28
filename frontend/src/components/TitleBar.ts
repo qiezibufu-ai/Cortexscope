@@ -11,7 +11,7 @@ export function titleBar(){
   <div id="brand">
    <span class="brand-mark">${brandLogo(22,'tb-logo')}</span>
    <span class="brand-name">CortexScope Studio</span>
-   <small>v3.4.7</small>
+   <small>v3.4.8</small>
   </div>
   <button id="conn" class="tb-chip"${tipAttr('点击展开调试器连接与高速数据流设置。')}></button>
   <i></i>
@@ -235,7 +235,7 @@ export function titleBar(){
   d.className='about-easter-dialog'
   d.innerHTML=`<form>
    <div class="easter-logo">${brandLogo(48,'hero-logo')}</div>
-   <h3>CortexScope Studio <span class="badge">v3.4.7</span></h3>
+   <h3>CortexScope Studio <span class="badge">v3.4.8</span></h3>
    <p class="easter-tagline">20 kHz Zero-Drop · Forged across sleepless SWD nights</p>
    <div class="easter-credits">
     <div><span>Crafted by</span><strong>CrowieHuang &amp; Antigravity</strong></div>
